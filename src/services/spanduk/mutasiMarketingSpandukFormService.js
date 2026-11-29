@@ -72,12 +72,24 @@ const siapkanPayload = (p) => {
   }
   const daftar = Array.isArray(p?.maps) ? p.maps : [];
   const maps = daftar
-    .map((m) => ({ nomor: str(m?.nomor), qtyKirim: m?.qtyKirim }))
-    .filter((m) => m.nomor !== "")
     .map((m) => ({
-      nomor: m.nomor,
-      qtyKirim: parseKirim(m.qtyKirim, m.nomor),
-    }));
+      nomor: str(m?.nomor),
+      qtyKirim: m?.qtyKirim,
+      keterangan: str(m?.keterangan),
+    }))
+    .filter((m) => m.nomor !== "")
+    .map((m) => {
+      if (m.keterangan.length > MAKS_KETERANGAN) {
+        throw galat(
+          `Keterangan MAP ${m.nomor} maksimal ${MAKS_KETERANGAN} karakter`,
+        );
+      }
+      return {
+        nomor: m.nomor,
+        qtyKirim: parseKirim(m.qtyKirim, m.nomor),
+        keterangan: m.keterangan,
+      };
+    });
   if (maps.length === 0) throw galat("Pilih minimal satu MAP");
   if (new Set(maps.map((m) => m.nomor.toUpperCase())).size !== maps.length) {
     throw galat("Ada MAP yang terpilih ganda");
@@ -171,7 +183,8 @@ const siapkanMap = async (conn, daftar, user, nomorDok) => {
   return hasil;
 };
 
-// qtyLama: snapshot jumlah jadi dokumen lama. kirim: Map nomor(UPPER) -> jumlah kirim.
+// qtyLama: snapshot jumlah jadi dokumen lama.
+// kirim: Map nomor(UPPER) -> { qtyKirim, keterangan }.
 const sisipDetail = async (conn, nomor, maps, qtyLama, kirim) => {
   let urut = 1;
   for (const r of maps) {
@@ -179,7 +192,8 @@ const sisipDetail = async (conn, nomor, maps, qtyLama, kirim) => {
     const jadi = qtyLama?.get(kunci) ?? Number(r.mspk_jumlah_jadi);
     if (!(jadi > 0))
       throw galat(`Jumlah jadi BAST MAP ${r.mspk_nomor} masih 0`);
-    const qtyKirim = kirim.get(kunci);
+    const item = kirim.get(kunci);
+    const qtyKirim = item?.qtyKirim;
     if (!(qtyKirim > 0)) {
       throw galat(`Jumlah kirim MAP ${r.mspk_nomor} harus lebih dari 0`);
     }
@@ -190,9 +204,9 @@ const sisipDetail = async (conn, nomor, maps, qtyLama, kirim) => {
     }
     await conn.query(
       `INSERT INTO ${T.dtl}
-         (mmkd_nomor, mmkd_mspk_nomor, mmkd_qty, mmkd_qty_kirim, mmkd_no_urut, date_create)
-       VALUES (?, ?, ?, ?, ?, NOW())`,
-      [nomor, r.mspk_nomor, jadi, qtyKirim, urut++],
+         (mmkd_nomor, mmkd_mspk_nomor, mmkd_qty, mmkd_qty_kirim, mmkd_keterangan, mmkd_no_urut, date_create)
+       VALUES (?, ?, ?, ?, ?, ?, NOW())`,
+      [nomor, r.mspk_nomor, jadi, qtyKirim, item.keterangan ?? "", urut++],
     );
   }
 };
@@ -254,6 +268,7 @@ const getFormData = async (nomor, user) => {
             IFNULL(m.mspk_ukuran, '') AS ukuran,
             d.mmkd_qty AS qtyJadi,
             d.mmkd_qty_kirim AS qtyKirim,
+            IFNULL(d.mmkd_keterangan, '') AS keterangan,
             ${MO_SQL} AS mo,
             DATE_FORMAT(d.mmkd_diterima_tgl, '%Y-%m-%d') AS tglDiterima
      FROM ${T.dtl} d
@@ -299,9 +314,7 @@ const create = async (payload, user) => {
        VALUES (?, ?, ?, ?, NOW(), ?)`,
       [nomor, d.tanggal, str(maps[0].mspk_cab), d.keterangan, user.kode],
     );
-    const kirim = new Map(
-      d.maps.map((m) => [m.nomor.toUpperCase(), m.qtyKirim]),
-    );
+    const kirim = new Map(d.maps.map((m) => [m.nomor.toUpperCase(), m]));
     await sisipDetail(conn, nomor, maps, null, kirim);
 
     await conn.commit();
@@ -371,9 +384,7 @@ const update = async (nomorUrl, payload, user) => {
        WHERE mmk_nomor = ?`,
       [d.tanggal, str(maps[0].mspk_cab), d.keterangan, user.kode, nomor],
     );
-    const kirim = new Map(
-      d.maps.map((m) => [m.nomor.toUpperCase(), m.qtyKirim]),
-    );
+    const kirim = new Map(d.maps.map((m) => [m.nomor.toUpperCase(), m]));
     await sisipDetail(conn, nomor, maps, qtyLama, kirim);
 
     await conn.commit();
@@ -419,6 +430,7 @@ const getPrintData = async (nomor, user) => {
       qty: Number(m.qtyKirim) || 0,
       qtyJadi: Number(m.qtyJadi) || 0,
       mo: str(m.mo) || "-",
+      keterangan: str(m.keterangan),
     })),
   };
 };

@@ -1,5 +1,6 @@
 const db = require("../../config/database");
 const ExcelJS = require("exceljs");
+const { getResepByKunci } = require("../spanduk/lhk/lhkProofFormService");
 
 // ⬅ BARU: format kolom DATE (tanpa jam) ke string lokal YYYY-MM-DD —
 // JANGAN pernah biarkan objek Date mentah dari kolom DATE lolos ke
@@ -187,6 +188,10 @@ const getDetail = async (nomor) => {
     ? await getBahanSpandukInfo(header[0].spk_bhn_kode)
     : null;
 
+  const resep = isDivisiSpanduk(header[0].spk_divisi)
+    ? await resepAman(await resolveMkbKeys(nomor), [header[0].spk_repeat])
+    : null;
+
   return {
     header: header[0],
     isPremiumFlow: isPremium, // ← baru, dipakai frontend switch tab
@@ -200,6 +205,7 @@ const getDetail = async (nomor) => {
     babaran: babaranResult.rows,
     babaranSource: babaranResult.source,
     bahan,
+    resep,
   };
 };
 
@@ -469,6 +475,72 @@ const resolveMkbKeys = async (spkNomor, conn = db) => {
   if (row?.spk_so_ref) keys.push(row.spk_so_ref);
   if (row?.spk_memo) keys.push(row.spk_memo);
   return keys;
+};
+
+// ============================================================
+// RESEP LHK PROOF — untuk tab Resep (read-only, hanya Spanduk)
+// lprd_spk_nomor berisi nomor SPK atau nomor MAP (spk_memo), bukan SO.
+// Order repeat: spk_repeat (di SO: so_repeat) bisa berupa nomor SO atau
+// nomor SPK, jadi di-resolve dua arah. Bila SPK sendiri belum punya resep,
+// ikuti rantai repeat naik maksimal MAKS_LEVEL_REPEAT level.
+// ============================================================
+const MAKS_LEVEL_REPEAT = 5;
+
+const bersihRef = (v) => {
+  const s = String(v ?? "").trim();
+  return s && s !== "0" ? s : "";
+};
+
+const cariResep = async (kunciAwal, refAwal) => {
+  let kunci = [...new Set(kunciAwal.map(bersihRef).filter(Boolean))];
+  let refBerikut = [...new Set((refAwal || []).map(bersihRef).filter(Boolean))];
+  const dikunjungi = new Set(kunci);
+  let refIni = [];
+
+  for (let level = 0; level <= MAKS_LEVEL_REPEAT; level += 1) {
+    if (level > 0) {
+      refIni = refBerikut.filter((r) => !dikunjungi.has(r));
+      if (refIni.length === 0) {
+        break;
+      }
+      refIni.forEach((r) => dikunjungi.add(r));
+      const [rows] = await db.query(
+        `SELECT spk_nomor, spk_memo, spk_repeat FROM tspk
+         WHERE spk_nomor IN (?) OR spk_so_ref IN (?)`,
+        [refIni, refIni],
+      );
+      const kumpul = new Set(refIni);
+      refBerikut = [];
+      for (const r of rows) {
+        kumpul.add(bersihRef(r.spk_nomor));
+        kumpul.add(bersihRef(r.spk_memo));
+        refBerikut.push(bersihRef(r.spk_repeat));
+      }
+      kumpul.delete("");
+      kunci = [...kumpul];
+      kunci.forEach((k) => dikunjungi.add(k));
+    }
+
+    const daftar = await getResepByKunci(kunci);
+    if (daftar.length > 0) {
+      return {
+        Level: level,
+        Referensi: level === 0 ? [] : refIni,
+        Daftar: daftar,
+      };
+    }
+  }
+  return { Level: null, Referensi: [], Daftar: [] };
+};
+
+// Resep hanya info tambahan: kegagalannya tidak boleh menggagalkan load form SPK
+const resepAman = async (kunciAwal, refAwal) => {
+  try {
+    return await cariResep(kunciAwal, refAwal);
+  } catch (e) {
+    console.error("[SPK] gagal memuat resep:", e);
+    return null;
+  }
 };
 
 // --- Babaran dari Proof Garmen lini POTONG (tproofgarmen_dtl.pfd_babaran).

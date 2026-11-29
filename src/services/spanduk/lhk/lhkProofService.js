@@ -8,6 +8,11 @@ const {
   pastikanBelumDipakai,
   cekTutupBuku,
 } = require("./lhkProofShared");
+const {
+  BARIS_RESEP_PROOF,
+  RESEP_TANPA_MASTER,
+  SATUAN_RESEP,
+} = require("./lhkProofResep");
 
 // Panjang/lebar SPK dan MAP (UNION ALL, sama dengan Delphi)
 const SUMBER_SPK = `
@@ -106,6 +111,99 @@ const getResepLhkProof = async (tglAwal, tglAkhir, user) => {
   }));
 };
 
+// Resep matriks (bahan x warna) semua LHK Proof dalam periode. Cakupan tanggal
+// dan cabang mengikuti browse (getBrowseLhkProof). Hanya sel > 0 yang dikirim.
+const getResepMatriksLhkProof = async (tglAwal, tglAkhir, user) => {
+  const hdr = await getBrowseLhkProof(tglAwal, tglAkhir, user);
+  const daftar = hdr.map((h) => String(h.Nomor));
+  if (daftar.length === 0) {
+    return [];
+  }
+
+  const [warna] = await db.query(
+    `SELECT lrw_lpr_nomor AS nomor, lrw_kolom AS kolom, lrw_nama AS nama
+     FROM ${T.resepWarna}
+     WHERE lrw_lpr_nomor IN (?)
+     ORDER BY lrw_lpr_nomor, lrw_kolom`,
+    [daftar],
+  );
+  if (warna.length === 0) {
+    return [];
+  }
+  const [isi] = await db.query(
+    `SELECT lri_lpr_nomor AS nomor, lri_brg_kode AS kode,
+            lri_kolom AS kolom, lri_qty AS qty
+     FROM ${T.resepIsi}
+     WHERE lri_lpr_nomor IN (?) AND lri_qty > 0`,
+    [daftar],
+  );
+
+  const kodeUnik = [
+    ...new Set(isi.map((r) => String(r.kode).trim().toUpperCase())),
+  ];
+  const namaBahan = new Map();
+  if (kodeUnik.length > 0) {
+    const [master] = await db.query(
+      `SELECT brg_kode AS kode,
+              IF(IFNULL(brg_note, '') = '', brg_nama,
+                 CONCAT(brg_nama, ' - ', brg_note)) AS nama
+       FROM ${T.garmenBrg}
+       WHERE brg_ktg = 'SPANDUK' AND brg_jenis = 'OBAT' AND brg_kode IN (?)`,
+      [kodeUnik],
+    );
+    for (const m of master) {
+      namaBahan.set(
+        String(m.kode).trim().toUpperCase(),
+        String(m.nama ?? "").trim(),
+      );
+    }
+  }
+
+  const urutan = (kode) => {
+    const i = BARIS_RESEP_PROOF.indexOf(kode);
+    return i === -1 ? BARIS_RESEP_PROOF.length : i;
+  };
+
+  const hasil = new Map();
+  for (const w of warna) {
+    const nomor = String(w.nomor);
+    if (!hasil.has(nomor)) {
+      hasil.set(nomor, { Nomor: nomor, Kolom: [], Baris: new Map() });
+    }
+    hasil.get(nomor).Kolom[Number(w.kolom) - 1] = String(w.nama);
+  }
+  for (const r of isi) {
+    const h = hasil.get(String(r.nomor));
+    if (!h) {
+      continue;
+    }
+    const kode = String(r.kode).trim().toUpperCase();
+    let baris = h.Baris.get(kode);
+    if (!baris) {
+      const tanpaMaster = RESEP_TANPA_MASTER[kode];
+      baris = {
+        Kode: kode,
+        Nama: tanpaMaster?.nama ?? namaBahan.get(kode) ?? kode,
+        Satuan: tanpaMaster?.satuan ?? SATUAN_RESEP,
+        Qty: h.Kolom.map(() => 0),
+      };
+      h.Baris.set(kode, baris);
+    }
+    const idx = Number(r.kolom) - 1;
+    if (idx >= 0 && idx < h.Kolom.length) {
+      baris.Qty[idx] = Number(r.qty) || 0;
+    }
+  }
+
+  return [...hasil.values()].map((h) => ({
+    Nomor: h.Nomor,
+    Kolom: h.Kolom,
+    Baris: [...h.Baris.values()].sort(
+      (a, b) => urutan(a.Kode) - urutan(b.Kode) || a.Kode.localeCompare(b.Kode),
+    ),
+  }));
+};
+
 // Hapus LHK: dtl_2, dtl, lalu header dalam satu transaksi (Delphi: tanpa transaksi)
 const deleteLhkProof = async (nomor, user) => {
   const no = String(nomor || "").trim();
@@ -134,6 +232,10 @@ const deleteLhkProof = async (nomor, user) => {
 
     // Hapus LHK: obat (trigger membalik stok), dtl_2, dtl, lalu header dalam satu transaksi
     await conn.query(`DELETE FROM ${T.resep} WHERE lpv_lpr_nomor = ?`, [no]);
+    await conn.query(`DELETE FROM ${T.resepIsi} WHERE lri_lpr_nomor = ?`, [no]);
+    await conn.query(`DELETE FROM ${T.resepWarna} WHERE lrw_lpr_nomor = ?`, [
+      no,
+    ]);
     await conn.query(`DELETE FROM ${T.dtl2} WHERE lprd2_lpr_nomor = ?`, [no]);
     await conn.query(`DELETE FROM ${T.dtl} WHERE lprd_lpr_nomor = ?`, [no]);
     await conn.query(`DELETE FROM ${T.hdr} WHERE lpr_nomor = ?`, [no]);
@@ -152,5 +254,6 @@ module.exports = {
   getBrowseLhkProof,
   getDetailLhkProof,
   getResepLhkProof,
+  getResepMatriksLhkProof,
   deleteLhkProof,
 };

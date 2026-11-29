@@ -19,6 +19,7 @@ const {
   periksaSumber,
   pastikanPabrik,
 } = require("./lhkHapusPlankanShared");
+const { siapkanBahan, validasiBahan } = require("./lhkAfdrukShared");
 const { pastikanRantaiLhk } = require("./lhkGerbangRantai");
 
 const PREFIX_NOMOR = "LHK-HP";
@@ -55,10 +56,11 @@ const pastikanLokasiUser = (pabrik, user) => {
 };
 
 // --- validasi payload ---
-// Body: { Tanggal, Kode_Pabrik,
+// Body: { Tanggal, Kode_Pabrik, Bahan: [{ Kode_Bahan, Qty }],
 //         Detail: [{ Nomor_SPK, Keterangan, Plangkan: [{ Ukuran, Qty }] }] }
+// Bahan = catatan pemakaian per LHK (bukan per SPK/MAP), boleh kosong, TIDAK
+// memotong stok. Stok tetap dipotong dari LHK Afdruk.
 // J Plangkan tidak diterima dari client: dihitung = jumlah Qty semua ukuran.
-// HP hanya mencatat plangkan; pemakaian bahan dicatat di LHK Afdruk. Sumber: SPK atau MAP
 const siapkanData = (body = {}) => {
   const tanggal = parseTanggal(body.Tanggal);
 
@@ -69,6 +71,8 @@ const siapkanData = (body = {}) => {
   if (pabrik.length > 10) {
     throw galat("Kode lokasi maksimal 10 karakter");
   }
+
+  const bahan = siapkanBahan(body.Bahan);
 
   const detail = Array.isArray(body.Detail) ? body.Detail : [];
   if (detail.length === 0) {
@@ -128,7 +132,7 @@ const siapkanData = (body = {}) => {
     return { spk, plangkan, jPlangkan, ket };
   });
 
-  return { tanggal, pabrik, baris };
+  return { tanggal, pabrik, bahan, baris };
 };
 
 // Ukuran harus ada di master; nilai yang disimpan = nilai master
@@ -205,6 +209,47 @@ const simpanDetail = async (conn, nomor, baris) => {
      VALUES ?`,
     [valuesDtl2],
   );
+};
+
+// Hapus lalu isi ulang bahan LHK. Tanpa trigger dan tanpa pemotongan stok.
+// Satuan disalin dari master.
+const simpanBahan = async (conn, nomor, bahan, peta) => {
+  await conn.query(`DELETE FROM ${T.bahan} WHERE lhb_lhp_nomor = ?`, [nomor]);
+  if (bahan.length === 0) {
+    return;
+  }
+  await conn.query(
+    `INSERT INTO ${T.bahan}
+       (lhb_lhp_nomor, lhb_brg_kode, lhb_qty, lhb_satuan, lhb_nourut)
+     VALUES ?`,
+    [
+      bahan.map((b, i) => {
+        const m = peta.get(b.kode);
+        return [nomor, m.brg_kode, b.qty, m.brg_satuan, i + 1];
+      }),
+    ],
+  );
+};
+
+const getBahanLhk = async (q, nomor) => {
+  const [rows] = await q.query(
+    `SELECT a.lhb_brg_kode AS Kode_Bahan,
+            IF(IFNULL(b.brg_note, '') = '', b.brg_nama,
+               CONCAT(b.brg_nama, ' - ', b.brg_note)) AS Nama_Bahan,
+            IFNULL(a.lhb_satuan, b.brg_satuan) AS Satuan,
+            a.lhb_qty AS Qty
+     FROM ${T.bahan} a
+     LEFT JOIN ${T.garmenBrg} b ON b.brg_kode = a.lhb_brg_kode
+     WHERE a.lhb_lhp_nomor = ?
+     ORDER BY a.lhb_nourut`,
+    [nomor],
+  );
+  return rows.map((r) => ({
+    Kode_Bahan: String(r.Kode_Bahan),
+    Nama_Bahan: r.Nama_Bahan,
+    Satuan: r.Satuan,
+    Qty: Number(r.Qty),
+  }));
 };
 
 // LHK-HP.yymm.NNNN, dipanggil di dalam lock + transaksi
@@ -299,7 +344,8 @@ const getLhkHapusPlankanById = async (nomor, user) => {
     };
   });
 
-  return { ...hdr[0], Detail };
+  const Bahan = await getBahanLhk(db, no);
+  return { ...hdr[0], Bahan, Detail };
 };
 
 // --- Info SPK/MAP untuk mengisi baris (nama, jumlah, panjang, lebar) ---
@@ -367,6 +413,7 @@ const createLhkHapusPlankan = async (body, user) => {
     });
     await validasiUkuran(conn, data.baris);
     const baris = hitungJumlahMeter(data.baris);
+    const petaBahan = await validasiBahan(conn, data.bahan);
 
     const nomor = await buatNomor(conn, data.tanggal);
     try {
@@ -386,6 +433,7 @@ const createLhkHapusPlankan = async (body, user) => {
       throw e;
     }
     await simpanDetail(conn, nomor, baris);
+    await simpanBahan(conn, nomor, data.bahan, petaBahan);
 
     await conn.commit();
     return nomor;
@@ -437,6 +485,15 @@ const updateLhkHapusPlankan = async (nomor, body, user) => {
 
     await validasiUkuran(conn, data.baris);
     const baris = hitungJumlahMeter(data.baris);
+    const [bahanAda] = await conn.query(
+      `SELECT lhb_brg_kode AS kode FROM ${T.bahan} WHERE lhb_lhp_nomor = ?`,
+      [no],
+    );
+    const petaBahan = await validasiBahan(
+      conn,
+      data.bahan,
+      new Set(bahanAda.map((r) => String(r.kode).toUpperCase())),
+    );
 
     await conn.query(
       `UPDATE ${T.hdr}
@@ -446,6 +503,7 @@ const updateLhkHapusPlankan = async (nomor, body, user) => {
       [data.tanggal, data.pabrik, user?.kode ?? null, no],
     );
     await simpanDetail(conn, no, baris);
+    await simpanBahan(conn, no, data.bahan, petaBahan);
 
     await conn.commit();
     return no;

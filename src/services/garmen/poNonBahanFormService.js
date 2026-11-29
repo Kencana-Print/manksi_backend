@@ -6,6 +6,7 @@ const KECAB_PO_DEFAULT = { P02: "P04" };
 const KECAB_ASET = "P04";
 const resolveKecab = (cabMinta, jenis) =>
   jenis === "ASET" ? KECAB_ASET : KECAB_PO_DEFAULT[cabMinta] || cabMinta || "";
+const TUJUAN_TURUN = ["P02", "P04"]; // P02 - KALIOSO, P04 - JERON
 
 const JENIS_PO = ["ACCESORIES", "OBAT", "SPAREPART", "ATK/RTK", "ASET"];
 const PREFIX_PO = {
@@ -377,6 +378,7 @@ const getPermintaanDetail = async (mbNomor, poNomor = "") => {
            IF(b.brg_note="", b.brg_nama, CONCAT(b.brg_nama, " - ", b.brg_note)) AS Nama,
            b.brg_satuan AS Satuan, d.mbd_ket AS ket, d.mbd_kegunaan AS kegunaan, d.mbd_jumlah AS minta,
            h.mb_cab AS cab, h.mb_jenis AS jenis, h.mb_status AS status,
+           h.mb_tujuan_turun AS tujuanTurun,
            DATE_FORMAT(h.mb_tanggal, '%Y-%m-%d') AS tglminta
     FROM tgarmenmintabeli_dtl d
     INNER JOIN tgarmenmintabeli_hdr h ON h.mb_nomor = d.mbd_nomor
@@ -425,6 +427,7 @@ const saveData = async (payload, user) => {
       po_sup_kode,
       po_jenis,
       po_ppn,
+      po_tujuan_turun,
       detail,
     } = payload;
     detail = Array.isArray(detail) ? detail : [];
@@ -441,6 +444,10 @@ const saveData = async (payload, user) => {
     const ppnHeader = Number(po_ppn || 0);
     if (!(ppnHeader >= 0 && ppnHeader <= 100))
       throw new Error("PPN harus antara 0 sampai 100.");
+
+    if (!TUJUAN_TURUN.includes(po_tujuan_turun)) {
+      throw new Error("Tujuan Penurunan Bahan wajib dipilih.");
+    }
 
     const zdtClose = await tutupBukuService.getTanggalTutupBuku();
     let pinStatus = "";
@@ -643,11 +650,12 @@ const saveData = async (payload, user) => {
     // 4. Eksekusi Header Upsert
     if (isEdit) {
       await conn.query(
-        `UPDATE tgarmenpo_hdr SET po_tanggal=?, po_mb_nomor=?, po_kecab=?, po_ppn=?, po_ket=?, po_sup_kode=?, date_modified=NOW(), user_modified=? WHERE po_nomor=?`,
+        `UPDATE tgarmenpo_hdr SET po_tanggal=?, po_mb_nomor=?, po_kecab=?, po_tujuan_turun=?, po_ppn=?, po_ket=?, po_sup_kode=?, date_modified=NOW(), user_modified=? WHERE po_nomor=?`,
         [
           po_tanggal,
           po_mb_nomor,
           po_kecab,
+          po_tujuan_turun,
           ppnHeader,
           po_ket || "",
           po_sup_kode,
@@ -657,7 +665,7 @@ const saveData = async (payload, user) => {
       );
     } else {
       await conn.query(
-        `INSERT INTO tgarmenpo_hdr (po_jenis, po_nomor, po_tanggal, po_mb_nomor, po_cab, po_kecab, po_ppn, po_sup_kode, po_bagian, po_ket, date_create, user_create) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), ?)`,
+        `INSERT INTO tgarmenpo_hdr (po_jenis, po_nomor, po_tanggal, po_mb_nomor, po_cab, po_kecab, po_tujuan_turun, po_ppn, po_sup_kode, po_bagian, po_ket, date_create, user_create) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), ?)`,
         [
           po_jenis,
           po_nomor,
@@ -665,6 +673,7 @@ const saveData = async (payload, user) => {
           po_mb_nomor,
           user.cabang || "HO-",
           po_kecab,
+          po_tujuan_turun,
           ppnHeader,
           po_sup_kode,
           user.bagian || "",
