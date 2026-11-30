@@ -583,7 +583,14 @@ const getOutstandingDetail = async (sumber, nomorHeader) => {
 };
 
 // ── HISTORY (browse) ──
-const getHistory = async ({ startDate, endDate, cabang, jenisPd = false }) => {
+const getHistory = async ({
+  startDate,
+  endDate,
+  cabang,
+  jenisPd = false,
+  userKode = "",
+  semua = true,
+}) => {
   let sql = `
     SELECT
       b.bon_nomor        AS Nomor,
@@ -612,9 +619,10 @@ const getHistory = async ({ startDate, endDate, cabang, jenisPd = false }) => {
     WHERE 1=1
       AND ${jenisPd ? "" : "NOT "}EXISTS (
         SELECT 1 FROM tpengajuan_uang_muka_hdr ph
-        WHERE ph.pum_bon_nomor = b.bon_nomor AND ph.pum_jenis = 'PD')
+        WHERE ph.pum_bon_nomor = b.bon_nomor AND ph.pum_jenis = 'PD'
+        ${jenisPd && !semua ? "AND ph.pum_user_create = ?" : ""})
   `;
-  const params = [];
+  const params = jenisPd && !semua ? [userKode] : [];
 
   if (startDate && endDate) {
     sql += ` AND b.bon_tanggal BETWEEN ? AND ?`;

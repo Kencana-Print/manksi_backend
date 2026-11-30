@@ -240,4 +240,5 @@ module.exports = {
   batalPenyerahan,
   getBrowsePettyCash,
   getInfoLaci,
+  bolehLihatSemuaPetty,
 };
