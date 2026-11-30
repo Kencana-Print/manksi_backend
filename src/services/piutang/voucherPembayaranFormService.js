@@ -29,19 +29,19 @@ const SQL_TOTAL_PO_BAHAN = `
     * IF(h.po_status_ppn = 1, (100 + h.po_ppn) / 100, 1),
   2)`;
 
-// Syarat tidak boleh lewat Uang Muka (pola sama dengan getPoLainOptions di Pengajuan Transfer)
-const SQL_ADA_UANG_MUKA = `
-  EXISTS (
-    SELECT 1 FROM tpengajuan_uang_muka_dtl pd
-    JOIN tpengajuan_uang_muka_hdr ph ON ph.pum_nomor = pd.pumd_pum_nomor
-    JOIN tpo_dtl x ON x.pod_po_Nomor = pd.pumd_nomor_sumber
-                  AND x.pod_nourut = pd.pumd_item_nourut
-    WHERE pd.pumd_sumber = 'PO_LAIN_LAIN'
-      AND pd.pumd_nomor_sumber = ?
-      AND x.pod_sup_kode = ?
-      AND (ph.pum_status = 'DIAJUKAN'
-           OR (ph.pum_status = 'REALISASI' AND pd.pumd_status_acc = 'ACC'))
-  )`;
+// Nominal yang sudah diserahkan lewat Penyerahan Dana Belanja / Uang Muka atas satu
+// (PO, supplier). Dikurangkan dari sisa PO. Syarat status sama dengan Pengajuan Transfer.
+const SQL_NOMINAL_UANG_MUKA = `
+  SELECT IFNULL(SUM(pd.pumd_nominal_ajuan), 0)
+  FROM tpengajuan_uang_muka_dtl pd
+  JOIN tpengajuan_uang_muka_hdr ph ON ph.pum_nomor = pd.pumd_pum_nomor
+  JOIN tpo_dtl x ON x.pod_po_Nomor = pd.pumd_nomor_sumber
+                AND x.pod_nourut = pd.pumd_item_nourut
+  WHERE pd.pumd_sumber = 'PO_LAIN_LAIN'
+    AND pd.pumd_nomor_sumber = ?
+    AND x.pod_sup_kode = ?
+    AND (ph.pum_status = 'DIAJUKAN'
+         OR (ph.pum_status = 'REALISASI' AND pd.pumd_status_acc = 'ACC'))`;
 
 // Info satu (PO, supplier): total, yang sudah terpakai (voucher POL lain +
 // Pengajuan Transfer langsung), dan status Uang Muka.
@@ -75,17 +75,18 @@ const getInfoPoLain = async (po, sup, excludeVou = "", statusPpn = null) => {
      WHERE ptd_trs = ? AND ptd_sup_kode = ? AND ptd_batal = ''`,
     [tot.nomor, sup],
   );
-  const [[um]] = await db.query(`SELECT ${SQL_ADA_UANG_MUKA} AS ada`, [
-    tot.nomor,
-    sup,
-  ]);
+  const [[um]] = await db.query(
+    `SELECT (${SQL_NOMINAL_UANG_MUKA}) AS nominal`,
+    [tot.nomor, sup],
+  );
 
   return {
     nomor: tot.nomor,
     tanggal: tot.tanggal,
     total: Number(tot.total),
-    sudah: Number(vou.sudah) + Number(pt.sudah),
-    adaUangMuka: Number(um.ada) === 1,
+    uangMuka: Number(um.nominal),
+    // DP/Penyerahan Dana ikut dihitung sebagai yang sudah terpakai
+    sudah: Number(vou.sudah) + Number(pt.sudah) + Number(um.nominal),
   };
 };
 
@@ -239,6 +240,81 @@ const alasanPoBahanTidakValid = async (po, sup, statusPpn) => {
 };
 
 const round2 = (n) => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
+
+// ── DP lewat voucher PO (POB/PON) yang dialokasikan ke BPB milik PO tsb ──
+// DP = total semua voucher tipe PO atas PO itu. Dialokasikan berurutan ke BPB
+// (tanggal, nomor) sampai habis. Deterministik, tidak bergantung status voucher BPB.
+const alokasiFifo = (dp, daftar, nomor) => {
+  let sisa = Number(dp) || 0;
+  for (const b of daftar) {
+    const a = Math.min(Number(b.total), Math.max(0, sisa));
+    sisa -= a;
+    if (b.nomor === nomor)
+      return { total: Number(b.total), alokasi: round2(a) };
+  }
+  return { total: 0, alokasi: 0 };
+};
+
+// BPB Bahan (tbpb_hdr) milik PO yang sudah ada voucher POB
+const getAlokasiDpBpb = async (bpbNomor) => {
+  const [[po]] = await db.query(
+    `SELECT c.po_nomor AS po
+     FROM tbpb_hdr b
+     CROSS JOIN tpo_hdr c
+     WHERE b.bpb_nomor = ? AND ${SQL_BPB_MILIK_PO("b", "c")}
+       AND EXISTS (SELECT 1 FROM tvoucher_dtl v
+                   WHERE v.voud_nota = c.po_nomor AND v.voud_type = 'POB')
+     LIMIT 1`,
+    [bpbNomor],
+  );
+  if (!po) return { po: "", total: 0, alokasi: 0 };
+  const [[dp]] = await db.query(
+    `SELECT IFNULL(SUM(voud_total), 0) AS dp FROM tvoucher_dtl
+     WHERE voud_nota = ? AND voud_type = 'POB'`,
+    [po.po],
+  );
+  const [daftar] = await db.query(
+    `SELECT b.bpb_nomor AS nomor,
+            IFNULL((
+              SELECT SUM((d.bpbD_HARGA*(100-d.bpbd_disc)/100)*d.bpbD_jumlah*
+                         IF(p.po_status_ppn=1,((100+p.po_ppn)/100),1))
+              FROM tbpb_dtl d
+              INNER JOIN tpo_hdr p ON p.po_nomor = b.bpb_po_nomor
+              WHERE d.bpbd_bpb_nomor = b.bpb_nomor
+            ), 0) AS total
+     FROM tbpb_hdr b
+     CROSS JOIN tpo_hdr c
+     WHERE c.po_nomor = ? AND ${SQL_BPB_MILIK_PO("b", "c")}
+     ORDER BY b.bpb_tanggal, b.bpb_nomor`,
+    [po.po],
+  );
+  return { po: po.po, ...alokasiFifo(dp.dp, daftar, bpbNomor) };
+};
+
+// BPB Non Bahan (tgarmenbpb_hdr) milik PO Non Bahan yang sudah ada voucher PON
+const getAlokasiDpBpg = async (bpbNomor) => {
+  const [[h]] = await db.query(
+    `SELECT bpb_po_nomor AS po FROM tgarmenbpb_hdr WHERE bpb_nomor = ?`,
+    [bpbNomor],
+  );
+  if (!h || !h.po) return { po: "", total: 0, alokasi: 0 };
+  const [[dp]] = await db.query(
+    `SELECT IFNULL(SUM(voud_total), 0) AS dp FROM tvoucher_dtl
+     WHERE voud_nota = ? AND voud_type = 'PON'`,
+    [h.po],
+  );
+  if (!(Number(dp.dp) > 0)) return { po: h.po, total: 0, alokasi: 0 };
+  const [daftar] = await db.query(
+    `SELECT b.bpb_nomor AS nomor,
+            IFNULL((SELECT SUM(x.bpbd_jumlah * x.bpbd_harga)
+                    FROM tgarmenbpb_dtl x WHERE x.bpbd_nomor = b.bpb_nomor), 0) AS total
+     FROM tgarmenbpb_hdr b
+     WHERE b.bpb_po_nomor = ?
+     ORDER BY b.bpb_tanggal, b.bpb_nomor`,
+    [h.po],
+  );
+  return { po: h.po, ...alokasiFifo(dp.dp, daftar, bpbNomor) };
+};
 
 // Rincian bahan PO Celup. Nilai bahan = jumlah × harga × (100−disc)/100 × faktor PPN header.
 // Dibulatkan 2 desimal per bahan; selisih pembulatan ditaruh di bahan terakhir supaya
@@ -480,21 +556,6 @@ const getNotaDetail = async (
         "BPB dari PO Lain-lain dibayar lewat Pengajuan Transfer atau Uang Muka. Tidak bisa dibuat Voucher.",
       );
     }
-    const [[sudahPob]] = await db.query(
-      `SELECT 1 AS x
-       FROM tvoucher_dtl v
-       INNER JOIN tpo_hdr c ON c.po_nomor = v.voud_nota
-       INNER JOIN tbpb_hdr b ON b.bpb_nomor = ?
-       WHERE v.voud_type = 'POB'
-         AND ${SQL_BPB_MILIK_PO("b", "c")}
-       LIMIT 1`,
-      [kode],
-    );
-    if (sudahPob) {
-      throw new Error(
-        "BPB ini milik PO yang sudah dibayar lewat tipe PO Bahan. Tidak bisa divoucher lagi.",
-      );
-    }
   }
 
   if (type === "PON") {
@@ -539,11 +600,7 @@ const getNotaDetail = async (
         "PO Lain-lain tidak ditemukan untuk supplier ini (atau status PPN tidak sama dengan voucher).",
       );
     }
-    if (info.adaUangMuka) {
-      throw new Error(
-        `PO ${info.nomor} (supplier ${supKode}) sudah diajukan lewat Uang Muka.`,
-      );
-    }
+
     const nilai = Math.round((info.total - info.sudah) * 100) / 100;
     if (nilai <= 0.005) {
       throw new Error(`PO ${info.nomor} sudah terbayar / diajukan seluruhnya.`);
@@ -552,7 +609,10 @@ const getNotaDetail = async (
       tipe: "POL",
       nomor: info.nomor,
       tanggal: info.tanggal,
-      keterangan: "PO Lain-lain",
+      keterangan:
+        info.uangMuka > 0
+          ? `PO Lain-lain | sudah dikurangi dana belanja ${info.uangMuka.toLocaleString("id-ID")}`
+          : "PO Lain-lain",
       jenis: "",
       nilai,
       nilaiMax: nilai,
@@ -577,32 +637,37 @@ const getNotaDetail = async (
       );
     }
     if (perluBreakdownCelup(info.jenis, supKode)) {
-      const mode = await cekModeCelup(info.nomor);
-      if (mode.utuhLain) {
+      const mode = perluBreakdownCelup(info.jenis, supKode)
+        ? await cekModeCelup(info.nomor)
+        : null;
+      if (mode && mode.utuhLain && Number(info.jenis) === 2) {
         throw new Error(
           `PO ${info.nomor} sudah pernah divoucher utuh (tanpa rincian bahan). Tidak bisa dibreakdown.`,
         );
       }
-      const items = await getItemsCelup(info.nomor);
-      const tersedia = items.filter((i) => !i.vouLain);
-      if (!tersedia.length) {
-        throw new Error(`Semua bahan PO ${info.nomor} sudah dibayar.`);
+      // PO Bahan yang sudah pernah divoucher utuh: lanjut bayar utuh (jalur lama di bawah)
+      if (mode && !mode.utuhLain) {
+        const items = await getItemsCelup(info.nomor);
+        const tersedia = items.filter((i) => !i.vouLain);
+        if (!tersedia.length) {
+          throw new Error(`Semua bahan PO ${info.nomor} sudah dibayar.`);
+        }
+        return {
+          tipe: "POB",
+          nomor: info.nomor,
+          tanggal: info.tanggal,
+          keterangan: LABEL_JENIS_PO[info.jenis] || "PO Celup",
+          jenis: "",
+          breakdown: true,
+          items: items.map((i) => ({ ...i, checked: false })),
+          nilai: 0,
+          nilaiMax: round2(tersedia.reduce((s, i) => s + i.nilai, 0)),
+          bs: 0,
+          tarif: 0,
+          potongan: 0,
+          total: 0,
+        };
       }
-      return {
-        tipe: "POB",
-        nomor: info.nomor,
-        tanggal: info.tanggal,
-        keterangan: LABEL_JENIS_PO[info.jenis] || "PO Celup",
-        jenis: "",
-        breakdown: true,
-        items: items.map((i) => ({ ...i, checked: false })),
-        nilai: 0,
-        nilaiMax: round2(tersedia.reduce((s, i) => s + i.nilai, 0)),
-        bs: 0,
-        tarif: 0,
-        potongan: 0,
-        total: 0,
-      };
     }
 
     const nilai = Math.round((info.total - info.sudah) * 100) / 100;
@@ -622,22 +687,6 @@ const getNotaDetail = async (
       potongan: 0,
       total: nilai,
     };
-  }
-
-  if (resolvedType === "BPG") {
-    const [[milikPon]] = await db.query(
-      `SELECT b.bpb_po_nomor AS po
-       FROM tgarmenbpb_hdr b
-       INNER JOIN tvoucher_dtl v
-         ON v.voud_nota = b.bpb_po_nomor AND v.voud_type = 'PON'
-       WHERE b.bpb_nomor = ? LIMIT 1`,
-      [kode],
-    );
-    if (milikPon) {
-      throw new Error(
-        `BPB ini milik PO ${milikPon.po} yang sudah dibayar lewat tipe PO Non Bahan. Tidak bisa divoucher lagi.`,
-      );
-    }
   }
 
   let sql = "";
@@ -814,7 +863,23 @@ const getNotaDetail = async (
     throw new Error("Nota tidak ditemukan.");
   }
 
-  const nilai = Number(row.Total) - Number(row.SudahDibayar);
+  let nilai = Number(row.Total) - Number(row.SudahDibayar);
+  let keterangan = row.Keterangan;
+
+  // DP lewat voucher PO (POB/PON) dipotongkan ke BPB milik PO tsb
+  let dpAlok = null;
+  if (prefix === "PBG") dpAlok = await getAlokasiDpBpb(row.Nomor);
+  else if (resolvedType === "BPG" && Number(row.Total) > 0)
+    dpAlok = await getAlokasiDpBpg(row.Nomor);
+  if (dpAlok && dpAlok.alokasi > 0) {
+    nilai = round2(nilai - dpAlok.alokasi);
+    if (nilai <= 0.005) {
+      throw new Error(
+        `Nota ${row.Nomor} sudah tertutup oleh DP PO ${dpAlok.po}.`,
+      );
+    }
+    keterangan = `${keterangan || ""} | DP PO ${dpAlok.po} dipotong ${dpAlok.alokasi.toLocaleString("id-ID")}`;
+  }
   const nilaiMax = nilai;
 
   let bs = 0;
@@ -824,7 +889,7 @@ const getNotaDetail = async (
     tipe: row.Tipe,
     nomor: row.Nomor,
     tanggal: row.Tanggal,
-    keterangan: row.Keterangan,
+    keterangan,
     jenis: row.Jenis || "",
     nilai,
     nilaiMax,
@@ -861,12 +926,6 @@ const searchNota = async (type, supKode, search = "") => {
              AND NOT EXISTS (
                SELECT 1 FROM tpo_hdr px
                WHERE px.po_nomor = bpb_po_nomor AND px.po_jenis = 4
-             )
-             AND NOT EXISTS (
-               SELECT 1 FROM tvoucher_dtl pv
-               INNER JOIN tpo_hdr pc ON pc.po_nomor = pv.voud_nota
-               WHERE pv.voud_type = 'POB'
-                 AND ${SQL_BPB_MILIK_PO("tbpb_hdr", "pc")}
              )
              ${search ? "AND (bpb_nomor LIKE ? OR sup_nama LIKE ?)" : ""}
            ORDER BY bpb_tanggal DESC LIMIT 100`;
@@ -977,6 +1036,18 @@ const searchNota = async (type, supKode, search = "") => {
                       WHERE t.ptd_trs = h.po_nomor
                         AND t.ptd_sup_kode = d.pod_sup_kode
                         AND t.ptd_batal = ''
+                    ), 0)
+                    + IFNULL((
+                      SELECT SUM(pd.pumd_nominal_ajuan)
+                      FROM tpengajuan_uang_muka_dtl pd
+                      JOIN tpengajuan_uang_muka_hdr ph ON ph.pum_nomor = pd.pumd_pum_nomor
+                      JOIN tpo_dtl x2 ON x2.pod_po_Nomor = pd.pumd_nomor_sumber
+                                     AND x2.pod_nourut = pd.pumd_item_nourut
+                      WHERE pd.pumd_sumber = 'PO_LAIN_LAIN'
+                        AND pd.pumd_nomor_sumber = h.po_nomor
+                        AND x2.pod_sup_kode = d.pod_sup_kode
+                        AND (ph.pum_status = 'DIAJUKAN'
+                             OR (ph.pum_status = 'REALISASI' AND pd.pumd_status_acc = 'ACC'))
                     ), 0) AS Sudah
              FROM tpo_hdr h
              INNER JOIN tpo_dtl d
@@ -984,17 +1055,6 @@ const searchNota = async (type, supKode, search = "") => {
              LEFT JOIN tsupplier s ON s.sup_kode = d.pod_sup_kode
              WHERE h.po_jenis = 4 AND d.pod_sup_kode = ?
                ${search ? "AND h.po_nomor LIKE ?" : ""}
-               AND NOT EXISTS (
-                 SELECT 1 FROM tpengajuan_uang_muka_dtl pd
-                 JOIN tpengajuan_uang_muka_hdr ph ON ph.pum_nomor = pd.pumd_pum_nomor
-                 JOIN tpo_dtl x2 ON x2.pod_po_Nomor = pd.pumd_nomor_sumber
-                                AND x2.pod_nourut = pd.pumd_item_nourut
-                 WHERE pd.pumd_sumber = 'PO_LAIN_LAIN'
-                   AND pd.pumd_nomor_sumber = h.po_nomor
-                   AND x2.pod_sup_kode = d.pod_sup_kode
-                   AND (ph.pum_status = 'DIAJUKAN'
-                        OR (ph.pum_status = 'REALISASI' AND pd.pumd_status_acc = 'ACC'))
-               )
              GROUP BY h.po_nomor, h.po_tanggal, h.po_status_ppn, h.po_ppn,
                       d.pod_sup_kode, s.sup_nama
            ) x
@@ -1064,10 +1124,6 @@ const searchNota = async (type, supKode, search = "") => {
     FROM tgarmenbpb_hdr h
     LEFT JOIN tsupplier s ON s.sup_kode = h.bpb_sup_kode
     WHERE 1=1
-    AND NOT EXISTS (
-        SELECT 1 FROM tvoucher_dtl pv
-        WHERE pv.voud_type = 'PON' AND pv.voud_nota = h.bpb_po_nomor
-      )
       ${search ? "AND (h.bpb_nomor LIKE ? OR h.bpb_ket LIKE ? OR s.sup_nama LIKE ?)" : ""}
     HAVING (Total > 0 AND Total > SudahDibayar)
         OR (Total = 0 AND JumlahVoucher = 0)
@@ -1168,7 +1224,10 @@ const getNilaiSisa = async (nota, tipe = "") => {
     [nota],
   );
   if (!row) return 0;
-  return Number(row.Total || 0) - Number(row.bpb_nilai_voucher || 0);
+  const dp = await getAlokasiDpBpb(nota);
+  return (
+    Number(row.Total || 0) - Number(row.bpb_nilai_voucher || 0) - dp.alokasi
+  );
 };
 
 // ── Load data existing voucher (edit) ─────────────────────────────────
@@ -1220,9 +1279,10 @@ const getDetailForm = async (nomor) => {
                               AND v.voud_vou_nomor <> ?), 0) AS lain`,
             [r.voud_nota, r.voud_nota, nomor],
           );
+          const dpBpg = await getAlokasiDpBpg(r.voud_nota);
           baris.nilaiMax =
             Number(g.total) > 0
-              ? Math.max(0, Number(g.total) - Number(g.lain))
+              ? Math.max(0, Number(g.total) - Number(g.lain) - dpBpg.alokasi)
               : 0; // BPB tanpa harga: nominal bebas
         }
         // PO Celup yang dibayar per bahan: kirim rincian + status ceklis
@@ -1484,20 +1544,20 @@ const save = async (payload, userKode) => {
         `BPB ${lain.map((r) => r.bpb_nomor).join(", ")} berasal dari PO Lain-lain dan dibayar lewat Pengajuan Transfer.`,
       );
     }
+  }
 
-    // BPB milik PO yang sudah dibayar lewat tipe POB (voucher lain) tidak boleh divoucher
-    const [sudahPob] = await db.query(
-      `SELECT DISTINCT b.bpb_nomor
-       FROM tvoucher_dtl v
-       INNER JOIN tpo_hdr c ON c.po_nomor = v.voud_nota
-       INNER JOIN tbpb_hdr b ON b.bpb_nomor IN (?)
-       WHERE v.voud_type = 'POB' AND v.voud_vou_nomor <> ?
-         AND ${SQL_BPB_MILIK_PO("b", "c")}`,
-      [daftarBpb, isEdit ? nomor : ""],
+  for (const d of detail.filter((x) => x.tipe === "BPB" && x.nomor)) {
+    const dp = await getAlokasiDpBpb(d.nomor);
+    if (dp.alokasi <= 0) continue;
+    const [[lain]] = await db.query(
+      `SELECT IFNULL(SUM(voud_total), 0) AS sudah FROM tvoucher_dtl
+       WHERE voud_nota = ? AND voud_vou_nomor <> ?`,
+      [d.nomor, isEdit ? nomor : ""],
     );
-    if (sudahPob.length) {
+    const maks = round2(dp.total - dp.alokasi - Number(lain.sudah));
+    if (Number(d.nilai) > maks + 0.005) {
       throw new Error(
-        `BPB ${sudahPob.map((r) => r.bpb_nomor).join(", ")} milik PO yang sudah dibayar lewat tipe PO Bahan.`,
+        `Nilai BPB ${d.nomor} melebihi sisa setelah DP PO ${dp.po}. Sisa: ${maks.toLocaleString("id-ID")}.`,
       );
     }
   }
@@ -1514,11 +1574,7 @@ const save = async (payload, userKode) => {
         `PO ${d.nomor} tidak ditemukan untuk supplier ${supKode}, atau status PPN-nya tidak sama dengan voucher.`,
       );
     }
-    if (info.adaUangMuka) {
-      throw new Error(
-        `PO ${info.nomor} (supplier ${supKode}) sudah diajukan lewat Uang Muka.`,
-      );
-    }
+
     const sisa = info.total - info.sudah;
     if (Number(d.nilai) > sisa + 0.005) {
       throw new Error(
@@ -1576,21 +1632,6 @@ const save = async (payload, userKode) => {
     if (campurPon.length) {
       throw new Error(
         `BPB ${campurPon.map((r) => r.bpb_nomor).join(", ")} milik PO yang juga ada di voucher ini sebagai PO Non Bahan. Pilih salah satu.`,
-      );
-    }
-  }
-  if (daftarBpgVou.length) {
-    const [milikPon] = await db.query(
-      `SELECT DISTINCT b.bpb_nomor, b.bpb_po_nomor
-       FROM tgarmenbpb_hdr b
-       INNER JOIN tvoucher_dtl v
-         ON v.voud_nota = b.bpb_po_nomor AND v.voud_type = 'PON'
-       WHERE b.bpb_nomor IN (?) AND v.voud_vou_nomor <> ?`,
-      [daftarBpgVou, isEdit ? nomor : ""],
-    );
-    if (milikPon.length) {
-      throw new Error(
-        `BPB ${milikPon.map((r) => r.bpb_nomor).join(", ")} milik PO yang sudah dibayar lewat tipe PO Non Bahan.`,
       );
     }
   }
@@ -1654,21 +1695,19 @@ const save = async (payload, userKode) => {
     // PO Celup supplier breakdown: nilai ditentukan SERVER dari bahan yang dicentang
     if (perluBreakdownCelup(info.jenis, supKode)) {
       const mode = await cekModeCelup(info.nomor, isEdit ? nomor : "");
-      if (mode.utuhLain) {
+      if (mode.utuhLain && Number(info.jenis) === 2) {
         throw new Error(
           `PO ${info.nomor} sudah pernah divoucher utuh (tanpa rincian bahan). Tidak bisa dibreakdown.`,
         );
       }
-      if (!mode.utuhIni) {
+      if (!mode.utuhIni && !mode.utuhLain) {
         const dipilih = new Set(
           (Array.isArray(d.items) ? d.items : [])
             .filter((i) => i.checked)
             .map((i) => Number(i.nourut)),
         );
         if (!dipilih.size) {
-          throw new Error(
-            `PO Celup ${info.nomor}: centang minimal satu bahan.`,
-          );
+          throw new Error(`PO ${info.nomor}: centang minimal satu bahan.`);
         }
         const semua = await getItemsCelup(info.nomor, isEdit ? nomor : "");
         const terpilih = semua.filter((i) => dipilih.has(i.nourut));
@@ -1729,12 +1768,14 @@ const save = async (payload, userKode) => {
       if (Number(lain.n) > 0) {
         throw new Error(`BPB Non Bahan ${d.nomor} sudah pernah divoucherkan.`);
       }
-    } else if (nilaiBpg > Number(bpg.Total) - Number(lain.sudah) + 0.005) {
-      throw new Error(
-        `Nilai BPB Non Bahan ${d.nomor} melebihi sisa. Sisa: ${(
-          Number(bpg.Total) - Number(lain.sudah)
-        ).toLocaleString("id-ID")}.`,
-      );
+    } else {
+      const dpBpg = await getAlokasiDpBpg(d.nomor);
+      const maksBpg = Number(bpg.Total) - Number(lain.sudah) - dpBpg.alokasi;
+      if (nilaiBpg > maksBpg + 0.005) {
+        throw new Error(
+          `Nilai BPB Non Bahan ${d.nomor} melebihi sisa. Sisa: ${maksBpg.toLocaleString("id-ID")}.`,
+        );
+      }
     }
   }
 
@@ -2337,6 +2378,119 @@ const hapusRealisasi = async (nomor) => {
   }
 };
 
+// ── Sisa kekurangan pembayaran per nota PO (untuk kolom browse voucher) ──
+// daftar: [{ tipe: 'POL'|'POB'|'PON', nomor, sup }]
+// Return Map: "TIPE|NOMOR|SUP" → { sisa, adaUangMuka }
+const getSisaPoBatch = async (daftar) => {
+  const hasil = new Map();
+  const per = (t) => daftar.filter((d) => d.tipe === t);
+  const kunci = (t, n, s) => `${t}|${n}|${s}`;
+
+  const pol = per("POL");
+  if (pol.length) {
+    const nomor = [...new Set(pol.map((d) => d.nomor))];
+    const [tot] = await db.query(
+      `SELECT h.po_nomor AS nomor, d.pod_sup_kode AS sup,
+              ${SQL_TOTAL_PO_LAIN} AS total
+       FROM tpo_hdr h
+       INNER JOIN tpo_dtl d
+         ON d.pod_po_Nomor = h.po_nomor AND d.pod_bhn_kode <> ''
+       WHERE h.po_nomor IN (?) AND h.po_jenis = 4
+       GROUP BY h.po_nomor, d.pod_sup_kode`,
+      [nomor],
+    );
+    const [vou] = await db.query(
+      `SELECT v.voud_nota AS nomor, vh.vou_sup_kode AS sup,
+              SUM(v.voud_total) AS sudah
+       FROM tvoucher_dtl v
+       INNER JOIN tvoucher_hdr vh ON vh.vou_nomor = v.voud_vou_nomor
+       WHERE v.voud_nota IN (?) AND v.voud_type = 'POL'
+       GROUP BY v.voud_nota, vh.vou_sup_kode`,
+      [nomor],
+    );
+    const [pt] = await db.query(
+      `SELECT ptd_trs AS nomor, ptd_sup_kode AS sup, SUM(ptd_nominal) AS sudah
+       FROM finance.tpengajuan_transfer_dtl
+       WHERE ptd_trs IN (?) AND ptd_batal = ''
+       GROUP BY ptd_trs, ptd_sup_kode`,
+      [nomor],
+    );
+    const [um] = await db.query(
+      `SELECT pd.pumd_nomor_sumber AS nomor, x.pod_sup_kode AS sup,
+              SUM(pd.pumd_nominal_ajuan) AS sudah
+       FROM tpengajuan_uang_muka_dtl pd
+       JOIN tpengajuan_uang_muka_hdr ph ON ph.pum_nomor = pd.pumd_pum_nomor
+       JOIN tpo_dtl x ON x.pod_po_Nomor = pd.pumd_nomor_sumber
+                     AND x.pod_nourut = pd.pumd_item_nourut
+       WHERE pd.pumd_sumber = 'PO_LAIN_LAIN'
+         AND pd.pumd_nomor_sumber IN (?)
+         AND (ph.pum_status = 'DIAJUKAN'
+              OR (ph.pum_status = 'REALISASI' AND pd.pumd_status_acc = 'ACC'))
+       GROUP BY pd.pumd_nomor_sumber, x.pod_sup_kode`,
+      [nomor],
+    );
+    const sudah = new Map();
+    for (const r of [...vou, ...pt, ...um]) {
+      const k = kunci("POL", r.nomor, r.sup);
+      sudah.set(k, (sudah.get(k) || 0) + Number(r.sudah));
+    }
+    const adaUm = new Set(um.map((r) => kunci("POL", r.nomor, r.sup)));
+    for (const r of tot) {
+      const k = kunci("POL", r.nomor, r.sup);
+      hasil.set(k, {
+        sisa: round2(Number(r.total) - (sudah.get(k) || 0)),
+        adaUangMuka: adaUm.has(k),
+      });
+    }
+  }
+
+  const pob = per("POB");
+  if (pob.length) {
+    const nomor = [...new Set(pob.map((d) => d.nomor))];
+    const [rows] = await db.query(
+      `SELECT h.po_nomor AS nomor, ${SQL_TOTAL_PO_BAHAN} AS total,
+              IFNULL((SELECT SUM(v.voud_total) FROM tvoucher_dtl v
+                      WHERE v.voud_nota = h.po_nomor AND v.voud_type = 'POB'), 0) AS sudah
+       FROM tpo_hdr h
+       INNER JOIN tpo_dtl d
+         ON d.pod_po_Nomor = h.po_nomor AND d.pod_bhn_kode <> ''
+       WHERE h.po_nomor IN (?)
+       GROUP BY h.po_nomor, h.po_status_ppn, h.po_ppn`,
+      [nomor],
+    );
+    for (const r of rows) {
+      // PO ini tidak dibedakan per supplier → kunci pakai '*'
+      hasil.set(kunci("POB", r.nomor, "*"), {
+        sisa: round2(Number(r.total) - Number(r.sudah)),
+        adaUangMuka: false,
+      });
+    }
+  }
+
+  const pon = per("PON");
+  if (pon.length) {
+    const nomor = [...new Set(pon.map((d) => d.nomor))];
+    const [rows] = await db.query(
+      `SELECT h.po_nomor AS nomor, ${SQL_TOTAL_PON} AS total,
+              IFNULL((SELECT SUM(v.voud_total) FROM tvoucher_dtl v
+                      WHERE v.voud_nota = h.po_nomor AND v.voud_type = 'PON'), 0) AS sudah
+       FROM tgarmenpo_hdr h
+       INNER JOIN tgarmenpo_dtl d ON d.pod_nomor = h.po_nomor
+       WHERE h.po_nomor IN (?)
+       GROUP BY h.po_nomor, h.po_ppn`,
+      [nomor],
+    );
+    for (const r of rows) {
+      hasil.set(kunci("PON", r.nomor, "*"), {
+        sisa: round2(Number(r.total) - Number(r.sudah)),
+        adaUangMuka: false,
+      });
+    }
+  }
+
+  return hasil;
+};
+
 module.exports = {
   getMaxNomor,
   getSupplier,
@@ -2346,6 +2500,7 @@ module.exports = {
   getDetailForm,
   cekStatusRealisasi,
   getRekapTersedia,
+  getSisaPoBatch,
   save,
   // Realisasi
   getMaxNomorRealisasi,

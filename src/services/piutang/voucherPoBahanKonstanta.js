@@ -41,9 +41,16 @@ const SQL_BPB_MILIK_PO = (b, p) => `(
 // Tambah kode supplier di sini bila ada yang menyusul.
 const SUPPLIER_BREAKDOWN_CELUP = ["00423"]; // SARANA MAKIN MULYA
 
-const perluBreakdownCelup = (jenis, supKode) =>
-  Number(jenis) === 2 &&
-  SUPPLIER_BREAKDOWN_CELUP.includes(String(supKode || "").trim());
+// Jenis PO yang dibayar per bahan untuk SEMUA supplier: PO Bahan (0 lama, 3).
+const JENIS_BREAKDOWN_SEMUA_SUPPLIER = [0, 3];
+
+const perluBreakdownCelup = (jenis, supKode) => {
+  const j = Number(jenis);
+  if (JENIS_BREAKDOWN_SEMUA_SUPPLIER.includes(j)) return true;
+  return (
+    j === 2 && SUPPLIER_BREAKDOWN_CELUP.includes(String(supKode || "").trim())
+  );
+};
 
 module.exports = {
   SUPPLIER_BREAKDOWN_CELUP,
@@ -53,4 +60,5 @@ module.exports = {
   LABEL_JENIS_PO,
   TANGGAL_MULAI_PO_BAHAN,
   SQL_BPB_MILIK_PO,
+  JENIS_BREAKDOWN_SEMUA_SUPPLIER,
 };

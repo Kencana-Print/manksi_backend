@@ -4,6 +4,7 @@ const { assertVoucherTidakDiRekap } = require("./rekapVoucherGuardService");
 const {
   sqlNominalVoucher,
 } = require("../pembelian/pengajuanTransferFormService");
+const { getSisaPoBatch } = require("./voucherPembayaranFormService");
 
 // Baris tipe POB (PO Bahan/Greige/Celup dipanggil langsung ke voucher):
 // voud_nota = nomor PO, jenisnya dibaca dari tpo_hdr.po_jenis.
@@ -56,6 +57,7 @@ const getBrowse = async (startDate, endDate) => {
        a.vou_sup_kode                                     AS KodeSupplier,
        IFNULL(b.sup_nama, '')                             AS Supplier,
        IFNULL(a.vou_nomor_pajak, '')                      AS NomorPajak,
+       IFNULL(a.vou_nomor_invoice, '')                    AS NomorInvoice,
        a.vou_total                                        AS Total,
        IFNULL((
          SELECT SUM(IF(d2.voud2_tambah = 1, -1, 1) * d2.voud2_harga * d2.voud2_jumlah)
@@ -110,7 +112,45 @@ const getBrowse = async (startDate, endDate) => {
      ORDER BY MID(a.vou_nomor, 5, 5)`,
     [startDate, endDate],
   );
-  return rows;
+
+  // Keterangan Sisa Kekurangan Pembayaran (hanya nota PO: POL/POB/PON)
+  const nomorVou = rows.map((r) => r.Nomor);
+  const petaKet = new Map();
+  if (nomorVou.length) {
+    const [lines] = await db.query(
+      `SELECT d.voud_vou_nomor AS vou, d.voud_type AS tipe,
+              d.voud_nota AS nota, h.vou_sup_kode AS sup
+       FROM tvoucher_dtl d
+       INNER JOIN tvoucher_hdr h ON h.vou_nomor = d.voud_vou_nomor
+       WHERE d.voud_vou_nomor IN (?) AND d.voud_type IN ('POL','POB','PON')
+       ORDER BY d.voud_vou_nomor, d.voud_nota`,
+      [nomorVou],
+    );
+    const sisaMap = await getSisaPoBatch(
+      lines.map((l) => ({ tipe: l.tipe, nomor: l.nota, sup: l.sup })),
+    );
+    for (const l of lines) {
+      const info =
+        sisaMap.get(`${l.tipe}|${l.nota}|${l.sup}`) ||
+        sisaMap.get(`${l.tipe}|${l.nota}|*`);
+      if (!info) continue;
+      const teks =
+        info.sisa > 0.005
+          ? `${l.nota}: Rp ${Math.round(info.sisa).toLocaleString("id-ID")}`
+          : `${l.nota}: Lunas`;
+      const tambah = info.adaUangMuka
+        ? `${teks} (sudah dikurangi dana belanja)`
+        : teks;
+      const arr = petaKet.get(l.vou) || [];
+      arr.push(tambah);
+      petaKet.set(l.vou, arr);
+    }
+  }
+
+  return rows.map((r) => ({
+    ...r,
+    KetSisaKekurangan: (petaKet.get(r.Nomor) || []).join("; "),
+  }));
 };
 
 // ── Browse Detail ─────────────────────────────────────────────────────
