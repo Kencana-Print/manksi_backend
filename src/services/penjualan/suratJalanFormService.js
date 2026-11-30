@@ -1,5 +1,6 @@
 const db = require("../../config/database");
 const tutupBukuService = require("../tutupBukuService");
+const { ukuranTampil } = require("./suratJalanService");
 
 // ─────────────────────────────────────────────────────────
 // GENERATE NOMOR SJ
@@ -1101,11 +1102,13 @@ const getDataCetak = async (nomor) => {
           p.perush_nama, p.perush_alamat, p.perush_kota, p.perush_telp, p.perush_email,
           c.cus_nama, c.cus_alamat, c.cus_kota, c.cus_telp, c.cus_fax,
           g.gdg_nama,
+          dv.divisi AS divisi_nama,
           DATE_FORMAT(h.date_create,'%d-%m-%Y %T') AS created
      FROM tsj_hdr h
      INNER JOIN tperusahaan p ON p.perush_kode = h.sj_perush_kode
      INNER JOIN tcustomer   c ON c.cus_kode    = h.sj_cus_kode
      LEFT JOIN  tgudang     g ON g.gdg_kode    = h.sj_gdg_kode
+     LEFT JOIN  tdivisi    dv ON dv.kode       = h.sj_divisi
      WHERE h.sj_nomor = ?`,
     [nomor],
   );
@@ -1142,8 +1145,19 @@ const getDataCetak = async (nomor) => {
 
   const totalJumlah = dtl.reduce((s, r) => s + Number(r.sjd_jumlah || 0), 0);
 
+  // Spanduk/MMT: kolom Ukuran = Panjang X Lebar otomatis
+  const detail = dtl.map((r) => ({
+    ...r,
+    sjd_ukuran: ukuranTampil(
+      normalizedHdr.divisi_nama,
+      r.spk_panjang,
+      r.spk_lebar,
+      r.sjd_ukuran,
+    ),
+  }));
+
   // Return header yang sudah dinormalisasi
-  return { header: normalizedHdr, detail: dtl, totalJumlah };
+  return { header: normalizedHdr, detail, totalJumlah };
 };
 
 // ─────────────────────────────────────────────────────────
