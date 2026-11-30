@@ -1463,29 +1463,10 @@ const save = async (payload, userKode) => {
 
   if (!supKode) throw new Error("Supplier belum diisi.");
 
-  // Bahan tambahan hanya untuk voucher yang memuat BPB Jasa (BPJ).
-  // Dicek ke database karena d.tipe dikirim klien.
+  // Biaya tambahan (materai, selisih beli ecer/roll, dsb.) boleh untuk semua tipe nota.
   const bahanIsi = (Array.isArray(bahanTambahan) ? bahanTambahan : []).filter(
     (b) => b && b.nama,
   );
-  if (bahanIsi.length) {
-    const nomorBpj = detail
-      .filter((d) => d.tipe === "BPJ" && d.nomor)
-      .map((d) => d.nomor);
-    let adaBpj = false;
-    if (nomorBpj.length) {
-      const [[row]] = await db.query(
-        `SELECT COUNT(*) AS n FROM tbpj_hdr WHERE bpj_nomor IN (?)`,
-        [nomorBpj],
-      );
-      adaBpj = Number(row.n) > 0;
-    }
-    if (!adaBpj) {
-      throw new Error(
-        "Bahan tambahan hanya boleh untuk voucher yang memuat BPB Jasa.",
-      );
-    }
-  }
 
   const daftarBpb = detail
     .filter((d) => d.tipe === "BPB" && d.nomor)
@@ -1871,7 +1852,7 @@ const save = async (payload, userKode) => {
     );
     const totalPotongan = potonganFinal.reduce((s, p) => s + p.nilai, 0);
     if (vouTotal - bahanNet - (Number(disc) || 0) - totalPotongan < -0.005)
-      throw new Error("Total potongan melebihi nilai voucher.");
+      throw new Error("Total potongan dan biaya melebihi nilai voucher.");
   }
 
   const invoice = String(nomorInvoice || "")

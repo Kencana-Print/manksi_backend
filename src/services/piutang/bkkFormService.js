@@ -1,10 +1,8 @@
 const db = require("../../config/database");
 const tutupBukuService = require("../tutupBukuService");
 const { assertBolehPosting, sqlTanpaInduk } = require("../postingGuardService");
-const {
-  assertBkkBelumDiklaim,
-  assertTidakKeKasKlaim,
-} = require("./klaimKasKecilGuardService");
+const { assertTidakKeKasKlaim } = require("./klaimKasKecilGuardService");
+const { normCabang } = require("./klaimKasKecilKonstanta");
 const {
   getRekapPanggilOptions,
   getRekapPanggilRows,
@@ -190,6 +188,13 @@ const getDetailForm = async (nomor) => {
 
   if (rows.length === 0) throw new Error("Nomor BKK tersebut belum ada.");
 
+  const [[kl]] = await db.query(
+    `SELECT kkd_kkh_nomor AS klaim, kkd_nominal AS nominal
+     FROM tklaim_kaskecil_dtl
+     WHERE kkd_kunci = ? LIMIT 1`,
+    [nomor],
+  );
+
   const h = rows[0];
   const detail = rows
     .filter((r) => r.jurd_uraian)
@@ -235,6 +240,8 @@ const getDetailForm = async (nomor) => {
     keterangan: h.jur_keterangan || "",
     cabang: h.jur_cabang,
     cabang_old: h.jur_cabang,
+    klaim: kl?.klaim || "",
+    klaim_nominal: Number(kl?.nominal) || 0,
     detail,
   };
 };
@@ -249,14 +256,43 @@ const bypassTutupBukuAktif = () => {
   return hariIni <= BYPASS_TUTUP_BUKU_SAMPAI;
 };
 
-// SEMENTARA: BKK yang sudah diklaim Kas Kecil boleh diedit sampai tanggal ini
-// (inklusif, format YYYY-MM-DD). Lewat tanggal ini guard aktif lagi otomatis.
-const BYPASS_EDIT_BKK_KLAIM_SAMPAI = "2026-11-21";
+// Klaim Kas Kecil: BKK yang sudah diklaim (kkd_kunci = nomor BKK) tetap boleh
+// diedit (tanggal, penerima, nota, keterangan, uraian, akun lawan/debit), tapi
+// akun kas (kredit header), cabang, dan total dikunci supaya KKK tetap sah di
+// Pengajuan Transfer (pastikanNominalBkk). Dipanggil SEBELUM menulis tabel
+// Finance (MyISAM, tidak bisa di-rollback). Mengembalikan true bila terklaim.
+const cekBkkTerklaim = async (conn, nomor, { rekKode, cabang, total }) => {
+  const [[k]] = await conn.query(
+    `SELECT kkd_kkh_nomor AS klaim, kkd_nominal AS nominal
+     FROM tklaim_kaskecil_dtl
+     WHERE kkd_kunci = ? LIMIT 1`,
+    [nomor],
+  );
+  if (!k) return false;
 
-const bypassEditBkkKlaimAktif = () => {
-  const n = new Date();
-  const hariIni = `${n.getFullYear()}-${String(n.getMonth() + 1).padStart(2, "0")}-${String(n.getDate()).padStart(2, "0")}`;
-  return hariIni <= BYPASS_EDIT_BKK_KLAIM_SAMPAI;
+  const [[lama]] = await conn.query(
+    `SELECT jur_rek_kode AS rek, jur_cabang AS cabang
+     FROM finance.tjurnal WHERE jur_no = ?`,
+    [nomor],
+  );
+  if (!lama) return false;
+
+  if (String(rekKode || "") !== String(lama.rek || "")) {
+    throw new Error(
+      `BKK ${nomor} sudah diklaim di ${k.klaim}. Akun kas tidak boleh diganti (${lama.rek}).`,
+    );
+  }
+  if (normCabang(cabang) !== normCabang(lama.cabang)) {
+    throw new Error(
+      `BKK ${nomor} sudah diklaim di ${k.klaim}. Cabang tidak boleh diganti.`,
+    );
+  }
+  if (Math.abs(Number(total) - Number(k.nominal)) > 0.005) {
+    throw new Error(
+      `BKK ${nomor} sudah diklaim di ${k.klaim}. Total harus tetap ${Number(k.nominal).toLocaleString("id-ID")}. Batalkan klaim dahulu bila nominal perlu diubah.`,
+    );
+  }
+  return true;
 };
 
 // ── Simpan ────────────────────────────────────────────────────────────
@@ -273,18 +309,6 @@ const saveData = async (payload, user) => {
     cabang_old,
     detail,
   } = payload;
-
-  // Klaim Kas Kecil: BKK yang sudah diklaim tidak boleh diubah, dan detail
-  // ke kas kecil yang diisi ulang lewat klaim ditolak.
-  if (isEdit) {
-    if (bypassEditBkkKlaimAktif()) {
-      console.warn(
-        `[BYPASS edit BKK terklaim] ${nomor} diedit oleh ${user?.username || user?.nama || "-"} (berlaku s/d ${BYPASS_EDIT_BKK_KLAIM_SAMPAI})`,
-      );
-    } else {
-      await assertBkkBelumDiklaim(nomor);
-    }
-  }
 
   // Cek tutup buku. Saat edit, tanggal TERSIMPAN juga dicek, supaya BKK di
   // periode tertutup tidak bisa "dikeluarkan" dengan memindah tanggalnya.
@@ -350,6 +374,15 @@ const saveData = async (payload, user) => {
       });
     }
 
+    // Klaim Kas Kecil: akun kas, cabang, dan total BKK terklaim dikunci.
+    const terklaim = isEdit
+      ? await cekBkkTerklaim(conn, nomor, {
+          rekKode: rek_kode,
+          cabang,
+          total: barisAktif.reduce((s, d) => s + (Number(d.total) || 0), 0),
+        })
+      : false;
+
     // Pagar induk kas: tolak posting ke akun induk mulai tanggal cut-off.
     await assertBolehPosting(
       [
@@ -368,7 +401,7 @@ const saveData = async (payload, user) => {
     let flagEdit = isEdit;
 
     // Delphi: jika edit dan cabang berubah → delete lalu insert baru
-    if (isEdit && cabang !== cabang_old) {
+    if (isEdit && cabang !== cabang_old && !terklaim) {
       await conn.query(`DELETE FROM finance.tjurnal WHERE jur_no = ?`, [nomor]);
       flagEdit = false;
     }

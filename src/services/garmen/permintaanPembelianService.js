@@ -1,5 +1,6 @@
 const db = require("../../config/database");
 const tutupBukuService = require("../tutupBukuService");
+const { getQtyBpbPerMinta } = require("./poNonBahanFormService");
 
 const getBrowse = async (startDate, endDate, jenis, cabang, userBagian) => {
   let queryParams = [startDate, endDate];
@@ -112,25 +113,13 @@ const getBrowseDetail = async (nomor, jenis) => {
       b.brg_satuan AS Satuan,
       ${extraCols}
       d.mbd_jumlah AS Jumlah,
-      -- [FIX] Terima = Bpb + Msi (sebelumnya cuma Bpb, field "msi"
-      -- dari tgarmenmso_dtl belum pernah dihitung sama sekali, jadi
-      -- Terima di web selalu 0 untuk barang yang diterima lewat MSO)
-      (
-        IFNULL((
-          SELECT SUM(dd.bpbd_jumlah) 
-          FROM tgarmenbpb_hdr hh
-          INNER JOIN tgarmenbpb_dtl dd ON dd.bpbd_nomor = hh.bpb_nomor
-          WHERE hh.bpb_mb_nomor = d.mbd_nomor AND dd.bpbd_brg_kode = d.mbd_brg_kode
-        ), 0)
-        +
-        IFNULL((
-          SELECT SUM(msod_jumlah)
-          FROM tgarmenmso_dtl
-          WHERE msod_msi_nomor <> ''
-            AND msod_mb_nomor = d.mbd_nomor
-            AND msod_brg_kode = d.mbd_brg_kode
-        ), 0)
-      ) AS Terima,
+      IFNULL((
+        SELECT SUM(msod_jumlah)
+        FROM tgarmenmso_dtl
+        WHERE msod_msi_nomor <> ''
+          AND msod_mb_nomor = d.mbd_nomor
+          AND msod_brg_kode = d.mbd_brg_kode
+      ), 0) AS TerimaMso,
       IFNULL((
         SELECT c.mbd2_ket 
         FROM tgarmenmintabeli_dtl2 c 
@@ -144,7 +133,14 @@ const getBrowseDetail = async (nomor, jenis) => {
   `;
 
   const [rows] = await db.query(query, [nomor]);
-  return rows;
+
+  // BPB (langsung + lewat PO, alokasi FIFO per baris PO) memakai fungsi yang sama
+  // dengan status PO/permintaan, supaya angkanya selalu sinkron.
+  const bpb = await getQtyBpbPerMinta(nomor, db);
+  return rows.map(({ TerimaMso, ...r }) => ({
+    ...r,
+    Terima: (Number(bpb.get(r.Kode)) || 0) + (Number(TerimaMso) || 0),
+  }));
 };
 
 const deletePermintaan = async (nomor) => {

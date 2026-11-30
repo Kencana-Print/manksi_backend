@@ -502,11 +502,11 @@ const getBrowsePendingAll = async () => {
          FROM tvoucher_dtl2 d2
          WHERE d2.voud2_vou_nomor = a.vou_nomor
        ), 0)                                              AS BahanTambahan,
-       a.vou_total - IFNULL((
-         SELECT SUM(IF(d2.voud2_tambah = 1, -1, 1) * d2.voud2_harga * d2.voud2_jumlah)
-         FROM tvoucher_dtl2 d2
-         WHERE d2.voud2_vou_nomor = a.vou_nomor
-       ), 0) - IFNULL(a.vou_disc, 0)                      AS Net,
+       ${sqlNominalVoucher("a")}                          AS Net,
+       IFNULL((
+         SELECT SUM(voud3_nilai) FROM tvoucher_dtl3
+         WHERE voud3_vou_nomor = a.vou_nomor
+       ), 0)                                              AS Potongan,
        IFNULL(a.vou_disc, 0)                             AS Disc,
        IFNULL(a.vou_status_realisasi, '')                AS Status,
        ''                                                 AS NomorRealisasi,
