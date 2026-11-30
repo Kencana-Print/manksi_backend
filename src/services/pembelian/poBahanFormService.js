@@ -236,12 +236,12 @@ const getDetail = async (nomor) => {
   if (header.po_jenis === 2) {
     const [bpb] = await db.query(
       `SELECT h.bpb_nomor FROM tbpb_hdr h
-       WHERE (h.bpb_keterangan = ? OR h.bpb_po_nomor = ?)
+       WHERE h.bpb_keterangan = ?
          AND NOT EXISTS (
            SELECT 1 FROM tbpb_qc_lot q WHERE q.bql_bpb_nomor = h.bpb_nomor
          )
        ORDER BY h.bpb_nomor LIMIT 1`,
-      [nomor, nomor],
+      [nomor],
     );
     if (bpb.length > 0) noBPB = bpb[0].bpb_nomor;
   }
@@ -391,7 +391,7 @@ const saveData = async (payload, userKode) => {
     const statusPpnHeader = isLainLain ? 0 : header.po_status_ppn;
     const ppnHeader = isLainLain ? 0 : header.po_ppn;
     let jenisTersimpan = jpo; // bisa dipertahankan ke nilai lama saat edit (lihat bawah)
-    let nomorBPB = header.no_bpb || "";
+    let nomorBPB = "";
 
     // A. Validasi Tutup Buku Lanjutan
     const zdtClose = await tutupBukuService.getTanggalTutupBuku();
@@ -552,6 +552,18 @@ const saveData = async (payload, userKode) => {
             `Nomor SPK/MAP tidak ditemukan: ${tidakAda.join(", ")}`,
           );
       }
+    }
+
+    // A3b. PO Celup baru: PO Greige wajib ada dan berjenis Greige
+    if (jpo === 2 && !isEdit) {
+      const greigeNo = String(header.po_greige || "").trim();
+      if (!greigeNo) throw new Error("PO Greige wajib diisi untuk PO Celup.");
+      const [gr] = await conn.query(
+        `SELECT po_jenis FROM tpo_hdr WHERE po_nomor = ?`,
+        [greigeNo],
+      );
+      if (gr.length === 0 || Number(gr[0].po_jenis) !== 1)
+        throw new Error(`PO Greige ${greigeNo} tidak ditemukan.`);
     }
 
     // A4. Permintaan Pembelian Bahan (MBB) ada di header: satu PO satu permintaan.
@@ -794,22 +806,23 @@ const saveData = async (payload, userKode) => {
         );
       }
 
-      // PO Celup: edit menimpa detail BPB-nya. No. BPB dari klien harus milik PO
-      // ini, dan BPB itu tidak boleh sudah divoucher.
-      if (jenisDb === 2 && nomorBPB) {
-        const [bpbSah] = await conn.query(
+      // PO Celup: BPB otomatis dicari server lewat keterangan (nomor PO Celup),
+      // bukan dari kiriman klien. Tidak ketemu = PO lama tanpa BPB otomatis,
+      // BPB dilewati. BPB tidak boleh sudah divoucher.
+      nomorBPB = "";
+      if (jenisDb === 2) {
+        const [bpbOto] = await conn.query(
           `SELECT h.bpb_nomor FROM tbpb_hdr h
-           WHERE h.bpb_nomor = ? AND (h.bpb_keterangan = ? OR h.bpb_po_nomor = ?)
-             AND NOT EXISTS (
-               SELECT 1 FROM tbpb_qc_lot q WHERE q.bql_bpb_nomor = h.bpb_nomor
-             )`,
-          [nomorBPB, nomorPO, nomorPO],
+            WHERE h.bpb_keterangan = ?
+              AND NOT EXISTS (
+                SELECT 1 FROM tbpb_qc_lot q WHERE q.bql_bpb_nomor = h.bpb_nomor
+              )
+            ORDER BY h.bpb_nomor LIMIT 1`,
+          [nomorPO],
         );
-        if (bpbSah.length === 0) {
-          throw new Error(
-            "No. BPB tidak sesuai dengan PO ini, atau BPB tersebut dibuat dari QC Bahan.",
-          );
-        }
+        nomorBPB = bpbOto.length > 0 ? bpbOto[0].bpb_nomor : "";
+      }
+      if (nomorBPB) {
         const [cekVoucherBpb] = await conn.query(
           `SELECT voud_vou_nomor FROM tvoucher_dtl WHERE voud_nota = ? LIMIT 1`,
           [nomorBPB],
