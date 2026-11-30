@@ -19,6 +19,7 @@ const {
   periksaSumber,
   pastikanPabrik,
 } = require("./lhkHapusPlankanShared");
+const { siapkanBahan, validasiBahan } = require("./lhkAfdrukShared");
 const { pastikanRantaiLhk } = require("./lhkGerbangRantai");
 
 const PREFIX_NOMOR = "LHK-HP";
@@ -55,10 +56,11 @@ const pastikanLokasiUser = (pabrik, user) => {
 };
 
 // --- validasi payload ---
-// Body: { Tanggal, Kode_Pabrik,
+// Body: { Tanggal, Kode_Pabrik, Bahan: [{ Kode_Bahan, Qty }],
 //         Detail: [{ Nomor_SPK, Keterangan, Plangkan: [{ Ukuran, Qty }] }] }
+// Bahan = catatan pemakaian per LHK (bukan per SPK/MAP), boleh kosong, TIDAK
+// memotong stok. Stok tetap dipotong dari LHK Afdruk.
 // J Plangkan tidak diterima dari client: dihitung = jumlah Qty semua ukuran.
-// HP hanya mencatat plangkan; pemakaian bahan dicatat di LHK Afdruk.
 const siapkanData = (body = {}) => {
   const tanggal = parseTanggal(body.Tanggal);
 
@@ -70,9 +72,11 @@ const siapkanData = (body = {}) => {
     throw galat("Kode lokasi maksimal 10 karakter");
   }
 
+  const bahan = siapkanBahan(body.Bahan);
+
   const detail = Array.isArray(body.Detail) ? body.Detail : [];
   if (detail.length === 0) {
-    throw galat("Minimal satu baris MAP harus diisi");
+    throw galat("Minimal satu baris SPK/MAP harus diisi");
   }
 
   const sudah = new Set();
@@ -80,13 +84,13 @@ const siapkanData = (body = {}) => {
     const n = i + 1;
     const spk = teks(d?.Nomor_SPK);
     if (!spk) {
-      throw galat(`Baris ${n}: nomor MAP wajib diisi`);
+      throw galat(`Baris ${n}: nomor SPK/MAP wajib diisi`);
     }
     if (spk.length > 20) {
-      throw galat(`Baris ${n}: nomor MAP maksimal 20 karakter`);
+      throw galat(`Baris ${n}: nomor SPK/MAP maksimal 20 karakter`);
     }
     if (sudah.has(spk)) {
-      throw galat(`Baris ${n}: MAP ${spk} sudah ada di baris lain`);
+      throw galat(`Baris ${n}: SPK/MAP ${spk} sudah ada di baris lain`);
     }
     sudah.add(spk);
 
@@ -128,7 +132,7 @@ const siapkanData = (body = {}) => {
     return { spk, plangkan, jPlangkan, ket };
   });
 
-  return { tanggal, pabrik, baris };
+  return { tanggal, pabrik, bahan, baris };
 };
 
 // Ukuran harus ada di master; nilai yang disimpan = nilai master
@@ -147,27 +151,14 @@ const validasiUkuran = async (q, baris) => {
   });
 };
 
-// HP hanya untuk MAP (tmemospk); nomor SPK biasa (tspk) ditolak.
-const pastikanHanyaMap = async (q, daftarNomor) => {
-  const [rows] = await q.query(
-    `SELECT mspk_nomor AS nomor FROM ${T.memoSpk} WHERE mspk_nomor IN (?)`,
-    [daftarNomor],
-  );
-  const ada = new Set(rows.map((r) => norm(r.nomor)));
-  for (const no of daftarNomor) {
-    if (!ada.has(norm(no))) {
-      throw galat(`${no} bukan MAP. LHK Hapus Plankan hanya untuk MAP`);
-    }
-  }
-};
-
 const validasiSumberBaris = async (q, baris, user) => {
-  const daftar = baris.map((b) => b.spk);
-  const peta = await ambilInfoSpk(q, daftar);
+  const peta = await ambilInfoSpk(
+    q,
+    baris.map((b) => b.spk),
+  );
   for (const b of baris) {
     periksaSumber(peta.get(b.spk), b.spk, user);
   }
-  await pastikanHanyaMap(q, daftar);
 };
 
 // J Meter = jumlah (ukuran x Qty) seluruh ukuran. Dipanggil setelah
@@ -178,7 +169,7 @@ const hitungJumlahMeter = (baris) =>
       b.plangkan.reduce((a, p) => a + p.nilai * p.qty, 0),
     );
     if (jumlahMeter > MAKS_ANGKA) {
-      throw galat(`MAP ${b.spk}: J Meter terlalu besar`);
+      throw galat(`SPK/MAP ${b.spk}: J Meter terlalu besar`);
     }
     return { ...b, jumlahMeter };
   });
@@ -218,6 +209,47 @@ const simpanDetail = async (conn, nomor, baris) => {
      VALUES ?`,
     [valuesDtl2],
   );
+};
+
+// Hapus lalu isi ulang bahan LHK. Tanpa trigger dan tanpa pemotongan stok.
+// Satuan disalin dari master.
+const simpanBahan = async (conn, nomor, bahan, peta) => {
+  await conn.query(`DELETE FROM ${T.bahan} WHERE lhb_lhp_nomor = ?`, [nomor]);
+  if (bahan.length === 0) {
+    return;
+  }
+  await conn.query(
+    `INSERT INTO ${T.bahan}
+       (lhb_lhp_nomor, lhb_brg_kode, lhb_qty, lhb_satuan, lhb_nourut)
+     VALUES ?`,
+    [
+      bahan.map((b, i) => {
+        const m = peta.get(b.kode);
+        return [nomor, m.brg_kode, b.qty, m.brg_satuan, i + 1];
+      }),
+    ],
+  );
+};
+
+const getBahanLhk = async (q, nomor) => {
+  const [rows] = await q.query(
+    `SELECT a.lhb_brg_kode AS Kode_Bahan,
+            IF(IFNULL(b.brg_note, '') = '', b.brg_nama,
+               CONCAT(b.brg_nama, ' - ', b.brg_note)) AS Nama_Bahan,
+            IFNULL(a.lhb_satuan, b.brg_satuan) AS Satuan,
+            a.lhb_qty AS Qty
+     FROM ${T.bahan} a
+     LEFT JOIN ${T.garmenBrg} b ON b.brg_kode = a.lhb_brg_kode
+     WHERE a.lhb_lhp_nomor = ?
+     ORDER BY a.lhb_nourut`,
+    [nomor],
+  );
+  return rows.map((r) => ({
+    Kode_Bahan: String(r.Kode_Bahan),
+    Nama_Bahan: r.Nama_Bahan,
+    Satuan: r.Satuan,
+    Qty: Number(r.Qty),
+  }));
 };
 
 // LHK-HP.yymm.NNNN, dipanggil di dalam lock + transaksi
@@ -312,7 +344,8 @@ const getLhkHapusPlankanById = async (nomor, user) => {
     };
   });
 
-  return { ...hdr[0], Detail };
+  const Bahan = await getBahanLhk(db, no);
+  return { ...hdr[0], Bahan, Detail };
 };
 
 // --- Info SPK/MAP untuk mengisi baris (nama, jumlah, panjang, lebar) ---
@@ -321,7 +354,6 @@ const getInfoSpk = async (nomor, user) => {
   const peta = await ambilInfoSpk(db, [no]);
   const info = peta.get(no);
   periksaSumber(info, no, user);
-  await pastikanHanyaMap(db, [no]);
   await pastikanRantaiLhk(db, { kodeLini: "HAPUS_PLANKAN", daftarSpk: [no] });
   return {
     Nomor_SPK: info.nomor,
@@ -381,6 +413,7 @@ const createLhkHapusPlankan = async (body, user) => {
     });
     await validasiUkuran(conn, data.baris);
     const baris = hitungJumlahMeter(data.baris);
+    const petaBahan = await validasiBahan(conn, data.bahan);
 
     const nomor = await buatNomor(conn, data.tanggal);
     try {
@@ -400,6 +433,7 @@ const createLhkHapusPlankan = async (body, user) => {
       throw e;
     }
     await simpanDetail(conn, nomor, baris);
+    await simpanBahan(conn, nomor, data.bahan, petaBahan);
 
     await conn.commit();
     return nomor;
@@ -451,6 +485,15 @@ const updateLhkHapusPlankan = async (nomor, body, user) => {
 
     await validasiUkuran(conn, data.baris);
     const baris = hitungJumlahMeter(data.baris);
+    const [bahanAda] = await conn.query(
+      `SELECT lhb_brg_kode AS kode FROM ${T.bahan} WHERE lhb_lhp_nomor = ?`,
+      [no],
+    );
+    const petaBahan = await validasiBahan(
+      conn,
+      data.bahan,
+      new Set(bahanAda.map((r) => String(r.kode).toUpperCase())),
+    );
 
     await conn.query(
       `UPDATE ${T.hdr}
@@ -460,6 +503,7 @@ const updateLhkHapusPlankan = async (nomor, body, user) => {
       [data.tanggal, data.pabrik, user?.kode ?? null, no],
     );
     await simpanDetail(conn, no, baris);
+    await simpanBahan(conn, no, data.bahan, petaBahan);
 
     await conn.commit();
     return no;

@@ -4,6 +4,8 @@ const T = {
   hdr: "tlhk_hapusplangkan_hdr",
   dtl: "tlhk_hapusplangkan_dtl",
   dtl2: "tlhk_hapusplangkan_dtl_2",
+  bahan: "tlhk_hapusplangkan_bahan",
+  garmenBrg: "tgarmen_brg",
   ukuran: "tms_plangkan_2",
   pabrik: "tpabrik",
   spk: "tspk",

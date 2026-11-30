@@ -26,6 +26,12 @@ router.get(
   checkPermission(MENU_ID_PROOF, "view"),
   controller.getResep,
 );
+router.get(
+  "/resep-matriks",
+  verifyToken,
+  checkPermission(MENU_ID_PROOF, "view"),
+  controller.getResepMatriks,
+);
 router.delete(
   "/:nomor",
   verifyToken,

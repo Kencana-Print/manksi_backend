@@ -17,7 +17,11 @@ const getBrowseLhkHapusPlankan = async (tglAwal, tglAkhir, user) => {
     SELECT h.lhp_nomor AS Nomor,
            DATE_FORMAT(h.lhp_tanggal, '%Y-%m-%d') AS Tanggal,
            h.lhp_pab_kode AS Kode_Pabrik,
-           p.pab_nama AS Nama_Pabrik
+           p.pab_nama AS Nama_Pabrik,
+           (SELECT GROUP_CONCAT(CONCAT(b.lhb_brg_kode, ':', b.lhb_qty)
+                                SEPARATOR '|')
+            FROM ${T.bahan} b
+            WHERE b.lhb_lhp_nomor = h.lhp_nomor) AS Bahan_Raw
     FROM ${T.hdr} h
     LEFT JOIN ${T.pabrik} p ON p.pab_kode = h.lhp_pab_kode
     WHERE h.lhp_tanggal BETWEEN ? AND ?
@@ -91,6 +95,7 @@ const deleteLhkHapusPlankan = async (nomor, user) => {
     await pastikanBelumDipakai(conn, no, user);
 
     await conn.query(`DELETE FROM ${T.dtl2} WHERE lhpd2_lhp_nomor = ?`, [no]);
+    await conn.query(`DELETE FROM ${T.bahan} WHERE lhb_lhp_nomor = ?`, [no]);
     await conn.query(`DELETE FROM ${T.dtl} WHERE lhpd_lhp_nomor = ?`, [no]);
     await conn.query(`DELETE FROM ${T.hdr} WHERE lhp_nomor = ?`, [no]);
 

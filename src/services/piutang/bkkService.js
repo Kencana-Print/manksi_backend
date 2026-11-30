@@ -47,6 +47,8 @@ const getBrowseDetail = async (startDate, endDate, cabang) => {
       d.jurd_jur_no   AS Nomor,
       d.jurd_nourut   AS No,
       d.jurd_uraian   AS Uraian,
+      IFNULL(d.jurd_sup_kode, '') AS SupKode,
+      IFNULL(d.jurd_sup_nama, '') AS SupNama,
       d.jurd_debet    AS Nominal,
       d.jurd_rek_kode AS Account,
       IFNULL(r.rek_nama,'') AS NamaAccount,

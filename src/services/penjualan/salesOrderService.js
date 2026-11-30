@@ -153,8 +153,8 @@ const getBrowseList = async (filters) => {
         y.spk_kain AS Kain, y.spk_finishing AS Finishing,
         ${hargaCol}
         y.date_create AS Created, y.spk_jumlah AS Pesan,
-        IF(y.spk_jumlah_kirim > 0, y.spk_jumlah_kirim, IFNULL(ppic.spk_jumlah_kirim, 0)) AS Kirim,
-        (y.spk_jumlah - IF(y.spk_jumlah_kirim > 0, y.spk_jumlah_kirim, IFNULL(ppic.spk_jumlah_kirim, 0))) AS Kurang,
+        IF(ppic.spk_nomor IS NOT NULL, IFNULL(ppic.spk_jumlah_kirim, 0), y.spk_jumlah_kirim) AS Kirim,
+        (y.spk_jumlah - IF(ppic.spk_nomor IS NOT NULL, IFNULL(ppic.spk_jumlah_kirim, 0), y.spk_jumlah_kirim)) AS Kurang,
         sl.sal_nama AS Sales, ${groupCusCol}
         y.spk_nomor_po AS PO, y.spk_ketpo AS KetPO,
         y.spk_tgl_po AS DatePO, y.spk_DatelinePO AS DatelinePO,
@@ -372,7 +372,7 @@ const deleteOrder = async (nomor, userDetails) => {
       "Transaksi tersebut sudah close (Tutup Buku). Tidak bisa dihapus.",
     );
   }
-  if (Number(data.jumlah_kirim) > 0) {
+  if (Number(data.jumlah_kirim) > 0 || Number(data.ppic_kirim) > 0) {
     throw new Error("Sudah ada pengiriman pada SO ini. Tidak bisa dihapus.");
   }
 

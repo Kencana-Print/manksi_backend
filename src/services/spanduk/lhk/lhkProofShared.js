@@ -13,6 +13,9 @@ const T = {
   resep: "tlhk_proof_resep",
   garmenBrg: "tgarmen_brg",
   stokObat: "tmasterstok_obat",
+  resepWarna: "tlhk_proof_resep_warna",
+  resepIsi: "tlhk_proof_resep_isi",
+  desain: "tlhkdesign",
 };
 
 // Proof tidak masuk rantai mutasi produksi (keputusan 16 Okt 2026)

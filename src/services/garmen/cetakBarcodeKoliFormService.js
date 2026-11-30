@@ -22,6 +22,8 @@ const FG_SCOPE = { GJ001: "P04", GJ002: "P01", WH002: "P02" };
 const GUDANG_SPANDUK = "WH002";
 // GJ001: penerimaan jasa lipat/finishing ke gudang ini dianggap setara LHK Finishing.
 const BPJ_GDG_FINISHING = "GP019";
+// Jenis order Garmen yang tidak wajib LHK Finishing / BPB Jasa untuk STBJ
+const JO_TANPA_LHK_FINISHING = ["LL"];
 const MAKS_KOLI_PER_SPK = 500;
 // STBJ bertanggal sebelum ini tidak diatur QR koli (legacy)
 const QR_KOLI_MULAI = "2026-11-21";
@@ -274,19 +276,28 @@ const generateKoliStbj = async (
       lhkMap.set(k, Math.max(lhkMap.get(k) ?? 0, Number(r.qty) || 0));
     }
 
-    // GJ001: SPK yang sudah punya penerimaan jasa lipat/finishing ke GP019
-    // tidak perlu menunggu LHK Finishing internal. Cukup ada BPJ-nya.
+    // SPK yang sudah punya penerimaan jasa lipat/finishing (BPB Jasa ke gudang
+    // Lipat cabang) tidak perlu menunggu LHK Finishing internal. Cukup ada BPB-nya.
+    // GJ001 tetap GP019; cabang lain memakai gudang asal mutasi lipat -> koli.
+    const gdgLipat = gdg === "GJ001" ? BPJ_GDG_FINISHING : pair.asal;
     const bpjSpk = new Set();
-    if (gdg === "GJ001") {
-      const [bpjRows] = await conn.query(
-        `SELECT DISTINCT po.pojh_spk_nomor AS spk
-         FROM tbpj_hdr h
-         INNER JOIN tpojasa_hdr po ON po.pojh_nomor = h.bpj_po_nomor
-         WHERE h.bpj_gdgp_kode = ? AND po.pojh_spk_nomor IN (?)`,
-        [BPJ_GDG_FINISHING, spkList],
-      );
-      bpjRows.forEach((r) => bpjSpk.add(String(r.spk).toUpperCase()));
-    }
+    const [bpjRows] = await conn.query(
+      `SELECT DISTINCT po.pojh_spk_nomor AS spk
+       FROM tbpj_hdr h
+       INNER JOIN tpojasa_hdr po ON po.pojh_nomor = h.bpj_po_nomor
+       WHERE h.bpj_gdgp_kode = ? AND po.pojh_spk_nomor IN (?)`,
+      [gdgLipat, spkList],
+    );
+    bpjRows.forEach((r) => bpjSpk.add(String(r.spk).toUpperCase()));
+
+    // Jenis order tertentu (LL) dibebaskan dari gate LHK Finishing / BPB Jasa
+    const bebasLhk = new Set();
+    const [joRows] = await conn.query(
+      `SELECT spk_nomor FROM tspk
+       WHERE spk_nomor IN (?) AND UPPER(TRIM(spk_jo_kode)) IN (?)`,
+      [spkList, JO_TANPA_LHK_FINISHING],
+    );
+    joRows.forEach((r) => bebasLhk.add(String(r.spk_nomor).toUpperCase()));
 
     const [lainRows] = await conn.query(
       `SELECT stbjd_spk_nomor AS spk,
@@ -310,7 +321,9 @@ const generateKoliStbj = async (
       const d = dasar.get(k);
       const dicek = !d || pcs > d.pcs + 0.001; // baris baru atau bertambah
       const adaBpjFinishing = bpjSpk.has(String(r.spk).toUpperCase());
-      const ok = adaBpjFinishing || (lhk !== null && pcs <= sisa + 0.001);
+      const jenisBebas = bebasLhk.has(String(r.spk).toUpperCase());
+      const ok =
+        jenisBebas || adaBpjFinishing || (lhk !== null && pcs <= sisa + 0.001);
       return {
         spk: r.spk,
         size: r.size,
@@ -327,7 +340,7 @@ const generateKoliStbj = async (
       .filter((g) => g.dicek && !g.ok)
       .map((g) =>
         g.lhk === null
-          ? `SPK ${g.spk} size ${g.size}: LHK Finishing (ter-approve) belum ada.`
+          ? `SPK ${g.spk} size ${g.size}: LHK Finishing (ter-approve) atau BPB Jasa Lipat belum ada.`
           : `SPK ${g.spk} size ${g.size}: STBJ ${g.pcs} > sisa LHK ${g.sisa} (LHK ${g.lhk}, dipakai STBJ lain ${g.lain}).`,
       );
   }

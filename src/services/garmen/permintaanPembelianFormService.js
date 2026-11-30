@@ -11,8 +11,7 @@ const PREFIX_JENIS = {
   SPAREPART: "MBS",
   ASET: "MBI",
 };
-const BAGIAN_ASET = ["GA", "EDP"]; // yang boleh membuat Permintaan Pembelian Aset
-
+const TUJUAN_TURUN = ["P02", "P04"]; // P02 - KALIOSO, P04 - JERON
 const generateNomor = async (jenis, tanggal) => {
   const prefix = PREFIX_JENIS[jenis] || "MBK";
 
@@ -160,15 +159,6 @@ const saveData = async (data, userKode, bagian, cabang) => {
   try {
     await conn.beginTransaction();
 
-    if (
-      data.header.mb_jenis === "ASET" &&
-      !BAGIAN_ASET.includes(String(bagian || "").toUpperCase())
-    ) {
-      throw new Error(
-        "Permintaan Pembelian Aset hanya untuk bagian GA atau EDP.",
-      );
-    }
-
     const itemTerisi = data.items.filter(
       (item) => item.kode && Number(item.jumlah) > 0,
     );
@@ -190,6 +180,10 @@ const saveData = async (data, userKode, bagian, cabang) => {
 
     let nomor = data.header.mb_nomor;
     const isEdit = !!data.isEdit;
+
+    if (!TUJUAN_TURUN.includes(data.header.mb_tujuan_turun)) {
+      throw new Error("Tujuan Penurunan Bahan wajib dipilih.");
+    }
 
     // Dokumen baru: CC wajib. Edit: wajib hanya bila dokumen itu sudah punya CC
     // (dokumen lama sebelum fitur ini boleh tetap kosong).
@@ -266,13 +260,14 @@ const saveData = async (data, userKode, bagian, cabang) => {
 
       await conn.query(
         `INSERT INTO tgarmenmintabeli_hdr 
-        (mb_jenis, mb_nomor, mb_tanggal, mb_mintake, mb_ket, mb_priority, mb_cab, mb_bagian, date_create, user_create)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, NOW(), ?)`,
+        (mb_jenis, mb_nomor, mb_tanggal, mb_mintake, mb_tujuan_turun, mb_ket, mb_priority, mb_cab, mb_bagian, date_create, user_create)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), ?)`,
         [
           data.header.mb_jenis,
           nomor,
           data.header.mb_tanggal,
           data.header.mb_mintake,
+          data.header.mb_tujuan_turun,
           data.header.mb_ket,
           data.header.mb_priority,
           cabang,
@@ -283,12 +278,13 @@ const saveData = async (data, userKode, bagian, cabang) => {
     } else {
       await conn.query(
         `UPDATE tgarmenmintabeli_hdr SET 
-        mb_tanggal = ?, mb_mintake = ?, mb_ket = ?, mb_priority = ?, 
+        mb_tanggal = ?, mb_mintake = ?, mb_tujuan_turun = ?, mb_ket = ?, mb_priority = ?, 
         date_modified = NOW(), user_modified = ?
         WHERE mb_nomor = ?`,
         [
           data.header.mb_tanggal,
           data.header.mb_mintake,
+          data.header.mb_tujuan_turun,
           data.header.mb_ket,
           data.header.mb_priority,
           userKode,

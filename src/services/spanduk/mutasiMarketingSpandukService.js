@@ -105,6 +105,7 @@ const getDetail = async (tglAwal, tglAkhir, user) => {
            IFNULL(m.mspk_nama, '') AS Nama_MAP,
            d.mmkd_qty AS Qty_Jadi,
            d.mmkd_qty_kirim AS Qty_Kirim,
+           IFNULL(d.mmkd_keterangan, '') AS Keterangan_MAP,
            IFNULL(NULLIF(u.user_nama, ''), IFNULL(m.user_create, '')) AS MO,
            DATE_FORMAT(d.mmkd_diterima_tgl, '%Y-%m-%d') AS Tgl_Diterima
     FROM ${T.dtl} d

@@ -57,6 +57,7 @@ const getDetailForm = async (nomor) => {
       SELECT h.*, DATE_FORMAT(h.bpb_tanggal, '%Y-%m-%d') AS bpb_tanggal_fmt,
              IFNULL(p.po_ket, "") AS ketpo, 
              IFNULL(i.iv_nomor, "") AS Noiv,
+             IF(h.bpb_po_nomor <> '', p.po_tujuan_turun, j.mb_tujuan_turun) AS tujuanTurun,
              IFNULL(DATE_FORMAT(p.po_tanggal, '%Y-%m-%d'), "") AS tglpo,
              IFNULL(DATE_FORMAT(j.mb_tanggal, '%Y-%m-%d'), "") AS tglminta,
              s.sup_nama, s.sup_alamat, s.sup_kota
@@ -188,7 +189,8 @@ const getPermintaanDetail = async (mbNomor, bpbNomor = "") => {
   try {
     const qDtl = `
       SELECT d.mbd_brg_kode AS Kode, IF(b.brg_note="", b.brg_nama, CONCAT(b.brg_nama, " - ", b.brg_note)) AS Nama, 
-             b.brg_satuan AS Satuan, d.mbd_jumlah AS minta, h.mb_cab, DATE_FORMAT(h.mb_tanggal, '%Y-%m-%d') AS tglminta
+             b.brg_satuan AS Satuan, d.mbd_jumlah AS minta, h.mb_cab, h.mb_tujuan_turun AS tujuanTurun,
+             DATE_FORMAT(h.mb_tanggal, '%Y-%m-%d') AS tglminta
       FROM tgarmenmintabeli_dtl d
       INNER JOIN tgarmenmintabeli_hdr h ON h.mb_nomor = d.mbd_nomor
       LEFT JOIN tgarmen_brg b ON b.brg_kode = d.mbd_brg_kode
@@ -209,7 +211,11 @@ const getPermintaanDetail = async (mbNomor, bpbNomor = "") => {
       r.kegunaan = "";
     }
     return {
-      header: { mb_cab: rows[0]?.mb_cab, tglminta: rows[0]?.tglminta },
+      header: {
+        mb_cab: rows[0]?.mb_cab,
+        tglminta: rows[0]?.tglminta,
+        tujuanTurun: rows[0]?.tujuanTurun || "",
+      },
       detail: rows,
     };
   } finally {
@@ -226,6 +232,7 @@ const getPoDetail = async (poNomor, bpbNomor = "") => {
     const [hdrRows] = await conn.query(
       `SELECT h.po_mb_nomor, DATE_FORMAT(m.mb_tanggal, '%Y-%m-%d') AS tglminta,
               DATE_FORMAT(h.po_tanggal, '%Y-%m-%d') AS tglpo, h.po_ket AS ketpo,
+              h.po_tujuan_turun AS tujuanTurun,
               h.po_sup_kode, s.sup_nama, s.sup_alamat, s.sup_kota
        FROM tgarmenpo_hdr h
        LEFT JOIN tsupplier s ON s.sup_kode = h.po_sup_kode
@@ -275,6 +282,7 @@ const getPoDetail = async (poNomor, bpbNomor = "") => {
       tglminta: h.tglminta,
       tglpo: h.tglpo,
       ketpo: h.ketpo,
+      tujuanTurun: h.tujuanTurun,
       po_sup_kode: h.po_sup_kode,
       sup_nama: h.sup_nama,
       sup_alamat: h.sup_alamat,

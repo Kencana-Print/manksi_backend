@@ -45,6 +45,19 @@ const getResep = async (req, res) => {
   }
 };
 
+const getResepMatriks = async (req, res) => {
+  try {
+    const data = await service.getResepMatriksLhkProof(
+      req.query.tglAwal,
+      req.query.tglAkhir,
+      req.user,
+    );
+    res.status(200).json({ success: true, data });
+  } catch (error) {
+    kirimError(res, error, 400);
+  }
+};
+
 const remove = async (req, res) => {
   try {
     await service.deleteLhkProof(req.params.nomor, req.user);
@@ -54,4 +67,4 @@ const remove = async (req, res) => {
   }
 };
 
-module.exports = { getBrowse, getDetail, getResep, remove };
+module.exports = { getBrowse, getDetail, getResep, getResepMatriks, remove };
