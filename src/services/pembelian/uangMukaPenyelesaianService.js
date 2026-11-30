@@ -15,6 +15,7 @@ const TANGGAL_MULAI_SISA = "2026-10-22";
 const AMBANG_SISA = 100;
 const badRequest = (msg) => Object.assign(new Error(msg), { status: 400 });
 const fmtRp = (n) => Number(n || 0).toLocaleString("id-ID");
+const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 
 // Bon dengan date_create >= tanggal ini: item permintaan pembelian (MB...) wajib
 // punya BPB non bahan dari Gudang, dan stok TIDAK lagi ditulis ke
@@ -144,7 +145,7 @@ const getFormData = async (nomor) => {
   const [[bon]] = await db.query(
     `
       SELECT k.bon_nomor, k.bon_selesai, k.bon_jenis, k.bon_tanggal,
-        k.bon_pjh_nomor, k.bon_jur_no, k.bon_rek_kode,
+        k.bon_pjh_nomor, k.bon_jur_no, k.bon_jur_no_atm, k.bon_rek_kode,
         k.bon_nota, k.bon_nominal, k.bon_penerima,
         k.bon_keterangan,
         k.bon_cabang, k.bon_byrvoucher,
@@ -261,6 +262,7 @@ const getFormData = async (nomor) => {
       jenis_item: r.mb_jenis_item || "",
       cab_item: r.mb_cab_item || "",
       bpb: r.bond_bpb_nomor || "",
+      sumber: r.bond_sumber_rek_kode || "",
     };
   });
 
@@ -377,6 +379,7 @@ const getFormData = async (nomor) => {
         jenis_item: "",
         cab_item: "",
         bpb: "",
+        sumber: "",
       };
     });
 
@@ -434,9 +437,31 @@ const getFormData = async (nomor) => {
     jenis_item: r.jenis_item || "",
     cab_item: r.cab_item || "",
     bpb: r.bond2_bpb_nomor || "",
+    sumber: r.bond2_sumber_rek_kode || "",
   }));
 
   const detail = [...detailNonGA, ...detailGA, ...detailItem2];
+
+  // Akun sumber per baris (hanya Penyerahan Dana Belanja): laci + ATM milik pembuat PD
+  let sumberOptions = [];
+  if (bon.pum_jenis === "PD") {
+    const { getAtmMilikUser } = require("./uangMukaRealisasiService");
+    sumberOptions = [
+      {
+        kode: bon.bon_rek_kode,
+        nama: bon.rek_nama || "",
+        jenis: "KAS",
+        saldo: await hitungSaldoAkun(bon.bon_rek_kode),
+      },
+    ];
+    for (const a of await getAtmMilikUser(db, bon.pum_user_create))
+      sumberOptions.push({
+        kode: a.kode,
+        nama: a.nama,
+        jenis: "ATM",
+        saldo: await hitungSaldoAkun(a.kode),
+      });
+  }
 
   return {
     nomor: bon.bon_nomor,
@@ -461,6 +486,8 @@ const getFormData = async (nomor) => {
     pum_user_realisasi: bon.pum_user_realisasi || "",
     mode_laci: !!bon.bon_transfer_jur_no,
     mode_pd: bon.pum_jenis === "PD",
+    no_bbk_atm: bon.bon_jur_no_atm || "",
+    sumber_options: sumberOptions,
     laci_asal: bon.bon_transfer_asal || "",
     sisa: {
       wajib:
@@ -581,10 +608,10 @@ const saveData = async (payload, user) => {
 
   // Nilai krusial dibaca dari DB, bukan dari payload klien.
   const [[bonDb]] = await db.query(
-    `SELECT k.bon_selesai, k.bon_jur_no, k.bon_tanggal, k.bon_jenis, k.bon_cabang, k.bon_nominal,
+    `SELECT k.bon_selesai, k.bon_jur_no, k.bon_jur_no_atm, k.bon_tanggal, k.bon_jenis, k.bon_cabang, k.bon_nominal,
             k.bon_rek_kode, k.bon_transfer_jur_no, k.bon_transfer_asal, k.bon_sisa_jur_no,
             DATE_FORMAT(k.date_create, '%Y-%m-%d') AS tgl_buat,
-            h.pum_jenis
+            h.pum_jenis, h.pum_user_create
      FROM finance.tkasbon k
      LEFT JOIN tpengajuan_uang_muka_hdr h ON h.pum_bon_nomor = k.bon_nomor
      WHERE k.bon_nomor = ?`,
@@ -596,6 +623,15 @@ const saveData = async (payload, user) => {
 
   // Klaim Kas Kecil: BKK penyelesaian yang sudah diklaim tidak boleh diubah
   await assertBkkBelumDiklaim(bonDb.bon_jur_no);
+
+  // BBK ATM hasil Penyelesaian PD (bisa lebih dari satu, dipisah koma) juga
+  // tidak boleh berubah bila sudah diklaim: BBK lama dihapus dan dibuat ulang.
+  for (const noBbk of String(bonDb.bon_jur_no_atm || "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean)) {
+    await assertBkkBelumDiklaim(noBbk);
+  }
 
   const is_edit = Number(bonDb.bon_selesai) !== 0;
   const no_bkk_lama = bonDb.bon_jur_no || "";
@@ -654,9 +690,44 @@ const saveData = async (payload, user) => {
         `Penyelesaian Dana Belanja hanya dapat dilakukan oleh pemilik laci ${bonDb.bon_rek_kode}.`,
       );
   }
+  // ── Akun sumber per baris (khusus Penyerahan Dana Belanja) ──
+  // Kosong = laci (rek_kode). Selain itu harus ATM milik pembuat dana belanja.
+  // require di dalam fungsi untuk menghindari impor melingkar antar service.
+  const sumberDari = (d) => (modePd && d.sumber ? d.sumber : rek_kode);
+  const atmBoleh = modePd
+    ? (
+        await require("./uangMukaRealisasiService").getAtmMilikUser(
+          db,
+          bonDb.pum_user_create,
+        )
+      ).map((a) => a.kode)
+    : [];
+  for (const d of detail.filter((x) => x.uraian)) {
+    const s = sumberDari(d);
+    if (s === rek_kode) continue;
+    if (!atmBoleh.includes(s))
+      throw badRequest(
+        `Akun sumber ${s} pada "${d.uraian}" bukan ATM milik pembuat dana belanja.`,
+      );
+    if (d.ga === 1)
+      throw badRequest(
+        `"${d.uraian}": item Pengajuan Dana (GA) hanya dapat dibayar dari laci.`,
+      );
+  }
+  const barisTerpakai = detail.filter((d) => d.verified && d.total > 0);
+  const totalPerSumber = new Map();
+  for (const d of barisTerpakai) {
+    const s = sumberDari(d);
+    totalPerSumber.set(s, r2((totalPerSumber.get(s) || 0) + Number(d.total)));
+  }
+  const sumberAtm = [...totalPerSumber.keys()]
+    .filter((s) => s !== rek_kode)
+    .sort();
+
   await assertBolehPosting(
     [
       rek_kode,
+      ...sumberAtm,
       ...detail.filter((d) => d.verified && d.rekkode).map((d) => d.rekkode),
     ],
     tgl_bkk,
@@ -665,6 +736,8 @@ const saveData = async (payload, user) => {
     (s, d) => s + (d.verified && d.total > 0 ? d.total : 0),
     0,
   );
+  // Bagian Kas = yang keluar dari laci (BKK). Di luar PD semua baris adalah Kas.
+  const totalKas = modePd ? totalPerSumber.get(rek_kode) || 0 : totalTerpakai;
   const sisa =
     Math.round((Number(bonDb.bon_nominal) - totalTerpakai) * 100) / 100;
   const perluBukuSisa =
@@ -704,11 +777,11 @@ const saveData = async (payload, user) => {
         "Penyerahan Dana Belanja sudah dibatalkan atau tidak ditemukan.",
       );
 
-    // PD: belanja boleh melebihi dana yang diserahkan selama saldo laci cukup.
-    // Uang tidak pernah dipindah, jadi BKK mengurangi laci sebesar total terpakai.
+    // PD: akun Kas (laci) tidak boleh minus; ATM boleh minus.
+    // Belanja Kas boleh melebihi dana yang diserahkan selama saldo laci cukup.
     // Saat ubah, BKK lama milik PD ini akan diganti, jadi nilainya dikembalikan
     // dulu ke saldo yang tersedia.
-    if (modePd && sisa < -0.005) {
+    if (modePd && totalKas > 0) {
       let tersedia = Number(await hitungSaldoAkun(rek_kode, conn)) || 0;
       if (is_edit && no_bkk_lama) {
         const [[lama]] = await conn.query(
@@ -719,15 +792,25 @@ const saveData = async (payload, user) => {
         );
         tersedia += Number(lama.kredit) || 0;
       }
-      if (tersedia + 0.005 < totalTerpakai)
+      if (tersedia + 0.005 < totalKas)
         throw badRequest(
-          `Saldo laci ${rek_kode} tidak cukup: tersedia ${fmtRp(tersedia)}, total terpakai ${fmtRp(totalTerpakai)}.`,
+          `Saldo laci ${rek_kode} tidak cukup: tersedia ${fmtRp(tersedia)}, belanja Kas ${fmtRp(totalKas)}.`,
         );
     }
 
     let noBkk = no_bkk_lama || "";
 
-    if (totalTerpakai !== 0) {
+    // Ubah PD: semua baris dipindah ke ATM → BKK lama tidak dipakai lagi
+    if (modePd && is_edit && noBkk && totalKas === 0) {
+      await conn.query(
+        `DELETE FROM finance.tjurnalitem WHERE jurd_jur_no = ?`,
+        [noBkk],
+      );
+      await conn.query(`DELETE FROM finance.tjurnal WHERE jur_no = ?`, [noBkk]);
+      noBkk = "";
+    }
+
+    if (totalKas !== 0) {
       if (is_edit && noBkk) {
         await conn.query(
           `
@@ -777,8 +860,8 @@ const saveData = async (payload, user) => {
       );
     } else {
       await conn.query(
-        `UPDATE finance.tkasbon SET bon_selesai=1, bon_rek_kode=? WHERE bon_nomor=?`,
-        [rek_kode, nomor],
+        `UPDATE finance.tkasbon SET bon_selesai=1, bon_jur_no=?, bon_rek_kode=? WHERE bon_nomor=?`,
+        [noBkk, rek_kode, nomor],
       );
     }
 
@@ -836,28 +919,80 @@ const saveData = async (payload, user) => {
       );
     }
 
-    if (totalTerpakai !== 0 && noBkk) {
-      const firstVerified = detail.find((d) => d.verified && d.total > 0);
-      await conn.query(
-        `
-        INSERT INTO finance.tjurnalitem
+    const kreditHeader = (noDok, akun, total, d0) =>
+      conn.query(
+        `INSERT INTO finance.tjurnalitem
           (jurd_jur_no, jurd_rek_kode, jurd_kredit, jurd_uraian,
            jurd_sup_kode, jurd_sup_nama, jurd_bank, jurd_rekening, jurd_atasnama)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
-          noBkk,
-          rek_kode,
-          totalTerpakai,
+          noDok,
+          akun,
+          total,
           keterangan || "",
-          firstVerified?.kdsup || "",
-          firstVerified?.supplier || "",
-          firstVerified?.bank || "",
-          firstVerified?.rekening || "",
-          firstVerified?.atasnama || "",
+          d0?.kdsup || "",
+          d0?.supplier || "",
+          d0?.bank || "",
+          d0?.rekening || "",
+          d0?.atasnama || "",
         ],
       );
+
+    // Bagian Kas: kredit header BKK
+    if (totalKas !== 0 && noBkk) {
+      await kreditHeader(
+        noBkk,
+        rek_kode,
+        totalKas,
+        barisTerpakai.find((d) => sumberDari(d) === rek_kode),
+      );
     }
+
+    // Bagian ATM: BBK lama dihapus, lalu dibuat satu BBK per akun ATM.
+    // BBM otomatis lama sudah terhapus oleh pembersihan jur_otomatis di atas.
+    const bbkLama = String(bonDb.bon_jur_no_atm || "")
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    for (const lama of bbkLama) {
+      await conn.query(
+        `DELETE FROM finance.tjurnalitem WHERE jurd_jur_no = ?`,
+        [lama],
+      );
+      await conn.query(`DELETE FROM finance.tjurnal WHERE jur_no = ?`, [lama]);
+    }
+    const bbkAtm = new Map(); // kode ATM -> nomor BBK
+    for (const atmKode of sumberAtm) {
+      const noBbk = await getMaxNomorBkk(cabang, "BBK", conn);
+      await conn.query(
+        `INSERT INTO finance.tjurnal
+          (jur_no, jur_tanggal, jur_tipetransaksi, jur_keterangan,
+           jur_nota, jur_penerima, jur_cabang, jur_rek_kode,
+           jur_otomatis, date_create, user_create)
+         VALUES (?, ?, 'BBK', ?, ?, ?, ?, ?, 0, NOW(), ?)`,
+        [
+          noBbk,
+          tgl_bkk,
+          keterangan || "",
+          nota || "",
+          penerima,
+          cabang,
+          atmKode,
+          user.kode,
+        ],
+      );
+      await kreditHeader(
+        noBbk,
+        atmKode,
+        totalPerSumber.get(atmKode),
+        barisTerpakai.find((d) => sumberDari(d) === atmKode),
+      );
+      bbkAtm.set(atmKode, noBbk);
+    }
+    await conn.query(
+      `UPDATE finance.tkasbon SET bon_jur_no_atm = ? WHERE bon_nomor = ?`,
+      [[...bbkAtm.values()].join(","), nomor],
+    );
 
     let nourut = 1;
     if (pjh_nomor) {
@@ -966,7 +1101,7 @@ const saveData = async (payload, user) => {
             bond_verified=?,
             bond_sup_kode=?, bond_sup_nama=?,
             bond_bank=?, bond_rekening=?, bond_atasnama=?,
-            bond_bpb_nomor=?
+            bond_bpb_nomor=?, bond_sumber_rek_kode=?
           WHERE bond_nomor=? AND bond_nourut=?
         `,
           [
@@ -982,6 +1117,7 @@ const saveData = async (payload, user) => {
             d.rekening || "",
             d.atasnama || "",
             d.bpb || "",
+            modePd ? sumberDari(d) : "",
             nomor,
             d.no,
           ],
@@ -1006,8 +1142,8 @@ const saveData = async (payload, user) => {
               bond2_rek_kode, bond2_cc_kode, bond2_dcnama,
               bond2_sup_kode, bond2_sup_nama,
               bond2_bank, bond2_rekening, bond2_atasnama,
-              bond2_verified)
-            VALUES (?, ?${hasPjhLink ? ", ?, ?, ?" : ""}, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              bond2_verified, bond2_sumber_rek_kode)
+            VALUES (?, ?${hasPjhLink ? ", ?, ?, ?" : ""}, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           `,
           [
             nomor,
@@ -1027,6 +1163,7 @@ const saveData = async (payload, user) => {
             d.rekening || "",
             d.atasnama || "",
             v,
+            modePd ? sumberDari(d) : "",
           ],
         );
         if (!modeBpb)
@@ -1084,7 +1221,13 @@ const saveData = async (payload, user) => {
         }
       }
 
-      if (v && totalTerpakai !== 0 && noBkk && d.total > 0) {
+      const sumber = sumberDari(d);
+      const dok =
+        sumber === rek_kode
+          ? { no: noBkk, trs: nomerator }
+          : { no: bbkAtm.get(sumber), trs: "BBK" };
+
+      if (v && d.total > 0 && dok.no) {
         const cUraian =
           `${d.uraian} ${d.spesifikasi || ""} ${d.qty} ${d.satuan || ""}${d.guna ? ` (${d.guna})` : ""}`.trim();
         const noUrut = d.ga !== 0 ? d.no : nourut - 1;
@@ -1098,10 +1241,10 @@ const saveData = async (payload, user) => {
              jurd_sup_kode, jurd_sup_nama, jurd_bank, jurd_rekening, jurd_atasnama)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           [
-            noBkk,
-            nomerator,
+            dok.no,
+            dok.trs,
             noUrut,
-            jurRef, // baru
+            jurRef,
             cUraian,
             d.total,
             d.rekkode || "",
@@ -1144,7 +1287,7 @@ const saveData = async (payload, user) => {
           await conn.query(
             `INSERT INTO finance.tjurnalitem (jurd_jur_no, jurd_trs, jurd_nourut, jurd_uraian, jurd_kredit, jurd_rek_kode)
             VALUES (?, 'BKM', 1, ?, ?, ?)`,
-            [noBkm, keterangan || "", d.total, rek_kode],
+            [noBkm, keterangan || "", d.total, sumber],
           );
         }
 
@@ -1180,7 +1323,7 @@ const saveData = async (payload, user) => {
           await conn.query(
             `INSERT INTO finance.tjurnalitem (jurd_jur_no, jurd_trs, jurd_nourut, jurd_uraian, jurd_kredit, jurd_rek_kode)
             VALUES (?, 'BBM', 1, ?, ?, ?)`,
-            [noBbm, keterangan || "", d.total, rek_kode],
+            [noBbm, keterangan || "", d.total, sumber],
           );
         }
       }
@@ -1326,7 +1469,7 @@ const saveData = async (payload, user) => {
     );
 
     await conn.commit();
-    return { nomor, no_bkk: noBkk };
+    return { nomor, no_bkk: noBkk, no_bbk_atm: [...bbkAtm.values()] };
   } catch (e) {
     await conn.rollback();
     throw e;

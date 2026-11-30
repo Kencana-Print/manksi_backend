@@ -7,6 +7,8 @@ const {
   cariLaciPemilik,
   BATAS_SALDO_LACI_MANDIRI,
   saveRealisasi,
+  getAtmOptions,
+  getAtmMilikUser,
 } = require("./uangMukaRealisasiService");
 
 // ── Konstanta & fragmen SQL bersama (dipakai uangMukaService, Realisasi, dst.) ──
@@ -701,6 +703,8 @@ const getPrintPenyerahan = async (nomor) => {
 
 // ── Petty Cash (HO-/P01) ──
 const CABANG_PETTY = ["HO-", "P01", "P04"];
+// Akun ATM (A-11242x) milik pusat: hanya Petty Cash pusat yang boleh memakainya
+const CABANG_ATM_PETTY = ["HO-", "P01"];
 const LOCK_NOMOR_PC = "manksi_penomoran_pc";
 
 const generateNomorPettyCash = async (tanggal, conn) => {
@@ -714,17 +718,31 @@ const generateNomorPettyCash = async (tanggal, conn) => {
   return `${prefix}${String(Number(row.maxVal) + 1).padStart(5, "0")}`;
 };
 
-// Pengajuan Petty Cash: nominal saja, tanpa memilih transaksi outstanding.
-// Laci tujuan = laci milik pembuat (rek_pemilik), dikunci saat dibuat.
-const createPettyCash = async ({ tanggal, keterangan, nominal }, user) => {
+const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+
+// Pengajuan Petty Cash: nominal Kas (ke laci pembuat) dan/atau nominal ATM (akun ATM dipilih).
+// Salah satu boleh 0. Tanpa memilih transaksi outstanding.
+const createPettyCash = async (
+  { tanggal, keterangan, nominal, nominalKas, nominalAtm, rekAtm },
+  user,
+) => {
   const cabang = String(user?.cabang || "")
     .trim()
     .toUpperCase();
   if (!CABANG_PETTY.includes(cabang))
     throw new Error(`Petty Cash hanya untuk cabang ${CABANG_PETTY.join("/")}.`);
   if (!tanggal) throw new Error("Tanggal wajib diisi.");
-  const total = Math.round((Number(nominal) || 0) * 100) / 100;
+
+  const kas = r2(nominalKas ?? nominal);
+  const atm = r2(nominalAtm);
+  if (kas < 0 || atm < 0) throw new Error("Nominal tidak boleh negatif.");
+  const total = r2(kas + atm);
   if (total <= 0) throw new Error("Nominal pengajuan wajib diisi.");
+  if (atm > 0 && !CABANG_ATM_PETTY.includes(cabang))
+    throw new Error("Nominal ATM hanya untuk Petty Cash pusat (P01).");
+  const rekAtmFinal = atm > 0 ? String(rekAtm || "").trim() : "";
+  if (atm > 0 && !rekAtmFinal)
+    throw new Error("Pilih akun ATM untuk nominal ATM.");
 
   const conn = await db.getConnection();
   let locked = false;
@@ -738,21 +756,27 @@ const createPettyCash = async ({ tanggal, keterangan, nominal }, user) => {
 
     await conn.beginTransaction();
 
-    const laci = await cariLaciPemilik(conn, user.kode);
-    if (!laci)
-      throw new Error(
-        `User ${user.kode} belum punya laci kas. Hubungi Finance.`,
-      );
-    if (!Number(lk.ok))
-      throw new Error("Penomoran sedang dipakai, coba lagi sebentar.");
-    locked = true;
+    let laci = "";
+    if (kas > 0) {
+      laci = await cariLaciPemilik(conn, user.kode);
+      if (!laci)
+        throw new Error(
+          `User ${user.kode} belum punya laci kas. Hubungi Finance.`,
+        );
+    }
+    if (atm > 0) {
+      const atmOpsi = await getAtmOptions(conn);
+      if (!atmOpsi.some((o) => o.kode === rekAtmFinal))
+        throw new Error("Akun ATM tidak valid atau sudah tidak aktif.");
+    }
 
     const nomor = await generateNomorPettyCash(tanggal, conn);
     await conn.query(
       `INSERT INTO tpengajuan_uang_muka_hdr
          (pum_nomor, pum_tanggal, pum_keterangan, pum_cabang, pum_user_create,
-          pum_date_create, pum_status, pum_jenis, pum_total_nominal, pum_laci_tujuan)
-       VALUES (?, ?, ?, ?, ?, NOW(), 'DIAJUKAN', 'PC', ?, ?)`,
+          pum_date_create, pum_status, pum_jenis, pum_total_nominal, pum_laci_tujuan,
+          pum_nominal_kas, pum_nominal_atm, pum_rek_atm)
+       VALUES (?, ?, ?, ?, ?, NOW(), 'DIAJUKAN', 'PC', ?, ?, ?, ?, ?)`,
       [
         nomor,
         tanggal,
@@ -761,11 +785,21 @@ const createPettyCash = async ({ tanggal, keterangan, nominal }, user) => {
         user.kode,
         total,
         laci,
+        kas,
+        atm,
+        rekAtmFinal,
       ],
     );
 
     await conn.commit();
-    return { nomor, totalNominal: total, laciTujuan: laci };
+    return {
+      nomor,
+      totalNominal: total,
+      nominalKas: kas,
+      nominalAtm: atm,
+      laciTujuan: laci,
+      rekAtm: rekAtmFinal,
+    };
   } catch (e) {
     await conn.rollback();
     throw e;
@@ -816,6 +850,10 @@ const getBrowsePettyCash = async ({
        h.pum_cabang AS Cabang,
        h.pum_status AS Status,
        h.pum_total_nominal AS Nominal,
+       h.pum_nominal_kas AS NominalKas,
+       h.pum_nominal_atm AS NominalAtm,
+       h.pum_rek_atm AS RekAtm,
+       ra.rek_nama AS RekAtmNama,
        h.pum_user_create AS UserCreate,
        h.pum_user_realisasi AS UserRealisasi,
        DATE_FORMAT(h.pum_date_realisasi, '%Y-%m-%d %H:%i') AS TglRealisasi,
@@ -824,12 +862,14 @@ const getBrowsePettyCash = async ({
        h.pum_laci_asal AS LaciAsal,
        h.pum_alasan_tolak AS AlasanTolak,
        h.pum_transfer_jur_no AS TransferJurNo,
+       h.pum_transfer_jur_no_atm AS TransferJurNoAtm,
        h.pum_konfirmasi_tgl AS KonfirmasiTgl,
        (SELECT v.val_aksi FROM tpengajuan_uang_muka_validasi v
          WHERE v.val_pum_nomor = h.pum_nomor AND v.val_jenis = 'PENGAJUAN'
          ORDER BY v.val_id DESC LIMIT 1) AS ValAksi
      FROM tpengajuan_uang_muka_hdr h
      LEFT JOIN finance.trekening r ON r.rek_kode = h.pum_laci_tujuan
+     LEFT JOIN finance.trekening ra ON ra.rek_kode = h.pum_rek_atm
      ${where}
      ORDER BY h.pum_tanggal DESC, h.pum_nomor DESC`,
     params,
@@ -952,12 +992,16 @@ const createPenyerahan = async (
         `User ${user.kode} belum punya laci kas. Hubungi Finance.`,
       );
 
-    const saldo = await hitungSaldoAkun(laci, conn);
+    const saldoLaci = await hitungSaldoAkun(laci, conn);
+    const atmMilik = await getAtmMilikUser(conn, user.kode);
+    let saldoAtm = 0;
+    for (const a of atmMilik)
+      saldoAtm += Number(await hitungSaldoAkun(a.kode, conn)) || 0;
     const belumSelesai = await hitungPdBelumSelesai(conn, laci);
-    const tersedia = saldo - belumSelesai;
+    const tersedia = saldoLaci + saldoAtm - belumSelesai;
     if (total > tersedia + 0.005)
       throw new Error(
-        `Nominal ${fmtRp(total)} melebihi dana tersedia di laci ${laci}: saldo ${fmtRp(saldo)} − penyerahan belum selesai ${fmtRp(belumSelesai)} = ${fmtRp(tersedia)}.`,
+        `Nominal ${fmtRp(total)} melebihi dana tersedia: saldo laci ${fmtRp(saldoLaci)} + saldo ATM ${fmtRp(saldoAtm)} − penyerahan belum selesai ${fmtRp(belumSelesai)} = ${fmtRp(tersedia)}.`,
       );
 
     for (const it of items) {
@@ -1064,7 +1108,7 @@ const batalPenyerahan = async (pumNomor, alasan, user) => {
 
     const bonNomor = hdr.pum_bon_nomor;
     const [[bon]] = await conn.query(
-      `SELECT bon_selesai, bon_jur_no, bon_transfer_jur_no, bon_sisa_jur_no
+      `SELECT bon_selesai, bon_jur_no, bon_jur_no_atm, bon_transfer_jur_no, bon_sisa_jur_no
        FROM finance.tkasbon WHERE bon_nomor = ?`,
       [bonNomor],
     );
@@ -1072,6 +1116,7 @@ const batalPenyerahan = async (pumNomor, alasan, user) => {
       bon &&
       (Number(bon.bon_selesai) !== 0 ||
         bon.bon_jur_no ||
+        bon.bon_jur_no_atm ||
         bon.bon_transfer_jur_no ||
         bon.bon_sisa_jur_no)
     )
@@ -1151,16 +1196,41 @@ const batalPenyerahan = async (pumNomor, alasan, user) => {
 };
 
 // Info laci milik user yang login (untuk header form: saldo, batas, dana tersedia)
+// + daftar akun ATM aktif beserta saldonya (dialog Pengajuan Petty Cash).
+// atmMilik = ATM dari Petty Cash user yang sudah direalisasi (ikut dana tersedia Penyerahan).
 const getInfoLaci = async (user) => {
+  const cabang = String(user?.cabang || "")
+    .trim()
+    .toUpperCase();
+  const atmOpsi = CABANG_ATM_PETTY.includes(cabang)
+    ? await getAtmOptions(db)
+    : [];
+  const milik = new Set(
+    (await getAtmMilikUser(db, user.kode)).map((a) => a.kode),
+  );
+  const atm = [];
+  for (const a of atmOpsi) {
+    atm.push({
+      ...a,
+      saldo: await hitungSaldoAkun(a.kode),
+      milik: milik.has(a.kode),
+    });
+  }
+  const atmMilik = atm.filter((a) => a.milik);
+  const saldoAtm = atmMilik.reduce((s, a) => s + (Number(a.saldo) || 0), 0);
+
   const kode = await cariLaciPemilik(db, user.kode);
   if (!kode)
     return {
       kode: "",
       nama: "",
       saldo: 0,
+      saldoAtm,
       batas: BATAS_SALDO_LACI_MANDIRI,
       belumSelesai: 0,
       tersedia: 0,
+      atm,
+      atmMilik,
     };
   const [[r]] = await db.query(
     `SELECT rek_nama FROM finance.trekening WHERE rek_kode = ?`,
@@ -1172,9 +1242,12 @@ const getInfoLaci = async (user) => {
     kode,
     nama: r?.rek_nama || "",
     saldo,
+    saldoAtm,
     batas: BATAS_SALDO_LACI_MANDIRI,
     belumSelesai,
-    tersedia: saldo - belumSelesai,
+    tersedia: saldo + saldoAtm - belumSelesai,
+    atm,
+    atmMilik,
   };
 };
 

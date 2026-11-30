@@ -419,21 +419,25 @@ const cariBkkEligibleSatu = async (
 };
 
 // Kandidat klaim per jenis kas:
-//   PC (A-111118 / A-111123): Penyelesaian PD (+ BKK kasbon biasa bila jugaKasbon)
+//   PC (A-111118 / A-111123): Penyelesaian PD (BKK Kas + BBK ATM), plus BKK
+//                             kasbon biasa bila jugaKasbon
 //   KAS_KECIL                : BKK kasbon
 //   PC dan KAS_KECIL         : ditambah BKK manual (tanpa kasbon)
 //   ATM                      : sudah langsung dari jurnal, termasuk BKK tanpa kasbon
-// Hasil digabung dan di-dedup per BKK.
+// Hasil digabung dan di-dedup per nomor jurnal.
 const cariBkkEligible = async (args, conn = db) => {
   const { kas } = args;
   const hasil = [await cariBkkEligibleSatu(args, conn)];
-  if (kas.jenis === "PC" && kas.jugaKasbon) {
-    hasil.push(
-      await cariBkkEligibleSatu(
-        { ...args, kas: { ...kas, jenis: "KAS_KECIL" } },
-        conn,
-      ),
-    );
+  if (kas.jenis === "PC") {
+    if (kas.jugaKasbon) {
+      hasil.push(
+        await cariBkkEligibleSatu(
+          { ...args, kas: { ...kas, jenis: "KAS_KECIL" } },
+          conn,
+        ),
+      );
+    }
+    hasil.push(await cariBbkAtmPd(args, conn));
   }
   if (kas.jenis !== "ATM") {
     hasil.push(

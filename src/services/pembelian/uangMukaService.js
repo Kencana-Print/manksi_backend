@@ -596,6 +596,7 @@ const getHistory = async ({ startDate, endDate, cabang, jenisPd = false }) => {
       b.bon_nota         AS Nota,
       b.bon_penerima     AS Penerima,
       b.bon_nominal      AS Nominal,
+      b.bon_jur_no_atm   AS JurNoAtm,
       IF(b.bon_jur_no='', 0,
         IFNULL((SELECT SUM(d.jurd_kredit) FROM finance.tjurnalitem d WHERE d.jurd_jur_no = b.bon_jur_no), 0)
       ) AS Terpakai,
@@ -626,6 +627,33 @@ const getHistory = async ({ startDate, endDate, cabang, jenisPd = false }) => {
   sql += ` ORDER BY b.bon_tanggal DESC, b.bon_nomor DESC`;
 
   const [rows] = await db.query(sql, params);
+
+  // Belanja ATM tercatat di BBK (bon_jur_no_atm), terpisah dari BKK Kas
+  const daftarNo = (teks) =>
+    String(teks || "")
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+  const semuaBbk = [...new Set(rows.flatMap((r) => daftarNo(r.JurNoAtm)))];
+  if (semuaBbk.length) {
+    const [kredit] = await db.query(
+      `SELECT jurd_jur_no AS no, SUM(jurd_kredit) AS kredit
+       FROM finance.tjurnalitem
+       WHERE jurd_jur_no IN (?)
+       GROUP BY jurd_jur_no`,
+      [semuaBbk],
+    );
+    const peta = new Map(kredit.map((k) => [k.no, Number(k.kredit) || 0]));
+    for (const r of rows) {
+      const tambahan = daftarNo(r.JurNoAtm).reduce(
+        (a, no) => a + (peta.get(no) || 0),
+        0,
+      );
+      r.Terpakai = Number(r.Terpakai) + tambahan;
+      r.Sisa = Number(r.Sisa) - tambahan;
+    }
+  }
+  for (const r of rows) delete r.JurNoAtm;
   return rows;
 };
 

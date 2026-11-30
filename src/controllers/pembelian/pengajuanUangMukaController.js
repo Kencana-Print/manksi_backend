@@ -161,9 +161,10 @@ const bolehLihatSemuaPetty = (u) =>
 
 const createPettyCash = async (req, res) => {
   try {
-    const { tanggal, keterangan, nominal } = req.body;
+    const { tanggal, keterangan, nominal, nominalKas, nominalAtm, rekAtm } =
+      req.body;
     const result = await pengajuanUangMukaService.createPettyCash(
-      { tanggal, keterangan, nominal },
+      { tanggal, keterangan, nominal, nominalKas, nominalAtm, rekAtm },
       req.user,
     );
     res.json(result);
