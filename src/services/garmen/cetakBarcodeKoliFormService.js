@@ -22,6 +22,8 @@ const FG_SCOPE = { GJ001: "P04", GJ002: "P01", WH002: "P02" };
 const GUDANG_SPANDUK = "WH002";
 // GJ001: penerimaan jasa lipat/finishing ke gudang ini dianggap setara LHK Finishing.
 const BPJ_GDG_FINISHING = "GP019";
+// Jenis order Garmen yang tidak wajib LHK Finishing / BPB Jasa untuk STBJ
+const JO_TANPA_LHK_FINISHING = ["LL"];
 const MAKS_KOLI_PER_SPK = 500;
 // STBJ bertanggal sebelum ini tidak diatur QR koli (legacy)
 const QR_KOLI_MULAI = "2026-11-21";
@@ -288,6 +290,15 @@ const generateKoliStbj = async (
     );
     bpjRows.forEach((r) => bpjSpk.add(String(r.spk).toUpperCase()));
 
+    // Jenis order tertentu (LL) dibebaskan dari gate LHK Finishing / BPB Jasa
+    const bebasLhk = new Set();
+    const [joRows] = await conn.query(
+      `SELECT spk_nomor FROM tspk
+       WHERE spk_nomor IN (?) AND UPPER(TRIM(spk_jo_kode)) IN (?)`,
+      [spkList, JO_TANPA_LHK_FINISHING],
+    );
+    joRows.forEach((r) => bebasLhk.add(String(r.spk_nomor).toUpperCase()));
+
     const [lainRows] = await conn.query(
       `SELECT stbjd_spk_nomor AS spk,
               IFNULL(NULLIF(stbjd_size, ''), 'ALLSIZE') AS size,
@@ -310,7 +321,9 @@ const generateKoliStbj = async (
       const d = dasar.get(k);
       const dicek = !d || pcs > d.pcs + 0.001; // baris baru atau bertambah
       const adaBpjFinishing = bpjSpk.has(String(r.spk).toUpperCase());
-      const ok = adaBpjFinishing || (lhk !== null && pcs <= sisa + 0.001);
+      const jenisBebas = bebasLhk.has(String(r.spk).toUpperCase());
+      const ok =
+        jenisBebas || adaBpjFinishing || (lhk !== null && pcs <= sisa + 0.001);
       return {
         spk: r.spk,
         size: r.size,
