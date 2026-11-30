@@ -25,8 +25,11 @@ const SQL_SUMBER_FEE = `
    SELECT so_nomor, so_nama, so_hargafee
      FROM tsalesorder WHERE so_aktif = 'Y')`;
 
-// Nominal satu dokumen insentif (alias: h = tpengajuan_fee)
-const SQL_NOMINAL_INSENTIF = `
+// PPh atas fee insentif: dipotong 2% dari total fee per dokumen
+const TARIF_PPH_INSENTIF = 0.02;
+
+// Fee insentif sebelum PPh untuk satu dokumen (alias: h = tpengajuan_fee)
+const SQL_FEE_SEBELUM_PPH = `
   IFNULL((
     SELECT SUM(i.INVD_Jumlah * s.hargafee)
     FROM tpengajuan_fee2 d
@@ -34,6 +37,9 @@ const SQL_NOMINAL_INSENTIF = `
     JOIN ${SQL_SUMBER_FEE} s ON s.nomor = i.INVD_Spk_Nomor
     WHERE d.feed_nomor = h.fee_nomor AND s.hargafee <> 0
   ), 0)`;
+
+// Nominal yang dibayarkan = fee sesudah PPh, dibulatkan ke rupiah
+const SQL_NOMINAL_INSENTIF = `ROUND(${SQL_FEE_SEBELUM_PPH} * (1 - ${TARIF_PPH_INSENTIF}), 0)`;
 
 // Sumber yang satu dokumennya = satu baris PUM
 const SUMBER_HEADER = ["INSENTIF", "BKK_P04"];

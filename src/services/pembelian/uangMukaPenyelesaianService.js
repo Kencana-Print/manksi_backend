@@ -1,6 +1,10 @@
 const db = require("../../config/database");
 const { ensurePermintaanDana } = require("./pengajuanUangMukaService");
-const { assertBolehPosting, sqlTanpaInduk } = require("../postingGuardService");
+const {
+  assertBolehPosting,
+  sqlTanpaInduk,
+  hitungSaldoAkun,
+} = require("../postingGuardService");
 const {
   assertBkkBelumDiklaim,
   assertTidakKeKasKlaim,
@@ -663,12 +667,6 @@ const saveData = async (payload, user) => {
   );
   const sisa =
     Math.round((Number(bonDb.bon_nominal) - totalTerpakai) * 100) / 100;
-  // PD: belanja tidak boleh melebihi dana yang diserahkan. Kelebihan diproses
-  // lewat Penyerahan Dana Belanja baru, supaya laci tidak minus.
-  if (modePd && sisa < -0.005)
-    throw badRequest(
-      `Total terpakai ${fmtRp(totalTerpakai)} melebihi dana yang diserahkan ${fmtRp(bonDb.bon_nominal)}. Kelebihan diproses lewat Penyerahan Dana Belanja baru.`,
-    );
   const perluBukuSisa =
     !modePd &&
     !!bonDb.tgl_buat &&
@@ -705,6 +703,27 @@ const saveData = async (payload, user) => {
       throw badRequest(
         "Penyerahan Dana Belanja sudah dibatalkan atau tidak ditemukan.",
       );
+
+    // PD: belanja boleh melebihi dana yang diserahkan selama saldo laci cukup.
+    // Uang tidak pernah dipindah, jadi BKK mengurangi laci sebesar total terpakai.
+    // Saat ubah, BKK lama milik PD ini akan diganti, jadi nilainya dikembalikan
+    // dulu ke saldo yang tersedia.
+    if (modePd && sisa < -0.005) {
+      let tersedia = Number(await hitungSaldoAkun(rek_kode, conn)) || 0;
+      if (is_edit && no_bkk_lama) {
+        const [[lama]] = await conn.query(
+          `SELECT IFNULL(SUM(jurd_kredit), 0) AS kredit
+           FROM finance.tjurnalitem
+           WHERE jurd_jur_no = ? AND jurd_rek_kode = ?`,
+          [no_bkk_lama, rek_kode],
+        );
+        tersedia += Number(lama.kredit) || 0;
+      }
+      if (tersedia + 0.005 < totalTerpakai)
+        throw badRequest(
+          `Saldo laci ${rek_kode} tidak cukup: tersedia ${fmtRp(tersedia)}, total terpakai ${fmtRp(totalTerpakai)}.`,
+        );
+    }
 
     let noBkk = no_bkk_lama || "";
 

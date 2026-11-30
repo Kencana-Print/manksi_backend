@@ -1,6 +1,40 @@
 const db = require("../../../config/database");
 
-const MKB_CUTOFF_DATE = "2024-01-01";
+// Data sebelum tanggal ini diabaikan (Permintaan Bahan dan PO)
+const DATA_MULAI = "2026-01-01";
+
+// Kekurangan realisasi per baris Permintaan Bahan. Meniru "kurang" di form
+// Realisasi dan logika min_close: realisasi dihitung per bahan yang diminta
+// (promind_kodem), baris yang sudah digantikan substitusi dihitung 0, dan
+// kelebihan di satu baris tidak menutup kekurangan baris lain (GREATEST).
+// Satu definisi untuk kolom browse dan panel detail. Parameter: DATA_MULAI,
+// lalu daftar kode bahan bila perKode = true.
+const sqlPermintaanKurang = (perKode = false) => `
+  SELECT md.mind_bhn_kode AS Kode,
+    mh.min_nomor AS NomorMinta,
+    mh.min_tanggal AS Tanggal,
+    mh.min_spk_nomor AS Spk,
+    md.mind_jumlah AS Minta,
+    IFNULL(r.Realisasi, 0) AS Realisasi,
+    IF(EXISTS (
+      SELECT 1 FROM tmintabahan_dtl sub
+      WHERE sub.mind_nomor = md.mind_nomor
+        AND sub.mind_substitusi_untuk = md.mind_bhn_kode
+    ), 0, GREATEST(md.mind_jumlah - IFNULL(r.Realisasi, 0), 0)) AS Kurang
+  FROM tmintabahan_dtl md
+  INNER JOIN tmintabahan_hdr mh ON mh.min_nomor = md.mind_nomor
+  LEFT JOIN (
+    SELECT ph.promin_minta AS Minta, pd.promind_kodem AS Kodem,
+           SUM(pd.promind_jumlah) AS Realisasi
+    FROM tproduksiminta_dtl pd
+    INNER JOIN tproduksiminta_hdr ph ON ph.promin_nomor = pd.promind_promin_nomor
+    GROUP BY ph.promin_minta, pd.promind_kodem
+  ) r ON r.Minta = md.mind_nomor AND r.Kodem = md.mind_bhn_kode
+  WHERE mh.min_tanggal >= ?
+    AND IFNULL(mh.min_apv, '') <> 'TOLAK'
+    AND IFNULL(mh.min_close, 0) <> 1
+    ${perKode ? "AND md.mind_bhn_kode IN (?)" : ""}
+`;
 
 // --- 1. GET BROWSE HEADER (Master Stok Bahan) ---
 const getBrowse = async (query) => {
@@ -9,10 +43,9 @@ const getBrowse = async (query) => {
   const isTampilkanKosong = tampilkanKosong === "true";
 
   let sql = `
-    SELECT X.*, 
-      IFNULL(mk.MkbBelumRealisasi, 0) AS MkbBelumRealisasi,
-      IFNULL(po.PoBelumBpb, 0) AS PoBelumBpb,
-      IFNULL(bp.BahanBelumPo, 0) AS BahanBelumPo
+    SELECT X.*,
+      IFNULL(so.SoBelumRealisasi, 0) AS SoBelumRealisasi,
+      IFNULL(po.PoBelumBpb, 0) AS PoBelumBpb
     FROM (
       SELECT 
         LEFT(c.mst_brg_kode, LENGTH(c.mst_brg_kode)-7) AS Kode,
@@ -35,47 +68,18 @@ const getBrowse = async (query) => {
       GROUP BY LEFT(c.mst_brg_kode, LENGTH(c.mst_brg_kode)-7)
     ) X
     LEFT JOIN (
-      -- MKB belum realisasi per kode bahan — replikasi persis formula
-      -- "Kurang" dari mkbService.getDetailData (Butuh - Ready -
-      -- (Terimapo+nonpo+linkpo)), diagregasi per bahan lintas semua
-      -- MKB. Cuma nilai positif yang dihitung (GREATEST ..., 0) biar
-      -- surplus di 1 MKB gak nutupin kekurangan MKB lain.
-      -- Cutoff: hanya MKB dengan tanggal >= MKB_CUTOFF_DATE yang dihitung.
-      SELECT d.mkbd_bhn_kode AS KodeBahan,
-        SUM(GREATEST(d.mkbd_jumlah - d.mkbd_jumlah_rs - (
-          IFNULL((
-            SELECT SUM(i.pod_jumlah) FROM tpo_dtl i
-            WHERE i.pod_mkb_nomor = h.mkb_nomor AND i.pod_bhn_kode = d.mkbd_bhn_kode
-          ), 0)
-          + IFNULL((
-            SELECT IFNULL(SUM(i.bpbd2_jumlah), 0) FROM tpo_dtl p
-            LEFT JOIN tbpb_dtl2 i ON i.bpbd2_po_nomor = p.pod_po_nomor AND i.bpbd2_nourut = p.pod_nourut
-            WHERE p.pod_mkb_nomor = d.mkbd_mkb_nomor AND p.pod_bhn_kode = d.mkbd_bhn_kode
-            GROUP BY p.pod_bhn_kode, p.pod_mkb_nomor
-          ), 0)
-          + IFNULL((
-            SELECT IF(k.mkbd2_qty <= SUM(p.bpbd2_jumlah), k.mkbd2_qty, SUM(p.bpbd2_jumlah))
-            FROM tbpb_dtl2 p
-            INNER JOIN tmkb_dtl2 k ON k.mkbd2_po_nomor = p.bpbd2_po_nomor AND k.mkbd2_pourut = p.bpbd2_nourut
-            WHERE k.mkbd2_mkb_nomor = d.mkbd_mkb_nomor AND k.mkbd2_nourut = d.mkbd_nourut
-          ), 0)
-          + IFNULL((
-            SELECT SUM(i.bpbd_jumlah) FROM tbpb_dtl i
-            WHERE i.bpbd_mkb = h.mkb_nomor AND i.bpbd_bhn_kode = d.mkbd_bhn_kode AND i.bpbd_nourut = d.mkbd_nourut
-          ), 0)
-        ), 0)) AS MkbBelumRealisasi
-      FROM tmkb_dtl d
-      LEFT JOIN tmkb_hdr h ON h.mkb_nomor = d.mkbd_mkb_nomor
-      WHERE h.mkb_tanggal >= ?
-      GROUP BY d.mkbd_bhn_kode
-    ) mk ON mk.KodeBahan = X.Kode
+      -- SO belum realisasi: sisa Permintaan Bahan yang belum direalisasi
+      -- (lihat sqlPermintaanKurang), dijumlah per kode bahan.
+      SELECT k.Kode AS KodeBahan, SUM(k.Kurang) AS SoBelumRealisasi
+      FROM (${sqlPermintaanKurang()}) k
+      GROUP BY k.Kode
+    ) so ON so.KodeBahan = X.Kode
     LEFT JOIN (
       -- PO yang belum ada BPB (masih open), per kode bahan.
-      -- Per baris tpo_dtl: sisa = Qty PO - total Qty BPB (tbpb_dtl2)
-      -- yang sudah dibuat atas PO+nourut itu. GREATEST(...,0) biar
-      -- BPB yang lebih (over-receive) di 1 baris PO gak nutupin sisa
-      -- open PO di baris lain. PO yang statusnya DICLOSE (po_close=9,
-      -- dibatalkan) dikeluarkan — itu bukan "masih open", itu batal.
+      -- Per baris tpo_dtl: sisa = Qty PO - total Qty BPB (tbpb_dtl2) atas
+      -- PO+nourut itu. GREATEST(...,0) supaya over-receive satu baris tidak
+      -- menutup sisa baris lain. PO DICLOSE (po_close=9, batal) dikeluarkan.
+      -- Hanya PO bertanggal >= DATA_MULAI.
       SELECT po.pod_bhn_kode AS KodeBahan,
         SUM(GREATEST(po.pod_jumlah - IFNULL(bpb.TotalTerima, 0), 0)) AS PoBelumBpb
       FROM tpo_dtl po
@@ -86,34 +90,15 @@ const getBrowse = async (query) => {
         GROUP BY bpbd2_po_nomor, bpbd2_nourut
       ) bpb ON bpb.bpbd2_po_nomor = po.pod_po_nomor AND bpb.bpbd2_nourut = po.pod_nourut
       WHERE ph.po_close <> 9
+        AND ph.po_tanggal >= ?
       GROUP BY po.pod_bhn_kode
     ) po ON po.KodeBahan = X.Kode
-    LEFT JOIN (
-      -- Bahan belum PO: kekurangan MKB (Butuh - Ready) yang sama
-      -- sekali belum punya baris PO yang masih berlaku. PO yang
-      -- sudah DICLOSE (po_close=9, dibatalkan) dianggap tidak pernah
-      -- ada — bahan itu tetap terhitung "belum PO".
-      -- Cutoff: ikut MKB_CUTOFF_DATE juga, biar konsisten sama MkbBelumRealisasi.
-      SELECT d.mkbd_bhn_kode AS KodeBahan,
-        SUM(GREATEST(d.mkbd_jumlah - d.mkbd_jumlah_rs, 0)) AS BahanBelumPo
-      FROM tmkb_dtl d
-      LEFT JOIN tmkb_hdr h ON h.mkb_nomor = d.mkbd_mkb_nomor
-      WHERE h.mkb_tanggal >= ?
-        AND NOT EXISTS (
-          SELECT 1 FROM tpo_dtl i
-          INNER JOIN tpo_hdr ih ON ih.po_nomor = i.pod_po_nomor
-          WHERE i.pod_mkb_nomor = h.mkb_nomor 
-            AND i.pod_bhn_kode = d.mkbd_bhn_kode
-            AND ih.po_close <> 9
-        )
-      GROUP BY d.mkbd_bhn_kode
-    ) bp ON bp.KodeBahan = X.Kode
   `;
   if (!isTampilkanKosong) {
     sql += ` WHERE X.Stok > 0 OR X.Stok < -0.1 `;
   }
   sql += ` ORDER BY X.Nama ASC `;
-  const [rows] = await db.query(sql, [dEnd, MKB_CUTOFF_DATE, MKB_CUTOFF_DATE]);
+  const [rows] = await db.query(sql, [dEnd, DATA_MULAI, DATA_MULAI]);
   return rows;
 };
 
@@ -238,83 +223,29 @@ const updateKeteranganList = async (items) => {
   }
 };
 
-// --- 5. DETAIL MKB BELUM REALISASI PER BAHAN ---
-const ambilMkbDetail = async (kodeList) => {
+// --- 5. DETAIL SO BELUM REALISASI PER BAHAN ---
+// SO diambil dari SPK Permintaan Bahan (tspk.spk_so_ref). Permintaan yang SPK-nya
+// tidak punya SO (memo/MAP) tetap ikut dengan NomorSo kosong.
+const ambilSoDetail = async (kodeList) => {
   const sql = `
-     SELECT
-      x.Kode,
-      x.Nomor AS NomorMkb,
-      DATE_FORMAT(x.Tanggal, '%d-%m-%Y') AS TglMkb,
-      x.Spk,
-      IFNULL(s.spk_nama, m.mspk_nama) AS NamaSpk,
-      x.Butuh, x.Ready, x.Terima, x.Kurang
-     FROM (
-      SELECT
-        d.mkbd_bhn_kode AS Kode,
-        d.mkbd_mkb_nomor AS Nomor,
-        h.mkb_tanggal AS Tanggal,
-        h.mkb_spk_nomor AS Spk,
-        d.mkbd_jumlah AS Butuh,
-        d.mkbd_jumlah_rs AS Ready,
-        (
-          IFNULL((
-            SELECT SUM(i.pod_jumlah) FROM tpo_dtl i
-            WHERE i.pod_mkb_nomor = h.mkb_nomor AND i.pod_bhn_kode = d.mkbd_bhn_kode
-          ), 0)
-          + IFNULL((
-            SELECT IFNULL(SUM(i.bpbd2_jumlah), 0) FROM tpo_dtl p
-            LEFT JOIN tbpb_dtl2 i ON i.bpbd2_po_nomor = p.pod_po_nomor AND i.bpbd2_nourut = p.pod_nourut
-            WHERE p.pod_mkb_nomor = d.mkbd_mkb_nomor AND p.pod_bhn_kode = d.mkbd_bhn_kode
-            GROUP BY p.pod_bhn_kode, p.pod_mkb_nomor
-          ), 0)
-          + IFNULL((
-            SELECT IF(k.mkbd2_qty <= SUM(p.bpbd2_jumlah), k.mkbd2_qty, SUM(p.bpbd2_jumlah))
-            FROM tbpb_dtl2 p
-            INNER JOIN tmkb_dtl2 k ON k.mkbd2_po_nomor = p.bpbd2_po_nomor AND k.mkbd2_pourut = p.bpbd2_nourut
-            WHERE k.mkbd2_mkb_nomor = d.mkbd_mkb_nomor AND k.mkbd2_nourut = d.mkbd_nourut
-          ), 0)
-          + IFNULL((
-            SELECT SUM(i.bpbd_jumlah) FROM tbpb_dtl i
-            WHERE i.bpbd_mkb = h.mkb_nomor AND i.bpbd_bhn_kode = d.mkbd_bhn_kode AND i.bpbd_nourut = d.mkbd_nourut
-          ), 0)
-        ) AS Terima,
-        (d.mkbd_jumlah - d.mkbd_jumlah_rs - (
-          IFNULL((
-            SELECT SUM(i.pod_jumlah) FROM tpo_dtl i
-            WHERE i.pod_mkb_nomor = h.mkb_nomor AND i.pod_bhn_kode = d.mkbd_bhn_kode
-          ), 0)
-          + IFNULL((
-            SELECT IFNULL(SUM(i.bpbd2_jumlah), 0) FROM tpo_dtl p
-            LEFT JOIN tbpb_dtl2 i ON i.bpbd2_po_nomor = p.pod_po_nomor AND i.bpbd2_nourut = p.pod_nourut
-            WHERE p.pod_mkb_nomor = d.mkbd_mkb_nomor AND p.pod_bhn_kode = d.mkbd_bhn_kode
-            GROUP BY p.pod_bhn_kode, p.pod_mkb_nomor
-          ), 0)
-          + IFNULL((
-            SELECT IF(k.mkbd2_qty <= SUM(p.bpbd2_jumlah), k.mkbd2_qty, SUM(p.bpbd2_jumlah))
-            FROM tbpb_dtl2 p
-            INNER JOIN tmkb_dtl2 k ON k.mkbd2_po_nomor = p.bpbd2_po_nomor AND k.mkbd2_pourut = p.bpbd2_nourut
-            WHERE k.mkbd2_mkb_nomor = d.mkbd_mkb_nomor AND k.mkbd2_nourut = d.mkbd_nourut
-          ), 0)
-          + IFNULL((
-            SELECT SUM(i.bpbd_jumlah) FROM tbpb_dtl i
-            WHERE i.bpbd_mkb = h.mkb_nomor AND i.bpbd_bhn_kode = d.mkbd_bhn_kode AND i.bpbd_nourut = d.mkbd_nourut
-          ), 0)
-        )) AS Kurang
-       FROM tmkb_dtl d
-      LEFT JOIN tmkb_hdr h ON h.mkb_nomor = d.mkbd_mkb_nomor
-      WHERE d.mkbd_bhn_kode IN (?)
-        AND h.mkb_tanggal >= ?
-    ) x
-    LEFT JOIN tspk s ON s.spk_nomor = x.Spk
-    LEFT JOIN tmemospk m ON m.mspk_nomor = x.Spk
-    WHERE x.Kurang > 0
-    ORDER BY x.Kode, x.Tanggal
+    SELECT k.Kode, k.NomorMinta,
+      DATE_FORMAT(k.Tanggal, '%d-%m-%Y') AS TglMinta,
+      k.Spk,
+      IFNULL(sp.spk_so_ref, '') AS NomorSo,
+      IFNULL(sp.spk_nama, mm.mspk_nama) AS NamaSpk,
+      k.Minta, k.Realisasi, k.Kurang
+    FROM (${sqlPermintaanKurang(true)}) k
+    LEFT JOIN tspk sp ON sp.spk_nomor = k.Spk
+    LEFT JOIN tmemospk mm ON mm.mspk_nomor = k.Spk
+    WHERE k.Kurang > 0
+    ORDER BY k.Kode, k.Tanggal, k.NomorMinta
   `;
-  const [rows] = await db.query(sql, [kodeList, MKB_CUTOFF_DATE]);
+  const [rows] = await db.query(sql, [DATA_MULAI, kodeList]);
   return rows;
 };
 
-const getMkbBelumRealisasiDetail = (kode) => ambilMkbDetail([kode]);
+// Nama export dipertahankan supaya controller, route, dan service frontend tidak berubah
+const getMkbBelumRealisasiDetail = (kode) => ambilSoDetail([kode]);
 
 // --- 6. EXPORT DETAIL: rincian barcode + MKB untuk banyak bahan sekaligus ---
 const CHUNK_KODE = 200;
@@ -328,13 +259,13 @@ const getExportDetail = async (kodeList, query) => {
     ),
   ];
   let barcode = [];
-  let mkb = [];
+  let so = [];
   for (let i = 0; i < kodes.length; i += CHUNK_KODE) {
     const bagian = kodes.slice(i, i + CHUNK_KODE);
     barcode = barcode.concat(await ambilBarcodeDetail(bagian, query));
-    mkb = mkb.concat(await ambilMkbDetail(bagian));
+    so = so.concat(await ambilSoDetail(bagian));
   }
-  return { barcode, mkb };
+  return { barcode, so };
 };
 
 module.exports = {

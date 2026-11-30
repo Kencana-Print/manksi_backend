@@ -663,17 +663,25 @@ const saveData = async (payload, userKode) => {
           );
         }
       }
-      // Jumlah dikunci: harus sama dengan total qty lot QC per kode dan per baris PO
+      // Jumlah dikunci: total semua baris per kode harus sama dengan total qty
+      // lot QC (bukan per baris, supaya baris dobel tidak menggandakan stok).
+      // Spanduk PO yard: qty QC dalam yard, jadi dibandingkan dengan yard
+      // (jumlah stok = meter dihitung server).
+      const dikirimPerKode = new Map();
       for (const item of validItemsToInsert) {
-        const harus = bulat2(usulan.qtyPerKode.get(item.kode) || 0);
-        // Spanduk PO yard: qty QC dalam yard, jadi dibandingkan dengan yard
-        // (jumlah stok = meter dihitung server).
-        const dikirim = infoPo.get(item.kode)?.yard
+        const n = infoPo.get(item.kode)?.yard
           ? Number(item.jumlahyard || 0)
           : Number(item.jumlah || 0);
+        dikirimPerKode.set(
+          item.kode,
+          bulat2((dikirimPerKode.get(item.kode) || 0) + n),
+        );
+      }
+      for (const [kode, dikirim] of dikirimPerKode) {
+        const harus = bulat2(usulan.qtyPerKode.get(kode) || 0);
         if (Math.abs(dikirim - harus) > 0.005) {
           throw new Error(
-            `Jumlah ${item.kode} harus ${harus} (total lot QC), bukan ${dikirim}.`,
+            `Jumlah ${kode} harus ${harus} (total lot QC), bukan ${dikirim}.`,
           );
         }
       }
@@ -1440,6 +1448,43 @@ const spkPerKode = (poDetails) => {
   return hasil;
 };
 
+// BPB dari QC: satu baris per kode (jumlah dikunci per kode). validateField
+// memecah baris PO sekode yang harganya beda; di sini digabung lagi.
+// Qty PO dijumlah. Harga = rata-rata tertimbang qty QC per baris PO, jadi nilai
+// total BPB tetap sama dengan jumlah qty x harga tiap baris PO.
+const gabungBarisPerKode = (items, lotsTetap) => {
+  const hargaPerKode = new Map();
+  for (const l of lotsTetap) {
+    const qty = Number(l.qcd_qty_kg) || 0;
+    const h = hargaPerKode.get(l.pod_bhn_kode) || { nilai: 0, qty: 0 };
+    h.nilai += qty * (Number(l.pod_hargabeli) || 0);
+    h.qty += qty;
+    hargaPerKode.set(l.pod_bhn_kode, h);
+  }
+
+  const perKode = new Map();
+  for (const d of items) {
+    const ada = perKode.get(d.kode);
+    if (!ada) {
+      perKode.set(d.kode, { ...d });
+      continue;
+    }
+    if (ada.satuanpo !== d.satuanpo) {
+      throw new Error(`Kode ${d.kode} punya lebih dari satu satuan di PO ini.`);
+    }
+    ada.totalpo = bulat2(Number(ada.totalpo) + Number(d.totalpo));
+  }
+
+  return [...perKode.values()].map((d) => {
+    const h = hargaPerKode.get(d.kode);
+    return {
+      ...d,
+      kurang: bulat2(Number(d.totalpo) - Number(d.terima)),
+      harga: h && h.qty > 0 ? bulat2(h.nilai / h.qty) : d.harga,
+    };
+  });
+};
+
 // Gerbang QC lalu tarik data PO seperti BPB PO biasa.
 // Gramasi/warna/setting dari hasil QC lot LANJUT, SPK dari baris PO.
 const tarikDariQc = async (value) => {
@@ -1458,13 +1503,18 @@ const tarikDariQc = async (value) => {
     throw new Error(usulan.masalah.join("\n"));
   }
 
-  const data = await validateField("po", poNomor, { lewatiQc: true, supKode });
-
   // Baris kode PO hanya dirata-ratakan dari lot yang tetap di kode PO
   const tetap = lots.filter((l) => {
     const e = usulan.perLot.get(keLot(l));
     return e.kode === e.kodePo;
   });
+
+  const dataPo = await validateField("po", poNomor, {
+    lewatiQc: true,
+    supKode,
+  });
+  // BPB dari QC: satu baris per kode
+  const data = { ...dataPo, items: gabungBarisPerKode(dataPo.items, tetap) };
   const hasil = ringkasHasilQc(tetap);
 
   // Hanya baris PO milik dokumen QC yang dipilih (satu QC = satu baris PO).
@@ -1487,7 +1537,7 @@ const tarikDariQc = async (value) => {
       ...k,
       satuan,
       satuanpo: induk.satuanpo ?? k.satuanpo,
-      harga: induk.harga ?? k.harga,
+      harga: k.harga,
       totalpo: induk.totalpo ?? 0,
       terima: induk.terima ?? 0,
       kurang: induk.kurang ?? 0,

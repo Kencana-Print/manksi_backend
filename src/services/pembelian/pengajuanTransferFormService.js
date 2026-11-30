@@ -2153,11 +2153,13 @@ const getPrintData = async (nomor) => {
   const [detail] = await db.query(
     `
     SELECT COALESCE(NULLIF(s.sup_nama, ''), d.ptd_atasnama) AS namaSupplier,
+      d.ptd_sup_kode AS kodeSup,
       d.ptd_bank AS bank,
       d.ptd_atasnama AS atasNama,
       d.ptd_rekening AS rekening,
       d.ptd_nominal AS nominal,
       d.ptd_ket AS keterangan,
+      d.ptd_trs AS noTransaksi,
       DATE_FORMAT(d.ptd_realisasi,'%d %b %Y') AS tglRealisasi
     FROM finance.tpengajuan_transfer_dtl d
     LEFT JOIN tsupplier s ON s.sup_kode = d.ptd_sup_kode
