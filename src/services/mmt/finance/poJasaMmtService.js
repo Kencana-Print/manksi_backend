@@ -1,6 +1,8 @@
 // backend/src/services/mmt/finance/poJasaMmtService.js
 const pool = require("../../../config/database");
-const { getDataMode } = require("../../../config/database");
+const tutupBukuService = require("../../tutupBukuService");
+
+const PIN_TRS = "PO JASA MMT";
 
 /**
  * Mendapatkan daftar PO Jasa MMT dari tabel mandiri: tpojasa_mmt_hdr
@@ -91,9 +93,7 @@ const deletePoJasa = async (nomor, userCab) => {
       throw new Error("Bukan data cabang anda");
     }
 
-    const tgl = new Date(data.poe_tanggal);
-    const limitClose = new Date(tgl.getFullYear(), tgl.getMonth() + 1, 25);
-    if (new Date() > limitClose) {
+    if (await tutupBukuService.isPeriodeTutup(data.poe_tanggal, PIN_TRS)) {
       throw new Error("Transaksi tsb sudah close periode. Tidak bisa dihapus.");
     }
 
@@ -284,9 +284,25 @@ const savePoJasa = async (payload, currentUser) => {
     const userAktif = currentUser || payload.currentUser || "SYSTEM";
     let nomorPo = payload.poe_nomor;
     const isEditMode = Boolean(payload.isEditMode);
+    const isNewMode = !isEditMode || !nomorPo || nomorPo === "AUTO";
+    let approvedPinUrut = 0;
 
-    // 1. Cek pembayaran voucher
-    if (isEditMode && nomorPo) {
+    // 1. Cek pembayaran voucher & Tutup Buku Sisi Server
+    if (isNewMode) {
+      if (await tutupBukuService.isPeriodeTutup(payload.poe_tanggal, PIN_TRS)) {
+        throw new Error(
+          "Anda tidak boleh input di tanggal periode yg sudah diclose.",
+        );
+      }
+    } else {
+      const [existingRows] = await connection.query(
+        `SELECT poe_tanggal FROM tpojasa_mmt_hdr WHERE poe_nomor = ? LIMIT 1`,
+        [nomorPo],
+      );
+      if (existingRows.length === 0) {
+        throw new Error("Data PO Jasa tidak ditemukan.");
+      }
+
       const [voucherCheck] = await connection.query(
         `SELECT 1 FROM tvoucher_dtl WHERE voud_nota = ? LIMIT 1`,
         [nomorPo],
@@ -296,12 +312,40 @@ const savePoJasa = async (payload, currentUser) => {
           "PO Jasa tersebut sudah ada pembayaran. Transaksi tidak bisa disimpan / diubah.",
         );
       }
+
+      const existingClosed = await tutupBukuService.isPeriodeTutup(
+        existingRows[0].poe_tanggal,
+        PIN_TRS,
+      );
+      const newClosed = await tutupBukuService.isPeriodeTutup(
+        payload.poe_tanggal,
+        PIN_TRS,
+      );
+      if (existingClosed || newClosed) {
+        const [pinRows] = await connection.query(
+          `SELECT pin_urut, pin_acc, pin_dipakai FROM tspk_pin5
+           WHERE pin_trs = ? AND pin_nomor = ?
+           ORDER BY pin_urut DESC LIMIT 1`,
+          [PIN_TRS, nomorPo],
+        );
+        const latestPin = pinRows[0];
+        if (
+          !latestPin ||
+          latestPin.pin_acc !== "Y" ||
+          latestPin.pin_dipakai !== ""
+        ) {
+          throw new Error(
+            "Transaksi tsb sudah diclose. Silahkan minta approve untuk bisa menyimpan perubahan data.",
+          );
+        }
+        approvedPinUrut = Number(latestPin.pin_urut) || 0;
+      }
     }
 
     // 2. Generate Nomor Otomatis POJ.<tahun><urut 5 digit>
-    if (!isEditMode || !nomorPo || nomorPo === "AUTO") {
+    if (isNewMode) {
       const currentYear = new Date(payload.poe_tanggal).getFullYear();
-      const isTrial = getDataMode() === "trial";
+      const isTrial = process.env.DATA_MODE === "trial";
       const prefix = isTrial ? `TRL.POJ.${currentYear}` : `POJ.${currentYear}`;
 
       const [maxRows] = await connection.query(
@@ -506,12 +550,15 @@ const savePoJasa = async (payload, currentUser) => {
     }
 
     // 9. Update Status Lock PIN Approval jika ACC
-    if (payload.xminta5 === "ACC" && Number(payload.xurut5) > 0) {
+    const urutDipakai =
+      approvedPinUrut ||
+      (payload.xminta5 === "ACC" ? Number(payload.xurut5) || 0 : 0);
+    if (urutDipakai > 0) {
       await connection.query(
         `UPDATE tspk_pin5 
          SET pin_dipakai = "Y" 
-         WHERE pin_trs = "PO JASA MMT" AND pin_nomor = ? AND pin_urut = ?`,
-        [nomorPo, payload.xurut5],
+         WHERE pin_trs = ? AND pin_nomor = ? AND pin_urut = ?`,
+        [PIN_TRS, nomorPo, urutDipakai],
       );
     }
 
