@@ -88,9 +88,8 @@ const getAccountByKode = async (kode) => {
 //   - Keterangan diambil dari uraian baris itu sendiri (b.jurd_uraian)
 //     sebagai fallback ketika tidak ada baris lawan (c NULL) — Jurnal
 //     Umum memang punya uraian per baris, jadi ini pas.
-const getBukuBesar = async (rekkode, startDate, endDate) => {
-  // Induk → gabungan induk + semua laci; akun biasa → hanya dirinya.
-  const kodeList = await kodeDenganAnak(rekkode);
+// Hitung saldo awal + mutasi periode untuk sekumpulan kode akun (SQL tidak berubah)
+const hitungMutasi = async (kodeList, startDate, endDate) => {
   // ── Step 1: Saldo Awal ─────────────────────────────────────────────
   const [[saldoRow]] = await db.query(
     `SELECT IFNULL(SUM(b.jurd_debet - b.jurd_kredit), 0) AS Saldo
@@ -118,7 +117,6 @@ const getBukuBesar = async (rekkode, startDate, endDate) => {
       )`,
     [kodeList, startDate],
   );
-  let xsaldo = Number(saldoRow.Saldo) || 0;
 
   // ── Step 2: Transaksi periode ──────────────────────────────────────
   const [rows] = await db.query(
@@ -131,17 +129,11 @@ const getBukuBesar = async (rekkode, startDate, endDate) => {
        a.jur_tipetransaksi                       AS Trs,
        IFNULL(a.jur_nota, '')                    AS Nota,
        IFNULL(a.jur_penerima, '')                AS Penerima,
-       -- Keterangan: transaksi otomatis (BKM/BBM otomatis) pakai uraian baris
-       -- item (b) dulu, jatuh ke baris lawan (c); transaksi lain pakai baris
-       -- lawan (c) dulu, jatuh ke uraian baris sendiri (b, selalu terjadi
-       -- untuk JUR). String kosong dianggap kosong (NULLIF), bukan nilai.
        COALESCE(
          NULLIF(IF(a.jur_otomatis = 1, b.jurd_uraian, c.jurd_uraian), ''),
          NULLIF(IF(a.jur_otomatis = 1, c.jurd_uraian, b.jurd_uraian), ''),
          ''
        ) AS Keterangan,
-       -- Debet/Kredit: transaksi otomatis DAN Jurnal Umum sama-sama
-       -- pakai nilai baris itu sendiri (tidak menarik dari baris lawan)
        IF(a.jur_otomatis = 1 OR a.jur_tipetransaksi = 'JUR',
          b.jurd_debet,
          IF(c.jurd_kredit <> 0, c.jurd_kredit, 0)
@@ -175,9 +167,6 @@ const getBukuBesar = async (rekkode, startDate, endDate) => {
        GROUP BY kode
      ) v ON v.kode = a.jur_tipetransaksi
 
-     -- Baris lawan — SENGAJA tidak match untuk transaksi JUR
-     -- (a.jur_tipetransaksi <> 'JUR'), agar tidak terjadi cartesian
-     -- join yang menduplikasi baris pada JUR multi-baris.
      LEFT JOIN (
        SELECT
          x.jurd_jur_no,
@@ -217,30 +206,39 @@ const getBukuBesar = async (rekkode, startDate, endDate) => {
     [kodeList, startDate, endDate],
   );
 
-  // ── Step 3: Hitung running saldo ────────────────────────────────────
-  const result = [];
-  let rowId = 1;
+  return { saldoAwal: Number(saldoRow.Saldo) || 0, rows };
+};
 
-  result.push({
-    id: rowId++,
-    Tanggal: startDate,
-    Nomor: "",
-    Trs: "",
-    Nota: "",
-    Penerima: "",
-    Keterangan: "Saldo Awal",
-    Debet: 0,
-    Kredit: 0,
-    Saldo: xsaldo,
-    Account: "",
-    NamaAccount: "",
-    TglTransfer: null,
-  });
+const BARIS_KOSONG = {
+  Nomor: "",
+  Trs: "",
+  Nota: "",
+  Penerima: "",
+  Debet: 0,
+  Kredit: 0,
+  Account: "",
+  NamaAccount: "",
+  TglTransfer: null,
+};
 
+// Saldo Awal + transaksi dengan running saldo
+const buatBlok = ({ saldoAwal, rows, startDate, laci }) => {
+  let xsaldo = saldoAwal;
+  const blok = [
+    {
+      ...BARIS_KOSONG,
+      Tipe: "saldo_awal",
+      Laci: laci,
+      Tanggal: startDate,
+      Keterangan: "Saldo Awal",
+      Saldo: xsaldo,
+    },
+  ];
   for (const row of rows) {
     xsaldo = xsaldo + Number(row.Debet) - Number(row.Kredit);
-    result.push({
-      id: rowId++,
+    blok.push({
+      Tipe: "trx",
+      Laci: laci,
       Tanggal: row.Tanggal,
       Nomor: row.Nomor,
       Trs: row.Trs,
@@ -255,8 +253,68 @@ const getBukuBesar = async (rekkode, startDate, endDate) => {
       TglTransfer: row.TglTransfer,
     });
   }
+  return blok;
+};
 
-  return result;
+const beriId = (rows) => rows.map((r, i) => ({ id: i + 1, ...r }));
+
+const getBukuBesar = async (rekkode, startDate, endDate) => {
+  // Induk → [induk + semua laci]; akun biasa → [dirinya]
+  const kodeList = await kodeDenganAnak(rekkode);
+
+  // ── Akun biasa (tidak punya laci): format lama ─────────────────────
+  if (kodeList.length <= 1) {
+    const { saldoAwal, rows } = await hitungMutasi(
+      kodeList,
+      startDate,
+      endDate,
+    );
+    return beriId(buatBlok({ saldoAwal, rows, startDate, laci: "" }));
+  }
+
+  // ── Akun induk: satu blok per akun (induk dulu, lalu tiap laci) ────
+  // Induk tidak menampilkan saldo gabungan; saldo induk hanya dari posting
+  // langsung ke induk itu sendiri, tiap laci punya saldo sendiri.
+  const [akun] = await db.query(
+    `SELECT rek_kode AS kode, rek_nama AS nama
+     FROM finance.trekening WHERE rek_kode IN (?)`,
+    [kodeList],
+  );
+  const namaAkun = new Map(akun.map((a) => [a.kode, a.nama]));
+  const urut = [rekkode, ...kodeList.filter((k) => k !== rekkode).sort()];
+
+  const hasil = await Promise.all(
+    urut.map((kode) => hitungMutasi([kode], startDate, endDate)),
+  );
+
+  const baris = [];
+  urut.forEach((kode, i) => {
+    const adalahInduk = kode === rekkode;
+    const { saldoAwal, rows } = hasil[i];
+
+    baris.push({
+      ...BARIS_KOSONG,
+      Tipe: "header",
+      Laci: kode,
+      Tanggal: null,
+      Keterangan: `${adalahInduk ? "AKUN INDUK (posting langsung)" : "LACI"} ${kode} — ${namaAkun.get(kode) || ""}`,
+      Saldo: null,
+    });
+
+    const blok = buatBlok({ saldoAwal, rows, startDate, laci: kode });
+    baris.push(...blok);
+
+    baris.push({
+      ...BARIS_KOSONG,
+      Tipe: "saldo_akhir",
+      Laci: kode,
+      Tanggal: endDate,
+      Keterangan: "Saldo Akhir",
+      Saldo: blok[blok.length - 1].Saldo,
+    });
+  });
+
+  return beriId(baris);
 };
 
 module.exports = {
