@@ -1,5 +1,6 @@
 // Pastikan nama file service sesuai dengan file fisik Anda (misal: poExternal.service)
 const poService = require("../../../services/mmt/finance/poExtMmtService");
+const tutupBukuService = require("../../../services/tutupBukuService");
 
 const browse = async (req, res) => {
   try {
@@ -44,7 +45,11 @@ const submitPin = async (req, res) => {
     const result = await poService.ajukanPerubahan(
       pin_nomor,
       pin_alasan,
-      (req.user?.nama || req.user?.username || req.user?.kode || 'SYSTEM') || (req.user?.kode || req.user?.kdUser || req.user?.nama || 'SYSTEM'),
+      req.user?.kode ||
+        req.user?.kdUser ||
+        req.user?.nama ||
+        req.user?.username ||
+        "SYSTEM",
     );
     res.json({ success: true, data: result });
   } catch (error) {
@@ -60,7 +65,7 @@ const checkPin = async (req, res) => {
 
     // Mengambil status PIN terakhir untuk keperluan urutan koli/index di frontend
     const [rows] = await pool.query(
-      'SELECT pin_urut, pin_dipakai, pin_alasan FROM tspk_pin5 WHERE pin_trs="PO EXT MMT" AND pin_nomor=? ORDER BY pin_urut DESC LIMIT 1',
+      'SELECT pin_urut, pin_acc, pin_dipakai, pin_alasan FROM tspk_pin5 WHERE pin_trs="PO EXT MMT" AND pin_nomor=? ORDER BY pin_urut DESC LIMIT 1',
       [nomor],
     );
 
@@ -122,8 +127,10 @@ const save = async (req, res) => {
     // 2. Dari body payload frontend (payload.currentUser atau payload.kdUser)
     // 3. Fallback ke "SYSTEM"
     const currentUser =
-      (req.user?.kode || req.user?.kdUser || req.user?.nama || 'SYSTEM') ||
-      (req.user?.nama || req.user?.username || req.user?.kode || 'SYSTEM') ||
+      req.user?.kode ||
+      req.user?.kdUser ||
+      req.user?.nama ||
+      req.user?.username ||
       payload.currentUser ||
       payload.kdUser ||
       "SYSTEM";
@@ -142,16 +149,19 @@ const save = async (req, res) => {
  */
 const getDateClose = async (req, res) => {
   try {
-    const pool = require("../../../config/database");
-    // Meniru fungsi global bulanan milik Delphi untuk modul PO EXT MMT
-    const [rows] = await pool.query(
-      "SELECT finance.get_date_close(?) AS closeDate",
-      ["PO EXT MMT"],
-    );
+    const modul = req.params.modul || "PO EXT MMT";
+    const closeDateObj = await tutupBukuService.getManualTutupBuku(modul);
+    let closeDate = null;
+    if (closeDateObj) {
+      const y = closeDateObj.getFullYear();
+      const m = String(closeDateObj.getMonth() + 1).padStart(2, "0");
+      const d = String(closeDateObj.getDate()).padStart(2, "0");
+      closeDate = `${y}-${m}-${d}`;
+    }
 
     res.json({
       success: true,
-      closeDate: rows.length > 0 ? rows[0].closeDate : null,
+      closeDate,
     });
   } catch (error) {
     console.error("ERROR API GET DATE CLOSE:", error.message);
