@@ -4,6 +4,7 @@ const {
   SQL_NOMINAL_BARIS_PO,
   SQL_SUMBER_FEE,
   SQL_NOMINAL_INSENTIF,
+  SQL_PUM_PEGANG_ITEM,
 } = require("./pengajuanUangMukaService");
 
 // Qty permintaan yang sudah dipenuhi lewat PO (PO bisa memuat beberapa permintaan: pod_mb_nomor):
@@ -66,13 +67,6 @@ const sqlPumAktif = (sumber, kolomNomor, kolomItem = null) => `
     ${kolomItem ? `AND pd.pumd_item_nourut = ${kolomItem}` : ""}
     AND (ph.pum_status = 'DIAJUKAN'
          OR (ph.pum_status = 'REALISASI' AND pd.pumd_status_acc = 'ACC'))`;
-
-// PUM yang masih memegang ITEM: sedang diajukan, atau Penyerahan Dana Belanja (PD)
-// yang sudah diserahkan tetapi bon-nya belum diselesaikan.
-const SQL_PUM_PEGANG_ITEM = `(ph.pum_status NOT IN ('DITOLAK','BATAL','REALISASI')
-  OR (ph.pum_jenis = 'PD' AND ph.pum_status = 'REALISASI'
-      AND EXISTS (SELECT 1 FROM finance.tkasbon kb
-                  WHERE kb.bon_nomor = ph.pum_bon_nomor AND kb.bon_selesai = 0)))`;
 
 // Item Pengajuan Dana yang sudah dibayar BBK atau BKK: Map "nomor|nourut" -> "nomor BBK/BKK".
 // Satu query, tanpa subquery berkorelasi (jurd_ref belum berindeks).

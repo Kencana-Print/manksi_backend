@@ -27,6 +27,18 @@ const SQL_SUMBER_FEE = `
    SELECT so_nomor, so_nama, so_hargafee
      FROM tsalesorder WHERE so_aktif = 'Y')`;
 
+// PUM yang masih "memegang" ITEM Permintaan Pembelian / Pengajuan Dana: sedang diajukan,
+// atau Penyerahan Dana Belanja (PD) yang sudah diserahkan tetapi bon-nya belum diselesaikan.
+// UM yang sudah REALISASI tidak menahan lagi (sisa qty dihitung dari realisasi kasbon).
+// Alias wajib: ph = tpengajuan_uang_muka_hdr.
+const SQL_PUM_PEGANG_ITEM = `(ph.pum_status NOT IN ('DITOLAK','BATAL','REALISASI')
+  OR (ph.pum_jenis = 'PD' AND ph.pum_status = 'REALISASI'
+      AND EXISTS (SELECT 1 FROM finance.tkasbon kb
+                  WHERE kb.bon_nomor = ph.pum_bon_nomor AND kb.bon_selesai = 0)))`;
+
+// Sumber yang dilacak per qty (bukan habis sekali pakai)
+const SUMBER_ITEM_BERQTY = ["PENGAJUAN_DANA", "PERMINTAAN_PEMBELIAN"];
+
 // PPh atas fee insentif: dipotong 2% dari total fee per dokumen
 const TARIF_PPH_INSENTIF = 0.02;
 
@@ -46,17 +58,21 @@ const SQL_NOMINAL_INSENTIF = `ROUND(${SQL_FEE_SEBELUM_PPH} * (1 - ${TARIF_PPH_IN
 // Sumber yang satu dokumennya = satu baris PUM
 const SUMBER_HEADER = ["INSENTIF", "BKK_P04"];
 
-// Sumber masih "dipegang" PUM: sedang diajukan, atau sudah direalisasi
-// dengan baris di-ACC. itemNourut = null berarti cek tingkat dokumen.
+// Sumber masih "dipegang" PUM. itemNourut = null berarti cek tingkat dokumen.
+// Item permintaan/pengajuan dana dilacak per qty: aturannya sama dengan Outstanding.
+// Sumber lain (insentif, BKK P04, baris PO Lain-lain) habis dipakai begitu direalisasi.
 const sumberSudahDipakai = async (conn, sumber, nomorSumber, itemNourut) => {
+  const pegang = SUMBER_ITEM_BERQTY.includes(sumber)
+    ? SQL_PUM_PEGANG_ITEM
+    : `(ph.pum_status = 'DIAJUKAN'
+        OR (ph.pum_status = 'REALISASI' AND pd.pumd_status_acc = 'ACC'))`;
   const [[row]] = await conn.query(
     `SELECT 1 AS x
      FROM tpengajuan_uang_muka_dtl pd
      JOIN tpengajuan_uang_muka_hdr ph ON ph.pum_nomor = pd.pumd_pum_nomor
      WHERE pd.pumd_sumber = ? AND pd.pumd_nomor_sumber = ?
        ${itemNourut === null ? "" : "AND pd.pumd_item_nourut = ?"}
-       AND (ph.pum_status = 'DIAJUKAN'
-            OR (ph.pum_status = 'REALISASI' AND pd.pumd_status_acc = 'ACC'))
+       AND ${pegang}
      LIMIT 1`,
     itemNourut === null
       ? [sumber, nomorSumber]
@@ -1256,6 +1272,7 @@ module.exports = {
   SQL_NOMINAL_BARIS_PO,
   SQL_SUMBER_FEE,
   SQL_NOMINAL_INSENTIF,
+  SQL_PUM_PEGANG_ITEM,
   createPengajuan,
   getBrowse,
   getDetail,
