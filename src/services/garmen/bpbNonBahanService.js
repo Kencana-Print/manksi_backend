@@ -1,34 +1,16 @@
 const db = require("../../config/database");
 const tutupBukuService = require("../tutupBukuService");
-const {
-  BAGIAN_PO_ASET_LIHAT,
-  refreshStatusBpb,
-} = require("./poNonBahanFormService");
+const { refreshStatusBpb } = require("./poNonBahanFormService");
 
 // --- GET BROWSE MASTER DETAIL ---
 const getBrowse = async (startDate, endDate, jenis, cabang, user) => {
   let whereClause = `WHERE h.bpb_tanggal >= ? AND h.bpb_tanggal <= ?`;
   const params = [startDate, endDate];
 
-  const bagianUser = user.bagian ? user.bagian.toUpperCase() : "";
-  const bolehAset = BAGIAN_PO_ASET_LIHAT.includes(bagianUser);
-
-  // Filter Jenis & Bagian
+  // Filter Jenis
   if (jenis) {
-    if (jenis === "ASET" && !bolehAset) {
-      throw new Error("Bagian Anda tidak berhak melihat BPB Aset.");
-    }
     whereClause += ` AND h.bpb_jenis = ?`;
     params.push(jenis);
-
-    if (jenis === "SPAREPART") {
-      if (bagianUser === "TEKNISI" || bagianUser === "IT") {
-        whereClause += ` AND h.bpb_bagian = ?`;
-        params.push(bagianUser);
-      }
-    }
-  } else if (!bolehAset) {
-    whereClause += ` AND h.bpb_jenis <> 'ASET'`;
   }
 
   // Filter Cabang
@@ -55,7 +37,8 @@ const getBrowse = async (startDate, endDate, jenis, cabang, user) => {
       IFNULL(i.iv_nomor, "") AS VoucherPembelian,
       ${selectSup}
       h.bpb_ket AS Keterangan, 
-      IFNULL(h.user_create, "") AS Usr, 
+      IFNULL(h.bpb_bagian, "") AS Bagian,
+      IFNULL(h.user_create, "") AS Usr,
       IFNULL(DATE_FORMAT(h.date_create, '%d-%m-%Y %H:%i:%s'), "") AS Created,
       IFNULL((
         SELECT IFNULL(
