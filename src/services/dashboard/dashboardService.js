@@ -195,7 +195,11 @@ const isGudangBahanViewer = (user) => {
   const bagian = (user.bagian || "").toUpperCase();
   const kode = (user.kode || "").toUpperCase();
   const allowed = ["PEMBELIAN", "GUDANG", "PPIC"];
-  return allowed.includes(bagian) || isOpsViewer(user) || exception;
+  return (
+    allowed.includes(bagian) ||
+    isOpsViewer(user) ||
+    GUDANG_BAHAN_USER_EXCEPTION.includes(kode)
+  );
 };
 
 // Dashboard Pembelian (Outstanding Beli): tim Pembelian/Gudang/PPIC + bagian FINANCE.

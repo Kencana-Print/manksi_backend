@@ -9,6 +9,18 @@ const adalahKodeSpanduk = (kode) =>
     .toUpperCase()
     .startsWith("SB");
 
+// Mode harga: PO baru Greige/Bahan/Spanduk diinput dengan harga include PPN.
+// PO lama dan PO Celup tetap input harga DPP (po_harga_inc = 0).
+const JENIS_HARGA_INCLUDE = [1, 3, JENIS_SPANDUK];
+
+const bulat = (n, desimal) => {
+  const f = 10 ** desimal;
+  return Math.round((Number(n) || 0) * f) / f;
+};
+// DPP satuan dari harga include. PPN 0 → DPP = include.
+const dppDariInclude = (hargaInc, ppnPersen) =>
+  bulat((Number(hargaInc) || 0) / (1 + (Number(ppnPersen) || 0) / 100), 6);
+
 // --- HELPER: GENERATE NOMOR PO ---
 const generateNomorPO = async (jenisPO, tanggal) => {
   const dateObj = new Date(tanggal);
@@ -393,6 +405,26 @@ const saveData = async (payload, userKode) => {
     let jenisTersimpan = jpo; // bisa dipertahankan ke nilai lama saat edit (lihat bawah)
     let nomorBPB = "";
 
+    // Mode harga ditentukan server: PO baru menurut jenis, PO edit menurut
+    // flag tersimpan (PO lama tetap mode lama). Nilai dari klien diabaikan.
+    let modeInc = JENIS_HARGA_INCLUDE.includes(jpo) ? 1 : 0;
+    if (isEdit) {
+      const [mh] = await conn.query(
+        `SELECT po_harga_inc FROM tpo_hdr WHERE po_nomor = ?`,
+        [nomorPO],
+      );
+      modeInc = Number(mh[0]?.po_harga_inc) === 1 ? 1 : 0;
+    }
+    const ppnHargaPersen =
+      Number(statusPpnHeader) === 1 ? Number(ppnHeader) || 0 : 0;
+    const hargaBaris = (it) =>
+      modeInc
+        ? {
+            dpp: dppDariInclude(it.hargaInc, ppnHargaPersen),
+            inc: bulat(it.hargaInc, 4),
+          }
+        : { dpp: Number(it.harga) || 0, inc: 0 };
+
     // A. Validasi Tutup Buku Lanjutan
     const zdtClose = await tutupBukuService.getTanggalTutupBuku();
     if (
@@ -532,7 +564,7 @@ const saveData = async (payload, userKode) => {
           );
         if (!(Number(it.jumlah) > 0))
           throw new Error(`${baris}: Qty PO harus lebih dari 0.`);
-        if (!(Number(it.harga) >= 0))
+        if (!((modeInc ? Number(it.hargaInc) : Number(it.harga)) >= 0))
           throw new Error(`${baris}: Harga tidak valid.`);
         const disc = Number(it.diskon) || 0;
         if (disc < 0 || disc > 100)
@@ -683,8 +715,8 @@ const saveData = async (payload, userKode) => {
       const insertHdr = `
         INSERT INTO tpo_hdr (
           po_nomor, po_greige, po_tanggal, po_jenis, po_keterangan, po_sup_kode, 
-          po_mppb_nomor, po_mbb_nomor, po_status_ppn, po_ppn, date_create, user_create, po_note
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), ?, ?)
+          po_mppb_nomor, po_mbb_nomor, po_status_ppn, po_ppn, po_harga_inc, date_create, user_create, po_note
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), ?, ?)
       `;
       await conn.query(insertHdr, [
         nomorPO,
@@ -697,6 +729,7 @@ const saveData = async (payload, userKode) => {
         mbbHeader,
         statusPpnHeader,
         ppnHeader,
+        modeInc,
         userKode,
         header.po_note || "",
       ]);
@@ -882,6 +915,8 @@ const saveData = async (payload, userKode) => {
     if (validItemsToInsert.length > 0) {
       let nourut = 1;
       for (const item of validItemsToInsert) {
+        const { dpp, inc } = hargaBaris(item);
+
         if (isSpanduk) {
           const bhn = bhnMap.get(String(item.kode).trim().toUpperCase());
           await conn.query(
@@ -889,9 +924,9 @@ const saveData = async (payload, userKode) => {
               INSERT INTO tpo_dtl (
                 pod_po_nomor, pod_nourut, pod_bhn_kode, pod_namaext, pod_bhn_satuan,
                 pod_gramasia, pod_gramasia_awal, pod_setting, pod_roll, pod_jumlah,
-                pod_disc, pod_hargabeli, pod_spk_nomor, pod_mkb_nomor, pod_sup_kode,
+                pod_disc, pod_hargabeli, pod_harga_inc, pod_spk_nomor, pod_mkb_nomor, pod_sup_kode,
                 pod_ppn, pod_keterangan, pod_mppb_nomor
-              ) VALUES (?, ?, ?, ?, ?, '', '', '', 0, ?, ?, ?, ?, '', NULL, 0, ?, ?)
+              ) VALUES (?, ?, ?, ?, ?, '', '', '', 0, ?, ?, ?, ?, ?, '', NULL, 0, ?, ?)
             `,
             [
               nomorPO,
@@ -901,7 +936,8 @@ const saveData = async (payload, userKode) => {
               bhn.bhn_satuan,
               Number(item.jumlah),
               Number(item.diskon) || 0,
-              Number(item.harga) || 0,
+              dpp,
+              inc,
               String(item.spk || "").trim(),
               String(item.keterangan || "").trim(),
               mppbBaris(item),
@@ -921,9 +957,9 @@ const saveData = async (payload, userKode) => {
           `
             INSERT INTO tpo_dtl (
               pod_po_nomor, pod_nourut, pod_bhn_kode, pod_namaext, pod_bhn_satuan, 
-              pod_gramasia, pod_gramasia_awal, pod_setting, pod_roll, pod_jumlah, pod_disc, pod_hargabeli, pod_spk_nomor, pod_mkb_nomor, pod_sup_kode, pod_ppn,
+              pod_gramasia, pod_gramasia_awal, pod_setting, pod_roll, pod_jumlah, pod_disc, pod_hargabeli, pod_harga_inc, pod_spk_nomor, pod_mkb_nomor, pod_sup_kode, pod_ppn,
               pod_mppb_nomor
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           `,
           [
             nomorPO,
@@ -937,7 +973,8 @@ const saveData = async (payload, userKode) => {
             item.roll || 0,
             item.jumlah || 0,
             item.diskon || 0,
-            item.harga || 0,
+            dpp,
+            inc,
             String(item.spk || "").trim(),
             item.mkb || "",
             isLainLain ? item.supKode : null,
@@ -1195,4 +1232,6 @@ module.exports = {
   cekNomorSpk,
   cariSpkDariMppb,
   isiSpkPoDariMppb,
+  dppDariInclude,
+  bulat,
 };

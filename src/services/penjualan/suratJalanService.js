@@ -3,6 +3,25 @@ const tutupBukuService = require("../tutupBukuService");
 
 const MENU_ID = "153";
 
+// Divisi yang ukurannya Panjang x Lebar (sama dengan daftar di SuratJalanView)
+const DIVISI_PANJANG_LEBAR = ["MMT", "SPANDUK"];
+
+const angkaUkuran = (v) => String(Number(v)).replace(".", ",");
+
+// Divisi Spanduk/MMT: "Panjang X Lebar" otomatis dari master SPK.
+// Panjang/Lebar belum terisi → pakai ukuran asli yang tersimpan di detail SJ.
+const ukuranTampil = (divisi, panjang, lebar, ukuranAsli) => {
+  const p = Number(panjang) || 0;
+  const l = Number(lebar) || 0;
+  const kena = DIVISI_PANJANG_LEBAR.includes(
+    String(divisi || "")
+      .trim()
+      .toUpperCase(),
+  );
+  if (!kena || p <= 0 || l <= 0) return ukuranAsli;
+  return `${angkaUkuran(p)} X ${angkaUkuran(l)}`;
+};
+
 // ─────────────────────────────────────────────────────────
 // BROWSE
 // Sesuai Delphi btnRefreshClick
@@ -87,6 +106,7 @@ const getBrowseDetail = async (tglAwal, tglAkhir, nomor = "") => {
   const [rows] = await db.query(
     `SELECT
        sjd.sjd_sj_nomor      AS Nomor,
+       dv.divisi             AS Divisi,
        sjd.sjd_spk_nomor     AS SPK,
        s.spk_nama            AS Nama,
        sjd.sjd_ukuran        AS Ukuran,
@@ -100,11 +120,15 @@ const getBrowseDetail = async (tglAwal, tglAkhir, nomor = "") => {
      FROM tsj_hdr a
      INNER JOIN tsj_dtl sjd ON sjd.sjd_sj_nomor = a.sj_nomor
      INNER JOIN tspk s ON s.spk_nomor = sjd.sjd_spk_nomor
+     LEFT JOIN tdivisi dv ON dv.kode = a.sj_divisi
      WHERE ${where}
      ORDER BY sjd.sjd_sj_nomor, sjd.sjd_nourut`,
     params,
   );
-  return rows;
+  return rows.map((r) => ({
+    ...r,
+    Ukuran: ukuranTampil(r.Divisi, r.Panjang, r.Lebar, r.Ukuran),
+  }));
 };
 
 // ─────────────────────────────────────────────────────────
@@ -411,4 +435,5 @@ module.exports = {
   getExportData,
   getExportDetail,
   cekPerluPengajuan,
+  ukuranTampil,
 };

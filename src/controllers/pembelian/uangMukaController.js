@@ -1,4 +1,5 @@
 const uangMukaService = require("../../services/pembelian/uangMukaService");
+const { bolehLihatSemuaPetty } = require("./pengajuanUangMukaController");
 
 // Akses penuh: lihat semua cabang dan semua sumber
 const USER_AKSES_PENUH = ["ADMIN", "NANDA", "LIA"];
@@ -76,10 +77,14 @@ const getHistory = async (req, res) => {
 const getHistoryPetty = async (req, res) => {
   try {
     const { startDate, endDate } = req.query;
+    const semua = bolehLihatSemuaPetty(req.user);
     const rows = await uangMukaService.getHistory({
       startDate,
       endDate,
+      cabang: semua ? req.query.cabang || "" : "",
       jenisPd: true,
+      userKode: req.user?.kode,
+      semua,
     });
     res.json(rows);
   } catch (err) {

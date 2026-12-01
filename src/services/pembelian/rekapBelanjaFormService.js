@@ -1,6 +1,11 @@
 const db = require("../../config/database");
 const tutupBukuService = require("../tutupBukuService");
-const { cekNomorSpk, cariSpkDariMppb } = require("./poBahanFormService");
+const {
+  cekNomorSpk,
+  cariSpkDariMppb,
+  dppDariInclude,
+  bulat,
+} = require("./poBahanFormService");
 
 // Rekap Belanja = PO Lain-lain (po_jenis 4, prefix PL). Satu form memuat banyak
 // supplier; saat simpan dipecah menjadi satu PO per supplier. Penanda kelompok:
@@ -27,7 +32,8 @@ const SQL_BARIS = `
          IF(IFNULL(d.pod_gramasia, '') <> '', d.pod_gramasia, IFNULL(g.bg_nama, '')) AS gramasi,
          IF(IFNULL(d.pod_setting, '') <> '', d.pod_setting, IFNULL(s.bs_nama, '')) AS setting,
          IFNULL(j.bj_nama, '') AS jenis,
-         d.pod_jumlah AS jumlah, d.pod_hargabeli AS harga, d.pod_disc AS diskon,
+         d.pod_jumlah AS jumlah, d.pod_hargabeli AS harga, d.pod_harga_inc AS hargaInc,
+         d.pod_disc AS diskon,
          d.pod_ppn AS ppn, d.pod_spk_nomor AS spk, d.pod_mkb_nomor AS mkb,
          d.pod_mppb_nomor AS mppb,
          DATE_FORMAT(mp.mpb_tanggal, '%Y-%m-%d') AS tglMppb,
@@ -58,7 +64,7 @@ const muatGrup = async (runner, nomor, kunci) => {
 
   const [hdr] = await runner.query(
     `SELECT po_nomor, DATE_FORMAT(po_tanggal, '%Y-%m-%d') AS tgl,
-            po_keterangan, po_note, po_mbb_nomor, po_close
+            po_keterangan, po_note, po_mbb_nomor, po_close, po_harga_inc
        FROM tpo_hdr
       WHERE po_jenis = ? AND ${grupKey ? "po_grup = ?" : "po_nomor = ?"}
       ORDER BY po_nomor${akhir}`,
@@ -90,6 +96,7 @@ const muatGrup = async (runner, nomor, kunci) => {
       note: h.po_note || "",
       mbb: str(h.po_mbb_nomor),
       close: Number(h.po_close),
+      hargaInc: Number(h.po_harga_inc) === 1 ? 1 : 0,
       rows: baris,
       supKode,
       supNama: baris.find((r) => r.supKode === supKode)?.supNama || "",
@@ -204,6 +211,7 @@ const getGrup = async (nomor, user) => {
         nourut: Number(r.nourut),
         jumlah: Number(r.jumlah) || 0,
         harga: Number(r.harga) || 0,
+        hargaInc: Number(r.hargaInc) || 0,
         diskon: Number(r.diskon) || 0,
         ppn: Number(r.ppn) || 0,
         jmlMppb: Number(r.jmlMppb) || 0,
@@ -216,6 +224,7 @@ const getGrup = async (nomor, user) => {
   const utama = g.pos.find((_, i) => !pos[i].terkunci) || g.pos[0];
   return {
     grup: g.grupKey || g.pos[0].nomor,
+    modeInc: g.pos.length > 0 && g.pos[0].hargaInc === 1,
     header: {
       po_tanggal: utama.tgl,
       po_keterangan: utama.ket,
@@ -273,8 +282,7 @@ const saveGrup = async (payload, user) => {
       );
     if (!(Number(it.jumlah) > 0))
       throw new Error(`${no}: Jumlah untuk bahan ${kode} harus lebih dari 0.`);
-    if (!(Number(it.harga) > 0))
-      throw new Error(`${no}: Harga Beli untuk bahan ${kode} wajib diisi.`);
+
     const disc = Number(it.diskon) || 0;
     if (disc < 0 || disc > 100)
       throw new Error(
@@ -346,6 +354,21 @@ const saveGrup = async (payload, user) => {
       po.rencanaMasuk = [];
       po.hapus = [];
     }
+
+    // Mode harga per kelompok: grup baru = input harga include PPN; grup lama
+    // (flag 0) tetap input DPP, termasuk PO baru yang ditambahkan ke grup itu.
+    const modeInc = isEdit
+      ? g.pos.length > 0 && Number(g.pos[0].hargaInc) === 1
+        ? 1
+        : 0
+      : 1;
+    baris.forEach((it, idx) => {
+      const harga = modeInc ? Number(it.hargaInc) : Number(it.harga);
+      if (!(harga > 0))
+        throw new Error(
+          `Baris ${idx + 1}: ${modeInc ? "Harga Incl. PPN" : "Harga Beli"} untuk bahan ${str(it.kode)} wajib diisi.`,
+        );
+    });
 
     // 3. Data master: bahan, supplier, SPK/MAP
     const kodeList = [...new Set(baris.map((i) => str(i.kode)))];
@@ -605,6 +628,7 @@ const saveGrup = async (payload, user) => {
 
     const normalisasi = (it) => {
       const bhn = bhnMap.get(str(it.kode).toUpperCase());
+      const ppn = Number(it.ppn) || 0;
       return {
         kode: bhn.bhn_kode,
         namaext: str(it.namaext) || bhn.bhn_name,
@@ -614,11 +638,13 @@ const saveGrup = async (payload, user) => {
         setting: it.setting || "",
         jumlah: Number(it.jumlah),
         diskon: Number(it.diskon) || 0,
-        harga: Number(it.harga),
+        // DPP dihitung server dari harga include dan PPN baris itu
+        harga: modeInc ? dppDariInclude(it.hargaInc, ppn) : Number(it.harga),
+        hargaInc: modeInc ? bulat(it.hargaInc, 4) : 0,
         spk: str(it.spk),
         mkb: it.mkb || "",
         supKode: str(it.supKode),
-        ppn: Number(it.ppn) || 0,
+        ppn,
         mppb: str(it.mppb),
       };
     };
@@ -632,9 +658,9 @@ const saveGrup = async (payload, user) => {
       await conn.query(
         `INSERT INTO tpo_hdr (
            po_nomor, po_greige, po_tanggal, po_jenis, po_keterangan, po_sup_kode,
-           po_mppb_nomor, po_mbb_nomor, po_status_ppn, po_ppn,
+           po_mppb_nomor, po_mbb_nomor, po_status_ppn, po_ppn, po_harga_inc,
            date_create, user_create, po_note, po_grup
-         ) VALUES (?, '', ?, ?, ?, NULL, ?, ?, 0, 0, NOW(), ?, ?, ?)`,
+         ) VALUES (?, '', ?, ?, ?, NULL, ?, ?, 0, 0, ?, NOW(), ?, ?, ?)`,
         [
           po.nomor,
           tanggal,
@@ -642,6 +668,7 @@ const saveGrup = async (payload, user) => {
           str(header.po_keterangan),
           mppbPertama,
           mbbHeader,
+          modeInc,
           userKode,
           str(header.po_note),
           grup,
@@ -657,9 +684,9 @@ const saveGrup = async (payload, user) => {
         `INSERT INTO tpo_dtl (
            pod_po_nomor, pod_nourut, pod_bhn_kode, pod_namaext, pod_bhn_satuan,
            pod_gramasia, pod_gramasia_awal, pod_setting, pod_roll, pod_jumlah,
-           pod_disc, pod_hargabeli, pod_spk_nomor, pod_mkb_nomor, pod_sup_kode,
+           pod_disc, pod_hargabeli, pod_harga_inc, pod_spk_nomor, pod_mkb_nomor, pod_sup_kode,
            pod_ppn, pod_mppb_nomor
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           po.nomor,
           po.maxNourut,
@@ -672,6 +699,7 @@ const saveGrup = async (payload, user) => {
           n.jumlah,
           n.diskon,
           n.harga,
+          n.hargaInc,
           n.spk,
           n.mkb,
           n.supKode,
@@ -696,7 +724,7 @@ const saveGrup = async (payload, user) => {
           `UPDATE tpo_dtl SET
              pod_bhn_kode = ?, pod_namaext = ?, pod_bhn_satuan = ?, pod_gramasia = ?,
              pod_gramasia_awal = ?, pod_setting = ?, pod_jumlah = ?, pod_disc = ?,
-             pod_hargabeli = ?, pod_spk_nomor = ?, pod_mkb_nomor = ?, pod_sup_kode = ?,
+             pod_hargabeli = ?, pod_harga_inc = ?, pod_spk_nomor = ?, pod_mkb_nomor = ?, pod_sup_kode = ?,
              pod_ppn = ?, pod_mppb_nomor = ?
            WHERE pod_po_nomor = ? AND pod_nourut = ?`,
           [
@@ -709,6 +737,7 @@ const saveGrup = async (payload, user) => {
             n.jumlah,
             n.diskon,
             n.harga,
+            n.hargaInc,
             n.spk,
             n.mkb,
             n.supKode,
