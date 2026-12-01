@@ -13,6 +13,10 @@ const SQL_SEBELUM_PO = (r) => `
            WHERE x.pod_nomor = ${r}.pod_nomor AND x.pod_brg_kode = ${r}.pod_brg_kode
              AND x.pod_nourut < ${r}.pod_nourut), 0)`;
 
+// Qty permintaan yang sudah dipenuhi lewat PO (PO bisa memuat beberapa permintaan: pod_mb_nomor):
+// PO belum CLOSE = qty PO, PO CLOSE = qty BPB yang dialokasikan FIFO ke baris-baris kode yang sama.
+// Suku ketiga: BPB tanpa PO. BPB yang dibuat dari realisasi kasbon (tkasbonitem.bond_bpb_nomor)
+// tidak dihitung lagi di sini karena qty-nya sudah masuk sebagai realisasi kasbon.
 const SQL_QTY_PO_MB = (d) => `
   (IFNULL((
     SELECT SUM(po_d.pod_jumlah)
@@ -45,6 +49,13 @@ const SQL_QTY_PO_MB = (d) => `
     WHERE bl_h.bpb_mb_nomor = ${d}.mbd_nomor
       AND IFNULL(bl_h.bpb_po_nomor, '') = ''
       AND bl_i.bpbd_brg_kode = ${d}.mbd_brg_kode
+      AND NOT EXISTS (
+        SELECT 1 FROM finance.tkasbonitem kb
+        WHERE kb.bond_bpb_nomor = bl_h.bpb_nomor
+          AND kb.bond_ref_tipe = 'PERMINTAAN_PEMBELIAN'
+          AND kb.bond_ref_nomor = ${d}.mbd_nomor
+          AND kb.bond_ref_nourut = ${d}.mbd_nourut
+          AND kb.bond_verified <> 0)
   ), 0))`;
 
 // PUM masih memegang sumber ini (sedang diajukan, atau direalisasi & di-ACC)
