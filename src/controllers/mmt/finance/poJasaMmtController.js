@@ -1,5 +1,6 @@
 // backend/src/controllers/mmt/finance/poJasaMmtController.js
 const poService = require("../../../services/mmt/finance/poJasaMmtService");
+const tutupBukuService = require("../../../services/tutupBukuService");
 
 const browse = async (req, res) => {
   try {
@@ -50,7 +51,7 @@ const checkPin = async (req, res) => {
     const pool = require("../../../config/database");
 
     const [rows] = await pool.query(
-      'SELECT pin_urut, pin_dipakai, pin_alasan FROM tspk_pin5 WHERE pin_trs="PO JASA MMT" AND pin_nomor=? ORDER BY pin_urut DESC LIMIT 1',
+      'SELECT pin_urut, pin_acc, pin_dipakai, pin_alasan FROM tspk_pin5 WHERE pin_trs="PO JASA MMT" AND pin_nomor=? ORDER BY pin_urut DESC LIMIT 1',
       [nomor],
     );
 
@@ -122,15 +123,19 @@ const save = async (req, res) => {
 
 const getDateClose = async (req, res) => {
   try {
-    const pool = require("../../../config/database");
-    const [rows] = await pool.query(
-      "SELECT finance.get_date_close(?) AS closeDate",
-      ["PO JASA MMT"],
-    );
+    const modul = req.params.modul || "PO JASA MMT";
+    const closeDateObj = await tutupBukuService.getManualTutupBuku(modul);
+    let closeDate = null;
+    if (closeDateObj) {
+      const y = closeDateObj.getFullYear();
+      const m = String(closeDateObj.getMonth() + 1).padStart(2, "0");
+      const d = String(closeDateObj.getDate()).padStart(2, "0");
+      closeDate = `${y}-${m}-${d}`;
+    }
 
     res.json({
       success: true,
-      closeDate: rows.length > 0 ? rows[0].closeDate : null,
+      closeDate,
     });
   } catch (error) {
     console.error("ERROR API GET DATE CLOSE:", error.message);

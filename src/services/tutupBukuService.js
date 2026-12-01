@@ -106,8 +106,36 @@ const getTanggalTutupBukuUntukTanggal = async (tanggalRecord) => {
   }
 };
 
+const toLocalDate = (val) => {
+  if (typeof val === "string" && /^\d{4}-\d{2}-\d{2}/.test(val)) {
+    const [y, m, d] = val.slice(0, 10).split("-").map(Number);
+    return new Date(y, m - 1, d);
+  }
+  const d = new Date(val);
+  d.setHours(0, 0, 0, 0);
+  return d;
+};
+
+const isPeriodeTutup = async (tanggal, modulNama) => {
+  const tgl = toLocalDate(tanggal);
+  if (Number.isNaN(tgl.getTime())) {
+    throw new Error("Tanggal transaksi tidak valid.");
+  }
+  const zCloseManual = modulNama ? await getManualTutupBuku(modulNama) : null;
+  if (zCloseManual) {
+    zCloseManual.setHours(0, 0, 0, 0);
+    return tgl < zCloseManual;
+  }
+  const boundary = await getTanggalTutupBukuUntukTanggal(tgl);
+  boundary.setHours(0, 0, 0, 0);
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  return boundary < today;
+};
+
 module.exports = {
   getTanggalTutupBuku,
   getManualTutupBuku,
   getTanggalTutupBukuUntukTanggal,
+  isPeriodeTutup,
 };
