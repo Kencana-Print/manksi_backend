@@ -24,9 +24,9 @@ const lapMonFinishing = async (startDate, endDate) => {
         IFNULL(ext.ext_total, 0) as cetak_luar,
         /* Sisa dikurangi internal + TOTAL eksternal selesai (apa pun jenisnya),
            karena barang yang sudah selesai di eksternal tak perlu dikerjakan lagi */
-        (spk.spk_jumlah - IFNULL(zz.Jml_seaming, 0) - IFNULL(ext.ext_total, 0)) as k_seaming,
-        (spk.spk_jumlah - IFNULL(zz.Jml_mataayam, 0) - IFNULL(ext.ext_total, 0)) as k_mataayam,
-        (spk.spk_jumlah - IFNULL(zz.Jml_coly, 0) - IFNULL(ext.ext_total, 0)) as k_coly
+        GREATEST(0, spk.spk_jumlah - IFNULL(zz.Jml_seaming, 0) - IFNULL(ext.ext_total, 0)) as k_seaming,
+        GREATEST(0, spk.spk_jumlah - IFNULL(zz.Jml_mataayam, 0) - IFNULL(ext.ext_total, 0)) as k_mataayam,
+        GREATEST(0, spk.spk_jumlah - IFNULL(zz.Jml_coly, 0) - IFNULL(ext.ext_total, 0)) as k_coly
     FROM tspk spk
     LEFT JOIN (
         SELECT 

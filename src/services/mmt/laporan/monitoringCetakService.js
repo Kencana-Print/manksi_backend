@@ -18,7 +18,7 @@ const lapMonCetak = async (startDate, endDate) => {
         spk.spk_jumlah AS ORDER_SPK_PCS,
         (spk.spk_jumlah * spk.spk_panjang * spk.spk_lebar) AS ORDER_SPK_METER,
 
-        (spk.spk_jumlah - 
+        GREATEST(0, spk.spk_jumlah - 
             (IFNULL(zz.Jml_Cetak, 0) + IFNULL(zz.cetak_luarx, 0))
         ) AS KURANG_VARIANT,
 
