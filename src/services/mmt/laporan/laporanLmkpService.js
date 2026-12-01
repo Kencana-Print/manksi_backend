@@ -361,11 +361,11 @@ exports.getMonitoringData = async (cbJenisIndex, startDate, endDate) => {
             IFNULL(jht.jjahit, 0) AS jjahit,
             IFNULL(bpb.finishing_luar, 0) AS finishing_luar,
             
-            spk_jumlah - IF(spk_jumlah < ${fieldJmlCetak}, spk_jumlah, ${fieldJmlCetak}) - IFNULL(h.cetak_luarx, 0) AS krg_Cetak,
+            GREATEST(0, spk_jumlah - IF(spk_jumlah < ${fieldJmlCetak}, spk_jumlah, ${fieldJmlCetak}) - IFNULL(h.cetak_luarx, 0)) AS krg_Cetak,
             ${fieldKrgMutasiP04},
 
             (spk_jumlah - spk_jumlah_kirim) * spk_panjang * IF(spk_divisi=5, IFNULL(spk_lebar, 0), 1) AS krg_kirim_meter,
-            (spk_jumlah - IF(spk_jumlah < ${fieldJmlCetak}, spk_jumlah, ${fieldJmlCetak}) - IFNULL(h.cetak_luarx, 0)) * spk_panjang * IFNULL(spk_lebar, 0) AS krg_Cetak_meter,
+            GREATEST(0, spk_jumlah - IF(spk_jumlah < ${fieldJmlCetak}, spk_jumlah, ${fieldJmlCetak}) - IFNULL(h.cetak_luarx, 0)) * spk_panjang * IFNULL(spk_lebar, 0) AS krg_Cetak_meter,
             GREATEST(0, spk_jumlah - IFNULL(gg.jcoly, 0) - IFNULL(bpb.finishing_luar, 0)) * spk_panjang * IFNULL(spk_lebar, 0) AS krg_coly_meter,
 
             ${selectMesinFields},
