@@ -225,7 +225,7 @@ const lapMonSublim = async (startDate, endDate) => {
           const qtyValues = komponenArray.map((k) => k.qty_cetak);
 
           const minQtyCetak = qtyValues.length > 0 ? Math.min(...qtyValues) : 0;
-          const sizeKrgCetak = sizeObj.size_qty - minQtyCetak;
+          const sizeKrgCetak = Math.max(0, sizeObj.size_qty - minQtyCetak);
 
           sizeMap[spkNomor][sizeName] = {
             size_name: sizeObj.size_name,
@@ -234,7 +234,7 @@ const lapMonSublim = async (startDate, endDate) => {
             size_krg_cetak: sizeKrgCetak,
             komponen: komponenArray.map((k) => ({
               ...k,
-              size_krg_cetak: sizeObj.size_qty - k.qty_cetak,
+              size_krg_cetak: Math.max(0, sizeObj.size_qty - k.qty_cetak),
             })),
           };
         });
@@ -251,7 +251,7 @@ const lapMonSublim = async (startDate, endDate) => {
 
       const orderPcs = Number(row.ORDER_SPK_PCS || 0);
       const cetakLuar = Number(row.CETAK_LUAR || 0);
-      const kurangVariant = orderPcs - (totalJmlPcs + cetakLuar);
+      const kurangVariant = Math.max(0, orderPcs - (totalJmlPcs + cetakLuar));
 
       let pcsSb01 = Number(row.PCS_SB01 || 0);
       let pcsSb02 = Number(row.PCS_SB02 || 0);
