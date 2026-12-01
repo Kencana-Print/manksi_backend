@@ -12,23 +12,27 @@ const getBrowse = async (
   gudang,
   canLihatSup = false,
 ) => {
-  const isPoBool = String(isPo).toLowerCase() === "true";
-  const jenisPoStr = isPoBool ? "PO" : "NON PO";
+  const isAll = String(isPo).toLowerCase() === "all";
+  const isPoBool = !isAll && String(isPo).toLowerCase() === "true";
+  const jenisPoStr = isAll ? "ALL" : isPoBool ? "PO" : "NON PO";
 
   const gudangFilter = jenisPoStr === "NON PO" ? "GB001" : gudang;
 
-  // ⚠️ Kolom Supplier digated flag lihatSup (user_lihat_sup) —
-  // replikasi `if zlihatsup<>0` di ufrmBrowseBPB.btnRefreshClick.
-  // ⚠️ Tidak ada zLihatBeli di modul ini — SQLDetail Delphi asli tidak
-  // pernah menyertakan kolom harga sama sekali (Kode,Nama,Satuan,
-  // Jumlah,Roll,Gramasi,Warna,Setting saja), jadi tidak perlu gating
-  // harga di sini.
+  let poCondition;
+  if (isAll) {
+    poCondition = "1=1";
+  } else if (isPoBool) {
+    poCondition = 'h.bpb_po_nomor <> ""';
+  } else {
+    poCondition = 'h.bpb_po_nomor = ""';
+  }
+
   const supCol = canLihatSup
     ? 'IFNULL(s.sup_nama, "") AS Supplier,'
     : '"" AS Supplier,';
 
   const masterQuery = `
-    SELECT 
+    SELECT
       h.bpb_nomor AS Nomor,
       h.bpb_po_nomor AS Nomor_PO,
       DATE_FORMAT(h.bpb_tanggal, "%Y-%m-%d") AS Tanggal,
@@ -38,8 +42,8 @@ const getBrowse = async (
       ${supCol}
       IF(h.bpb_status_inv = 1, "True", "False") AS Voucher_bayar,
       IF(h.bpb_bayar_realisasi = 1, "Lunas", "Belum") AS Lunas,
-      IF(? = 'PO', 
-        IFNULL(p.po_keterangan, ""), 
+      IF(h.bpb_po_nomor <> '',
+        IFNULL(p.po_keterangan, ""),
         (
           SELECT CAST(GROUP_CONCAT(DISTINCT IFNULL(IFNULL(k.spk_nama, m.mspk_nama), "") SEPARATOR ", ") AS CHAR)
           FROM tbpb_dtl i
@@ -57,13 +61,13 @@ const getBrowse = async (
       IFNULL(p.po_jenis, 0) AS PoJenis,
       h.user_create AS Usr,
       IFNULL((
-        SELECT 
+        SELECT
           IF(pin_acc="" AND pin_dipakai="", "WAIT",
           IF(pin_acc="Y" AND pin_dipakai="", "ACC",
           IF(pin_acc="Y" AND pin_dipakai="Y", "",
           IF(pin_acc="N", "TOLAK", ""))))
-        FROM tspk_pin5 
-        WHERE pin_trs="BPB BAHAN" AND pin_nomor = h.bpb_nomor 
+        FROM tspk_pin5
+        WHERE pin_trs="BPB BAHAN" AND pin_nomor = h.bpb_nomor
         ORDER BY pin_urut DESC LIMIT 1
       ), "") AS Ngedit
     FROM tbpb_hdr h
@@ -71,17 +75,11 @@ const getBrowse = async (
     LEFT JOIN tpo_hdr p ON p.po_nomor = h.bpb_po_nomor
     WHERE h.bpb_tanggal BETWEEN ? AND ?
       AND h.bpb_gdg_kode = ?
-      AND (IF(? = 'PO', h.bpb_po_nomor <> "", h.bpb_po_nomor = ""))
+      AND ${poCondition}
     ORDER BY h.bpb_nomor DESC
   `;
 
-  const queryParams = [
-    jenisPoStr,
-    startDate,
-    endDate,
-    gudangFilter,
-    jenisPoStr,
-  ];
+  const queryParams = [startDate, endDate, gudangFilter];
 
   const [master] = await db.query(masterQuery, queryParams);
   return master;
