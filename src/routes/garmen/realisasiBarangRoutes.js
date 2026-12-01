@@ -16,6 +16,12 @@ router.get(
   checkPermission(MENU_ID, "view"),
   controller.getBrowse,
 );
+router.get(
+  "/jumlah-belum-realisasi",
+  verifyToken,
+  checkPermission(MENU_ID, "view"),
+  controller.getJumlahBelumRealisasi,
+);
 
 // --- Rute ACTION ---
 // POST: Pengajuan PIN 5 Edit (Buka Tutup Buku)

@@ -304,8 +304,42 @@ const ajukanPerubahan = async (payload, user) => {
   return true;
 };
 
+// Badge notif Navbar hanya menghitung permintaan minggu berjalan (Senin s.d.
+// hari ini). 1 = minggu ini saja, 2 = ditambah minggu lalu, dst.
+const MINGGU_NOTIF = 1;
+
+// Sama dengan baris RowType MINTA di getBrowseData (semua jenis).
+const hitungBelumRealisasi = async (cabang, user) => {
+  const params = [MINGGU_NOTIF];
+
+  let filterCabang = "";
+  const cab = String(cabang || "");
+  if (cab && cab !== "ALL" && !cab.startsWith("HO")) {
+    if (!/^[A-Za-z0-9-]{1,5}$/.test(cab))
+      throw new Error("Cabang tidak valid.");
+    filterCabang = "AND min_cab = ?";
+    params.push(cab);
+  }
+
+  let filterBagian = "";
+  if (user?.bagian === "TEKNISI" || user?.bagian === "IT") {
+    filterBagian = "AND (min_jenis <> 'SPAREPART' OR min_bagian = ?)";
+    params.push(user.bagian);
+  }
+
+  const [[r]] = await db.query(
+    `SELECT COUNT(*) AS n FROM tgarmenminta_hdr
+     WHERE min_close IN (0, 2)
+       AND min_tanggal >= DATE_SUB(CURDATE(), INTERVAL (WEEKDAY(CURDATE()) + 7 * (? - 1)) DAY)
+       ${filterCabang} ${filterBagian}`,
+    params,
+  );
+  return Number(r.n);
+};
+
 module.exports = {
   getBrowseData,
   deleteData,
   ajukanPerubahan,
+  hitungBelumRealisasi,
 };

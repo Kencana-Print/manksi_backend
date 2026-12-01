@@ -1,6 +1,6 @@
 const db = require("../../config/database");
 const ExcelJS = require("exceljs");
-const { getResepByKunci } = require("../spanduk/lhk/lhkProofFormService");
+const { getResepByKunci } = require("../spanduk/lhk/lhkTintaFormService");
 
 // ⬅ BARU: format kolom DATE (tanpa jam) ke string lokal YYYY-MM-DD —
 // JANGAN pernah biarkan objek Date mentah dari kolom DATE lolos ke
@@ -478,8 +478,9 @@ const resolveMkbKeys = async (spkNomor, conn = db) => {
 };
 
 // ============================================================
-// RESEP LHK PROOF — untuk tab Resep (read-only, hanya Spanduk)
-// lprd_spk_nomor berisi nomor SPK atau nomor MAP (spk_memo), bukan SO.
+// RESEP LHK PEMAKAIAN OBAT (TINTA) — untuk tab Resep (read-only, hanya Spanduk)
+// Resep milik LHK Tinta yang merujuk LHK Proof; lprd_spk_nomor di LHK Proof
+// berisi nomor SPK atau nomor MAP (spk_memo), bukan SO.
 // Order repeat: spk_repeat (di SO: so_repeat) bisa berupa nomor SO atau
 // nomor SPK, jadi di-resolve dua arah. Bila SPK sendiri belum punya resep,
 // ikuti rantai repeat naik maksimal MAKS_LEVEL_REPEAT level.

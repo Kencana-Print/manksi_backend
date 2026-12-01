@@ -27,6 +27,7 @@ const getDetail = async (req, res) => {
 const saveData = async (req, res) => {
   try {
     const result = await formService.saveData(req.body, req.user);
+    req.app.get("io")?.emit("notif:realisasi");
     res
       .status(200)
       .json({ success: true, data: result, message: "Berhasil disimpan." });

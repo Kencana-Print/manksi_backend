@@ -44,6 +44,7 @@ const saveData = async (req, res) => {
     if (isEdit) payload.nomor = req.params.nomor;
 
     const result = await formService.saveData(payload, user, isEdit);
+    req.app.get("io")?.emit("notif:realisasi");
     res
       .status(200)
       .json({ success: true, message: "Berhasil disimpan", data: result });

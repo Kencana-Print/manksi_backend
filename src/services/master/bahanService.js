@@ -72,6 +72,39 @@ const angka = (v) => {
   return Number.isFinite(n) ? n : NaN;
 };
 
+const KONSTRUKSI_KOSONG = ["", "0", "-"];
+
+// Bagian akhir nama: "<konstruksi> <lebar cm>", konstruksi dilewati bila kosong.
+const bagianTambahanNama = (konstruksi, lebar) => {
+  const k = String(konstruksi ?? "")
+    .trim()
+    .toUpperCase();
+  const bagian = [];
+  if (!KONSTRUKSI_KOSONG.includes(k)) bagian.push(k);
+  bagian.push(String(Math.round(Number(lebar) * 100)));
+  return bagian.join(" ");
+};
+
+const susunNamaSpanduk = (nama, konstruksi, lebar) => {
+  const dasar = String(nama || "")
+    .trim()
+    .toUpperCase()
+    .replace(/\s+/g, " ");
+  const tambahan = bagianTambahanNama(konstruksi, lebar);
+  return dasar.endsWith(` ${tambahan}`) ? dasar : `${dasar} ${tambahan}`;
+};
+
+// Kebalikan susunNamaSpanduk: dipakai agar form edit menampilkan nama dasar saja.
+const ambilNamaDasar = (namaTersimpan, konstruksi, lebar) => {
+  const nama = String(namaTersimpan || "")
+    .trim()
+    .replace(/\s+/g, " ");
+  const tambahan = ` ${bagianTambahanNama(konstruksi, lebar)}`;
+  return nama.toUpperCase().endsWith(tambahan)
+    ? nama.slice(0, -tambahan.length)
+    : nama;
+};
+
 const validasiSpanduk = (data) => {
   const nama = String(data.Bhn_name || "")
     .trim()
@@ -86,17 +119,25 @@ const validasiSpanduk = (data) => {
   const lebar = angka(data.Bhn_lebar);
 
   if (!nama) throw galat("Nama bahan wajib diisi.", 400);
-  if (nama.length > 200) throw galat("Nama bahan maksimal 200 karakter.", 400);
   if (konstruksi.length > 20)
     throw galat("Konstruksi maksimal 20 karakter.", 400);
   if (!["YARD", "MTR"].includes(satuan))
     throw galat("Satuan bahan spanduk harus YARD atau MTR.", 400);
   if (lebar === null || Number.isNaN(lebar) || lebar <= 0)
     throw galat("Lebar wajib diisi dan harus lebih dari 0.", 400);
+  if (lebar > 10)
+    throw galat("Lebar diisi dalam meter (contoh 1.15 untuk 115 cm).", 400);
   if (Number.isNaN(panjang) || (panjang !== null && panjang <= 0))
     throw galat("Panjang harus lebih dari 0 (atau kosongkan).", 400);
 
-  return { nama, konstruksi, satuan, panjang, lebar };
+  const namaLengkap = susunNamaSpanduk(nama, konstruksi, lebar);
+  if (namaLengkap.length > 200)
+    throw galat(
+      "Nama bahan (termasuk konstruksi dan lebar) maksimal 200 karakter.",
+      400,
+    );
+
+  return { nama: namaLengkap, konstruksi, satuan, panjang, lebar };
 };
 
 // Nama + konstruksi + panjang + lebar sama persis = bahan yang sama.
@@ -409,7 +450,15 @@ const getBahanById = async (kode, cabang) => {
     WHERE b.Bhn_kode = ?
   `;
   const [rows] = await db.query(query, [kode]);
-  return rows[0];
+  const hasil = rows[0];
+  if (hasil && hasil.Tipe === "SPANDUK") {
+    hasil.Nama_dasar = ambilNamaDasar(
+      hasil.Bhn_name,
+      hasil.Bhn_konstruksi,
+      hasil.Bhn_lebar,
+    );
+  }
+  return hasil;
 };
 
 // --- FORM ---
@@ -487,7 +536,19 @@ const updateBahan = async (kode, data, user, cabang) => {
   const tipe = await tipeDariKode(kode);
 
   if (tipe === "SPANDUK") {
-    const v = validasiSpanduk(data);
+    // Form edit mengirim nama dasar. Nama lama diambil dari DB supaya akhiran
+    // lama tidak menumpuk bila konstruksi atau lebar ikut berubah.
+    const [[lama]] = await db.query(
+      `SELECT Bhn_Name, bhn_konstruksi, bhn_lebar FROM tbahan WHERE Bhn_kode = ?`,
+      [kode],
+    );
+    const dasarKiriman = String(data.Bhn_name || "").trim();
+    const namaDasar =
+      dasarKiriman ||
+      (lama
+        ? ambilNamaDasar(lama.Bhn_Name, lama.bhn_konstruksi, lama.bhn_lebar)
+        : "");
+    const v = validasiSpanduk({ ...data, Bhn_name: namaDasar });
     await cekDuplikatSpanduk(v, kode);
     await db.query(
       `UPDATE tbahan SET 

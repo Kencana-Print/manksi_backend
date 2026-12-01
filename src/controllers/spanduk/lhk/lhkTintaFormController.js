@@ -40,6 +40,25 @@ const getLookupCetak = async (req, res) => {
   }
 };
 
+const getInfoProof = async (req, res) => {
+  try {
+    const data = await service.getInfoProof(req.params.nomor, req.user);
+    res.status(200).json({ success: true, data });
+  } catch (error) {
+    kirimError(res, error, 400);
+  }
+};
+
+const getLookupProof = async (req, res) => {
+  try {
+    const { q, page, limit } = req.query;
+    const data = await service.getLookupProof(q, page, limit, req.user);
+    res.status(200).json({ success: true, data });
+  } catch (error) {
+    kirimError(res, error, 400);
+  }
+};
+
 const getLookupPabrik = async (req, res) => {
   try {
     const data = await service.getLookupPabrik(req.query.search, req.user);
@@ -93,6 +112,8 @@ module.exports = {
   getById,
   getInfoCetak,
   getLookupCetak,
+  getInfoProof,
+  getLookupProof,
   getLookupPabrik,
   getLookupBahan,
   create,

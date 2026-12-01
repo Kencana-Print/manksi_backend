@@ -90,6 +90,8 @@ const getDetailLhkAfdruk = async (tglAwal, tglAkhir, user) => {
            IFNULL(d.lad_jumlahmeter,
             ROUND(IFNULL(d.lad_j_plangkan, 0) * IFNULL(x.spk_panjang, 0), 2)
            ) AS J_Meter,
+           IFNULL(d.lad_j_plangkan_bs, 0) AS J_Plangkan_BS,
+           IFNULL(d.lad_jumlahmeter_bs, 0) AS J_Meter_BS,
            d.lad_keterangan AS Keterangan
     FROM ${T.dtl} d
     JOIN ${T.hdr} h ON h.lah_nomor = d.lad_lah_nomor

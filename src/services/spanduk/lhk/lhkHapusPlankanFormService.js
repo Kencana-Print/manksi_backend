@@ -7,6 +7,7 @@ const {
   adalahSuperadmin,
   cabangUser,
   MAKS_ANGKA,
+  bolehPotongStok,
 } = require("./lhkCommon");
 const {
   T,
@@ -19,7 +20,12 @@ const {
   periksaSumber,
   pastikanPabrik,
 } = require("./lhkHapusPlankanShared");
-const { siapkanBahan, validasiBahan } = require("./lhkAfdrukShared");
+const {
+  siapkanBahan,
+  validasiBahan,
+  KODE_BAHAN_HP,
+  MAKS_KODE_LOKASI_STOK,
+} = require("./lhkAfdrukShared");
 const { pastikanRantaiLhk } = require("./lhkGerbangRantai");
 
 const PREFIX_NOMOR = "LHK-HP";
@@ -58,8 +64,8 @@ const pastikanLokasiUser = (pabrik, user) => {
 // --- validasi payload ---
 // Body: { Tanggal, Kode_Pabrik, Bahan: [{ Kode_Bahan, Qty }],
 //         Detail: [{ Nomor_SPK, Keterangan, Plangkan: [{ Ukuran, Qty }] }] }
-// Bahan = catatan pemakaian per LHK (bukan per SPK/MAP), boleh kosong, TIDAK
-// memotong stok. Stok tetap dipotong dari LHK Afdruk.
+// Bahan = pemakaian per LHK (bukan per SPK/MAP), boleh kosong. Hanya lima bahan
+// HP (KODE_BAHAN_HP); memotong stok per Lokasi.
 // J Plangkan tidak diterima dari client: dihitung = jumlah Qty semua ukuran.
 const siapkanData = (body = {}) => {
   const tanggal = parseTanggal(body.Tanggal);
@@ -73,6 +79,20 @@ const siapkanData = (body = {}) => {
   }
 
   const bahan = siapkanBahan(body.Bahan);
+
+  const bukanHp = bahan
+    .map((b) => b.kode)
+    .filter((k) => !KODE_BAHAN_HP.includes(k));
+  if (bukanHp.length > 0) {
+    throw galat(
+      `Bahan ${bukanHp.join(", ")} dicatat di LHK Afdruk, bukan di LHK Hapus Plankan`,
+    );
+  }
+  if (bahan.length > 0 && pabrik.length > MAKS_KODE_LOKASI_STOK) {
+    throw galat(
+      `Kode lokasi maksimal ${MAKS_KODE_LOKASI_STOK} karakter bila ada pemakaian bahan`,
+    );
+  }
 
   const detail = Array.isArray(body.Detail) ? body.Detail : [];
   if (detail.length === 0) {
@@ -161,6 +181,77 @@ const validasiSumberBaris = async (q, baris, user) => {
   }
 };
 
+// SPK/MAP hanya boleh dibuatkan LHK Hapus Plankan bila:
+//  - belum pernah dibuatkan LHK HP, dan
+//  - belum di-repeat SPK aktif yang lebih baru / belum direvisi MAP lain.
+// Baris yang sudah ada di LHK ini sendiri (mode ubah) dikecualikan, supaya
+// LHK lama tetap bisa diubah walau SPK penerusnya baru muncul belakangan.
+const pastikanSpkBolehHp = async (q, daftarSpk, nomorLhk = "") => {
+  const daftar = [...new Set(daftarSpk.map(teks).filter(Boolean))];
+  if (daftar.length === 0) {
+    return;
+  }
+
+  const kecuali = new Set();
+  if (nomorLhk) {
+    const [ada] = await q.query(
+      `SELECT lhpd_spk_nomor AS spk FROM ${T.dtl} WHERE lhpd_lhp_nomor = ?`,
+      [nomorLhk],
+    );
+    ada.forEach((r) => kecuali.add(norm(r.spk)));
+  }
+  const dicek = daftar.filter((s) => !kecuali.has(norm(s)));
+  if (dicek.length === 0) {
+    return;
+  }
+
+  const [sudah] = await q.query(
+    `SELECT lhpd_spk_nomor AS spk, MIN(lhpd_lhp_nomor) AS lhk
+     FROM ${T.dtl}
+     WHERE lhpd_spk_nomor IN (?)
+     GROUP BY lhpd_spk_nomor`,
+    [dicek],
+  );
+  if (sudah.length > 0) {
+    throw galat(
+      `SPK/MAP ${sudah[0].spk} sudah pernah dibuatkan LHK Hapus Plankan (${sudah[0].lhk})`,
+    );
+  }
+
+  const [diulang] = await q.query(
+    `SELECT o.spk_nomor AS lama, MIN(n.spk_nomor) AS baru
+     FROM ${T.spk} o
+     JOIN ${T.spk} n
+       ON n.spk_nomor <> o.spk_nomor
+      AND n.spk_aktif = 'Y'
+      AND IFNULL(n.spk_cmo, '') <> ''
+      AND IFNULL(n.spk_repeat, '') <> ''
+      AND IFNULL(n.spk_so_ref, '') <> n.spk_repeat
+      AND (n.spk_repeat = o.spk_nomor OR n.spk_repeat = o.spk_so_ref)
+     WHERE o.spk_nomor IN (?)
+     GROUP BY o.spk_nomor`,
+    [dicek],
+  );
+  if (diulang.length > 0) {
+    throw galat(
+      `SPK ${diulang[0].lama} sudah di-repeat oleh SPK ${diulang[0].baru}. Gunakan SPK terbaru.`,
+    );
+  }
+
+  const [direvisi] = await q.query(
+    `SELECT mspk_referensi AS lama, MIN(mspk_nomor) AS baru
+     FROM ${T.memoSpk}
+     WHERE mspk_referensi IN (?) AND IFNULL(mspk_cmo, '') <> ''
+     GROUP BY mspk_referensi`,
+    [dicek],
+  );
+  if (direvisi.length > 0) {
+    throw galat(
+      `MAP ${direvisi[0].lama} sudah direvisi oleh MAP ${direvisi[0].baru}. Gunakan MAP terbaru.`,
+    );
+  }
+};
+
 // J Meter = jumlah (ukuran x Qty) seluruh ukuran. Dipanggil setelah
 // validasiUkuran (p.nilai sudah terisi dari master).
 const hitungJumlahMeter = (baris) =>
@@ -211,21 +302,31 @@ const simpanDetail = async (conn, nomor, baris) => {
   );
 };
 
-// Hapus lalu isi ulang bahan LHK. Tanpa trigger dan tanpa pemotongan stok.
-// Satuan disalin dari master.
-const simpanBahan = async (conn, nomor, bahan, peta) => {
+// Hapus lalu isi ulang bahan LHK. DELETE memicu trigger yang membalik stok,
+// INSERT (potongStok = true) memicu trigger yang memotong. Satuan disalin dari
+// master. Header harus sudah ditulis/di-update sebelum fungsi ini dipanggil:
+// trigger membaca tanggal dan lokasi dari tlhk_hapusplangkan_hdr.
+const simpanBahan = async (conn, nomor, bahan, peta, potongStok) => {
   await conn.query(`DELETE FROM ${T.bahan} WHERE lhb_lhp_nomor = ?`, [nomor]);
   if (bahan.length === 0) {
     return;
   }
   await conn.query(
     `INSERT INTO ${T.bahan}
-       (lhb_lhp_nomor, lhb_brg_kode, lhb_qty, lhb_satuan, lhb_nourut)
+       (lhb_lhp_nomor, lhb_brg_kode, lhb_qty, lhb_satuan, lhb_nourut,
+        lhb_potong_stok)
      VALUES ?`,
     [
       bahan.map((b, i) => {
         const m = peta.get(b.kode);
-        return [nomor, m.brg_kode, b.qty, m.brg_satuan, i + 1];
+        return [
+          nomor,
+          m.brg_kode,
+          b.qty,
+          m.brg_satuan,
+          i + 1,
+          potongStok ? 1 : 0,
+        ];
       }),
     ],
   );
@@ -354,6 +455,7 @@ const getInfoSpk = async (nomor, user) => {
   const peta = await ambilInfoSpk(db, [no]);
   const info = peta.get(no);
   periksaSumber(info, no, user);
+  await pastikanSpkBolehHp(db, [no]);
   await pastikanRantaiLhk(db, { kodeLini: "HAPUS_PLANKAN", daftarSpk: [no] });
   return {
     Nomor_SPK: info.nomor,
@@ -407,6 +509,10 @@ const createLhkHapusPlankan = async (body, user) => {
     await conn.beginTransaction();
     await pastikanPabrik(conn, data.pabrik);
     await validasiSumberBaris(conn, data.baris, user);
+    await pastikanSpkBolehHp(
+      conn,
+      data.baris.map((b) => b.spk),
+    );
     await pastikanRantaiLhk(conn, {
       kodeLini: "HAPUS_PLANKAN",
       daftarSpk: data.baris.map((b) => b.spk),
@@ -433,7 +539,13 @@ const createLhkHapusPlankan = async (body, user) => {
       throw e;
     }
     await simpanDetail(conn, nomor, baris);
-    await simpanBahan(conn, nomor, data.bahan, petaBahan);
+    await simpanBahan(
+      conn,
+      nomor,
+      data.bahan,
+      petaBahan,
+      bolehPotongStok(data.tanggal, false),
+    );
 
     await conn.commit();
     return nomor;
@@ -477,6 +589,11 @@ const updateLhkHapusPlankan = async (nomor, body, user) => {
     await pastikanBelumDipakai(conn, no, user);
     await pastikanPabrik(conn, data.pabrik);
     await validasiSumberBaris(conn, data.baris, user);
+    await pastikanSpkBolehHp(
+      conn,
+      data.baris.map((b) => b.spk),
+      no,
+    );
     await pastikanRantaiLhk(conn, {
       kodeLini: "HAPUS_PLANKAN",
       daftarSpk: data.baris.map((b) => b.spk),
@@ -503,7 +620,14 @@ const updateLhkHapusPlankan = async (nomor, body, user) => {
       [data.tanggal, data.pabrik, user?.kode ?? null, no],
     );
     await simpanDetail(conn, no, baris);
-    await simpanBahan(conn, no, data.bahan, petaBahan);
+    // LHK lama ikut memotong saat diubah (keputusan 1 Des), jadi lhkLama = false
+    await simpanBahan(
+      conn,
+      no,
+      data.bahan,
+      petaBahan,
+      bolehPotongStok(data.tanggal, false),
+    );
 
     await conn.commit();
     return no;

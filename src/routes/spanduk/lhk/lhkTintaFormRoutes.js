@@ -31,6 +31,18 @@ router.get(
   controller.getInfoCetak,
 );
 router.get(
+  "/lookups/proof",
+  verifyToken,
+  checkPermission(4, "view"),
+  controller.getLookupProof,
+);
+router.get(
+  "/proof/:nomor",
+  verifyToken,
+  checkPermission(4, "view"),
+  controller.getInfoProof,
+);
+router.get(
   "/:nomor",
   verifyToken,
   checkPermission(4, "view"),

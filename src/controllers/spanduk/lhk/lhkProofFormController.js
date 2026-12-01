@@ -49,19 +49,6 @@ const getLookupUkuran = async (req, res) => {
   }
 };
 
-const getLookupResep = async (req, res) => {
-  try {
-    const data = await service.getLookupResep(
-      req.user,
-      req.query.pabrik,
-      req.query.nomor,
-    );
-    res.status(200).json({ success: true, data });
-  } catch (error) {
-    kirimError(res, error);
-  }
-};
-
 const create = async (req, res) => {
   try {
     const nomor = await service.createLhkProof(req.body, req.user);
@@ -97,7 +84,6 @@ module.exports = {
   getInfoSpk,
   getLookupPabrik,
   getLookupUkuran,
-  getLookupResep,
   create,
   update,
 };

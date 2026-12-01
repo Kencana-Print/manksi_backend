@@ -248,10 +248,26 @@ const ajukanPerubahan = async (payload, userKode) => {
   return result;
 };
 
+// Badge notif Navbar hanya menghitung permintaan minggu berjalan (Senin s.d.
+// hari ini). 1 = minggu ini saja, 2 = ditambah minggu lalu, dst.
+const MINGGU_NOTIF = 1;
+
+// Sama dengan baris RowType MINTA di getBrowse.
+const hitungBelumRealisasi = async () => {
+  const [[r]] = await db.query(
+    `SELECT COUNT(*) AS n FROM tmintabahan_hdr
+     WHERE min_close = 0
+       AND min_tanggal >= DATE_SUB(CURDATE(), INTERVAL (WEEKDAY(CURDATE()) + 7 * (? - 1)) DAY)`,
+    [MINGGU_NOTIF],
+  );
+  return Number(r.n);
+};
+
 module.exports = {
   getBrowse,
   getDetail,
   getBrowseDetail,
   deleteData,
   ajukanPerubahan,
+  hitungBelumRealisasi,
 };

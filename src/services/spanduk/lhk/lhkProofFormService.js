@@ -10,7 +10,6 @@ const {
   bilangan,
   MAKS_INT,
   MAKS_ANGKA,
-  bolehPotongStok,
 } = require("./lhkCommon");
 const {
   T,
@@ -21,21 +20,12 @@ const {
   periksaSumber,
   pastikanPabrik,
 } = require("./lhkProofShared");
-const { pastikanRantaiLhk } = require("./lhkGerbangRantai");
-const {
-  KODE_OBAT_PROOF,
-  BARIS_RESEP_PROOF,
-  RESEP_TANPA_MASTER,
-  SATUAN_RESEP,
-} = require("./lhkProofResep");
 
 const PREFIX_NOMOR = "LHK-PR";
 const NOMOR_LOCK = "lhk_proof_nomor";
 const LOKASI_J_PLANGKAN_MANUAL = "MT1"; // hanya MT1 boleh isi J Plangkan manual
 const JUMLAH_U = 10;
 const MAKS_U = 40; // varchar(40)
-const JUMLAH_KOLOM_RESEP = 10;
-const MAKS_NAMA_KOLOM = 40; // lrw_nama varchar(40)
 
 // Kunci pembanding ukuran (double 2 desimal) tanpa risiko selisih float
 const kunciUkuran = (u) => Math.round(Number(u) * 100);
@@ -135,16 +125,23 @@ const siapkanData = (body = {}) => {
     };
   });
 
-  const resep = siapkanResep(body);
-  if (resep.length > 0 && pabrik.length > MAKS_KODE_LOKASI_STOK) {
+  // Actual dan Resep sudah pindah ke LHK Pemakaian Obat (Tinta): tolak kiriman
+  // berisi supaya klien lama tidak kehilangan data tanpa sadar.
+  const resepTerisi =
+    (Array.isArray(body.Resep) ? body.Resep : []).some((r) =>
+      [r?.Kg, r?.Ons, r?.Gram].some((v) => Number(teks(v)) > 0),
+    ) ||
+    (Array.isArray(body.Resep_Matriks?.Kolom)
+      ? body.Resep_Matriks.Kolom
+      : []
+    ).some((n) => teks(n) !== "");
+  if (resepTerisi) {
     throw galat(
-      `Kode lokasi maksimal ${MAKS_KODE_LOKASI_STOK} karakter bila ada pemakaian obat`,
+      "Pemakaian obat (Actual) dan Resep sudah dipindah ke LHK Pemakaian Obat. Isi di sana dengan merujuk nomor LHK Proof ini",
     );
   }
 
-  const matriks = siapkanMatriksResep(body);
-
-  return { tanggal, pabrik, baris, resep, matriks };
+  return { tanggal, pabrik, baris };
 };
 
 // Ukuran harus ada di master; nilai yang disimpan = nilai master
@@ -161,360 +158,6 @@ const validasiUkuran = async (q, baris) => {
       p.nilai = peta.get(p.key);
     }
   });
-};
-
-// --- Pemakaian obat (Actual) ---
-// Master = tgarmen_brg (kategori SPANDUK, jenis OBAT), daftar tetap
-// KODE_OBAT_PROOF. Stok = tmasterstok_obat, dipotong trigger
-// tlhk_proof_resep_* hanya untuk baris ber-flag lpv_potong_stok = 1.
-const KTG_BAHAN = "SPANDUK";
-const JENIS_OBAT = "OBAT";
-const MAKS_KODE_LOKASI_STOK = 3; // mst_cab char(3)
-const MAKS_ACTUAL = 999999999; // decimal(14,4)
-const FAKTOR_ONS = 0.1; // 1 ons = 100 gram = 0,1 kg (atau liter)
-const FAKTOR_GRAM = 0.001;
-
-const round4 = (n) => Math.round((n + Number.EPSILON) * 10000) / 10000;
-
-const angkaInput = (v, label) => {
-  const s = teks(v);
-  if (s === "") {
-    return 0;
-  }
-  if (!/^\d+(\.\d{1,4})?$/.test(s)) {
-    throw galat(
-      `${label} harus angka tidak negatif (maks 4 desimal, pakai titik)`,
-    );
-  }
-  return Number(s);
-};
-
-// Urutan tampil mengikuti KODE_OBAT_PROOF; kode lain (daftar lama yang sudah
-// tercatat di LHK) di belakang.
-const urutanObat = (kode) => {
-  const i = KODE_OBAT_PROOF.indexOf(kode);
-  return i === -1 ? KODE_OBAT_PROOF.length : i;
-};
-
-// Body.Resep: [{ Kode_Bahan, Kg, Ons, Gram }] -> [{ kode, qty }]
-// qty = total dalam satuan master (KG atau LITER), dihitung server.
-// Baris bertotal 0 dibuang. Keanggotaan daftar dicek di validasiObat (butuh
-// data LHK: kode lama yang sudah tercatat tetap boleh).
-const siapkanResep = (body) => {
-  const daftar = Array.isArray(body.Resep) ? body.Resep : [];
-  const sudah = new Set();
-  const hasil = [];
-  daftar.forEach((r, i) => {
-    const label = `Obat ${i + 1}`;
-    const kode = teks(r?.Kode_Bahan).toUpperCase();
-    if (!kode) {
-      throw galat(`${label}: kode bahan kosong`);
-    }
-    if (sudah.has(kode)) {
-      throw galat(`${label}: ${kode} muncul lebih dari sekali`);
-    }
-    sudah.add(kode);
-    const qty = round4(
-      angkaInput(r.Kg, `${label}: KG/LTR`) +
-        angkaInput(r.Ons, `${label}: Ons`) * FAKTOR_ONS +
-        angkaInput(r.Gram, `${label}: Gram`) * FAKTOR_GRAM,
-    );
-    if (qty > MAKS_ACTUAL) {
-      throw galat(`${label}: jumlah terlalu besar`);
-    }
-    if (qty > 0) {
-      hasil.push({ kode, qty });
-    }
-  });
-  return hasil.sort(
-    (a, b) =>
-      urutanObat(a.kode) - urutanObat(b.kode) || a.kode.localeCompare(b.kode),
-  );
-};
-
-// Body.Resep_Matriks: { Kolom: ["hitam", ...], Baris: [{ Kode, Qty: [gram...] }] }
-// Resep = gram per bahan per kolom warna (AIR dalam liter). Hanya sel > 0 disimpan.
-const siapkanMatriksResep = (body) => {
-  const m = body?.Resep_Matriks;
-  if (!m) {
-    return { kolom: [], isi: [] };
-  }
-  const kolom = (Array.isArray(m.Kolom) ? m.Kolom : []).map((n) => teks(n));
-  if (kolom.length > JUMLAH_KOLOM_RESEP) {
-    throw galat(`Kolom resep maksimal ${JUMLAH_KOLOM_RESEP}`);
-  }
-  const namaSudah = new Set();
-  kolom.forEach((nama, i) => {
-    if (!nama) {
-      throw galat(`Kolom resep ke-${i + 1} belum diberi nama`);
-    }
-    if (nama.length > MAKS_NAMA_KOLOM) {
-      throw galat(
-        `Nama kolom resep ke-${i + 1} maksimal ${MAKS_NAMA_KOLOM} karakter`,
-      );
-    }
-    const kunci = nama.toUpperCase();
-    if (namaSudah.has(kunci)) {
-      throw galat(`Nama kolom resep "${nama}" muncul lebih dari sekali`);
-    }
-    namaSudah.add(kunci);
-  });
-
-  const baris = Array.isArray(m.Baris) ? m.Baris : [];
-  const kodeSudah = new Set();
-  const isi = [];
-  baris.forEach((b, i) => {
-    const kode = teks(b?.Kode).toUpperCase();
-    if (!BARIS_RESEP_PROOF.includes(kode)) {
-      throw galat(
-        `Resep baris ${i + 1}: ${kode || "(kosong)"} tidak ada dalam daftar resep`,
-      );
-    }
-    if (kodeSudah.has(kode)) {
-      throw galat(`Resep baris ${i + 1}: ${kode} muncul lebih dari sekali`);
-    }
-    kodeSudah.add(kode);
-    const daftarQty = Array.isArray(b.Qty) ? b.Qty : [];
-    daftarQty.forEach((v, k) => {
-      const label = `Resep ${kode} kolom ${k + 1}`;
-      const qty = round4(angkaInput(v, label));
-      if (qty > MAKS_ACTUAL) {
-        throw galat(`${label}: jumlah terlalu besar`);
-      }
-      if (qty <= 0) {
-        return;
-      }
-      if (k >= kolom.length) {
-        throw galat(`${label}: kolom belum diberi nama`);
-      }
-      isi.push({ kode, kolom: k + 1, qty });
-    });
-  });
-  return { kolom, isi };
-};
-
-// Master obat Proof + stok per Lokasi. cab kosong = tanpa stok (Stok null,
-// tabel stok tidak disentuh). nomor = LHK yang sedang diubah: pemakaiannya
-// sendiri tidak dihitung supaya peringatan stok tidak menghitung ganda.
-const ambilMasterObat = async (q, cab = "", nomor = "", tambahan = []) => {
-  const daftar = [
-    ...KODE_OBAT_PROOF,
-    ...tambahan.filter((k) => !KODE_OBAT_PROOF.includes(k)),
-  ];
-  let kolomStok = "NULL";
-  let joinStok = "";
-  const params = [];
-  if (cab) {
-    kolomStok = "IFNULL(s.stok, 0)";
-    joinStok = `
-     LEFT JOIN (
-       SELECT mst_brg_kode AS kode, SUM(mst_stok_in - mst_stok_out) AS stok
-       FROM ${T.stokObat}
-       WHERE mst_aktif = 'Y' AND mst_cab = ?
-         AND (? = '' OR mst_noreferensi <> ?)
-       GROUP BY mst_brg_kode
-     ) s ON s.kode = b.brg_kode`;
-    params.push(cab, nomor, nomor);
-  }
-  params.push(KTG_BAHAN, JENIS_OBAT, daftar);
-
-  const [rows] = await q.query(
-    `SELECT b.brg_kode AS kode,
-            IF(IFNULL(b.brg_note, '') = '', b.brg_nama,
-               CONCAT(b.brg_nama, ' - ', b.brg_note)) AS nama,
-            b.brg_satuan AS satuan, b.brg_aktif AS aktif,
-            ${kolomStok} AS stok
-     FROM ${T.garmenBrg} b${joinStok}
-     WHERE b.brg_ktg = ? AND b.brg_jenis = ? AND b.brg_kode IN (?)`,
-    params,
-  );
-  const peta = new Map(rows.map((r) => [String(r.kode).toUpperCase(), r]));
-  return daftar
-    .filter((k) => peta.has(k))
-    .map((k) => {
-      const r = peta.get(k);
-      return {
-        Kode: k,
-        Nama: String(r.nama ?? "").trim(),
-        Satuan: String(r.satuan ?? "").trim(),
-        Aktif: r.aktif === "Y",
-        Stok: r.stok === null ? null : round4(Number(r.stok)),
-      };
-    });
-};
-
-// Lookup untuk baris default form. Stok hanya bila Lokasi dikirim;
-// non-superadmin selalu memakai cabangnya sendiri.
-const getLookupResep = async (user, pabrik, nomor) => {
-  let cab = "";
-  if (norm(pabrik) !== "") {
-    cab = adalahSuperadmin(user) ? norm(pabrik) : cabangUser(user);
-  }
-  const master = await ambilMasterObat(db, cab, teks(nomor));
-  const daftar = master
-    .filter((m) => m.Aktif)
-    .map((m) => {
-      const urut = BARIS_RESEP_PROOF.indexOf(m.Kode);
-      return {
-        Kode: m.Kode,
-        Nama: m.Nama,
-        Satuan: m.Satuan,
-        Stok: m.Stok,
-        Untuk_Actual: true,
-        Untuk_Resep: urut !== -1,
-        Urut_Resep: urut === -1 ? null : urut,
-        Satuan_Resep: SATUAN_RESEP,
-      };
-    });
-  // Baris resep tanpa master (AIR): hanya pencatatan, tanpa stok
-  BARIS_RESEP_PROOF.forEach((kode, urut) => {
-    const t = RESEP_TANPA_MASTER[kode];
-    if (t) {
-      daftar.push({
-        Kode: kode,
-        Nama: t.nama,
-        Satuan: t.satuan,
-        Stok: null,
-        Untuk_Actual: false,
-        Untuk_Resep: true,
-        Urut_Resep: urut,
-        Satuan_Resep: t.satuan,
-      });
-    }
-  });
-  return daftar;
-};
-
-// Obat harus ada di master (kategori SPANDUK, jenis OBAT) dan aktif; obat yang
-// sudah tercatat di LHK ini (sudahAda) boleh walau dinonaktifkan. Kode yang
-// sama di dua jenis barang ditolak: trigger tidak bisa menentukan tabel stok.
-const validasiObat = async (q, resep, sudahAda = new Set()) => {
-  if (resep.length === 0) {
-    return new Map();
-  }
-  // Obat di luar daftar Proof saat ini hanya boleh bila sudah tercatat di LHK ini
-  for (const r of resep) {
-    if (!KODE_OBAT_PROOF.includes(r.kode) && !sudahAda.has(r.kode)) {
-      throw galat(`Obat ${r.kode} tidak ada dalam daftar obat Proof`);
-    }
-  }
-  const [ganda] = await q.query(
-    `SELECT brg_kode FROM ${T.garmenBrg}
-     WHERE brg_kode IN (?) GROUP BY brg_kode HAVING COUNT(*) > 1`,
-    [resep.map((r) => r.kode)],
-  );
-  if (ganda.length > 0) {
-    throw galat(
-      `Kode obat ${ganda[0].brg_kode} ada di lebih dari satu jenis barang master`,
-    );
-  }
-  const peta = new Map(
-    (await ambilMasterObat(q, "", "", [...sudahAda])).map((m) => [m.Kode, m]),
-  );
-  for (const r of resep) {
-    const m = peta.get(r.kode);
-    if (!m) {
-      throw galat(`Obat ${r.kode} bukan obat spanduk atau tidak ada di master`);
-    }
-    if (!m.Aktif && !sudahAda.has(r.kode)) {
-      throw galat(`Obat ${r.kode} sudah tidak aktif`);
-    }
-  }
-  return peta;
-};
-
-// Hapus lalu isi ulang. DELETE memicu trigger yang membalik stok, INSERT
-// (potongStok = true) memicu trigger yang memotong. Header harus sudah
-// ditulis/di-update sebelum dipanggil: trigger membaca tanggal dan lokasi.
-// lpv_qty_resep tidak ditulis lagi (default 0).
-const simpanResep = async (conn, nomor, resep, peta, potongStok) => {
-  await conn.query(`DELETE FROM ${T.resep} WHERE lpv_lpr_nomor = ?`, [nomor]);
-  if (resep.length === 0) {
-    return;
-  }
-  await conn.query(
-    `INSERT INTO ${T.resep}
-       (lpv_lpr_nomor, lpv_brg_kode, lpv_qty_actual, lpv_satuan,
-        lpv_nourut, lpv_potong_stok)
-     VALUES ?`,
-    [
-      resep.map((r, i) => [
-        nomor,
-        r.kode,
-        r.qty,
-        peta.get(r.kode).Satuan.slice(0, 10),
-        i + 1,
-        potongStok ? 1 : 0,
-      ]),
-    ],
-  );
-};
-
-// Hapus lalu isi ulang matriks resep (nama kolom + gram per sel).
-const simpanMatriksResep = async (conn, nomor, matriks) => {
-  await conn.query(`DELETE FROM ${T.resepIsi} WHERE lri_lpr_nomor = ?`, [
-    nomor,
-  ]);
-  await conn.query(`DELETE FROM ${T.resepWarna} WHERE lrw_lpr_nomor = ?`, [
-    nomor,
-  ]);
-  if (matriks.kolom.length > 0) {
-    await conn.query(
-      `INSERT INTO ${T.resepWarna} (lrw_lpr_nomor, lrw_kolom, lrw_nama)
-       VALUES ?`,
-      [matriks.kolom.map((nama, i) => [nomor, i + 1, nama])],
-    );
-  }
-  if (matriks.isi.length > 0) {
-    await conn.query(
-      `INSERT INTO ${T.resepIsi}
-         (lri_lpr_nomor, lri_brg_kode, lri_kolom, lri_qty)
-       VALUES ?`,
-      [matriks.isi.map((c) => [nomor, c.kode, c.kolom, c.qty])],
-    );
-  }
-};
-
-// peta = Map kode -> master obat (nama). Baris yang pernah tersimpan tapi
-// sudah keluar dari BARIS_RESEP_PROOF tetap ikut ditampilkan.
-const ambilMatriksResep = async (q, nomor, peta) => {
-  const [warna] = await q.query(
-    `SELECT lrw_kolom AS kolom, lrw_nama AS nama FROM ${T.resepWarna}
-     WHERE lrw_lpr_nomor = ? ORDER BY lrw_kolom`,
-    [nomor],
-  );
-  const [isi] = await q.query(
-    `SELECT lri_brg_kode AS kode, lri_kolom AS kolom, lri_qty AS qty
-     FROM ${T.resepIsi} WHERE lri_lpr_nomor = ?`,
-    [nomor],
-  );
-
-  const Kolom = warna.map((w) => String(w.nama));
-  const nilai = new Map();
-  for (const r of isi) {
-    const kode = String(r.kode).toUpperCase();
-    if (!nilai.has(kode)) {
-      nilai.set(kode, Array(Kolom.length).fill(0));
-    }
-    const idx = Number(r.kolom) - 1;
-    if (idx >= 0 && idx < Kolom.length) {
-      nilai.get(kode)[idx] = Number(r.qty) || 0;
-    }
-  }
-  const kodeBaris = [
-    ...BARIS_RESEP_PROOF,
-    ...[...nilai.keys()].filter((k) => !BARIS_RESEP_PROOF.includes(k)),
-  ];
-  const Baris = kodeBaris.map((kode) => {
-    const tanpaMaster = RESEP_TANPA_MASTER[kode];
-    return {
-      Kode: kode,
-      Nama: tanpaMaster?.nama ?? peta.get(kode)?.Nama ?? kode,
-      Satuan: tanpaMaster?.satuan ?? SATUAN_RESEP,
-      Qty: nilai.get(kode) ?? Array(Kolom.length).fill(0),
-    };
-  });
-  return { Kolom, Baris, Terkunci: Kolom.length > 0 || isi.length > 0 };
 };
 
 // Nomor LHK Desain (tlhkdesign.ld_nomor) per SPK/MAP, hanya baca. SPK
@@ -771,86 +414,7 @@ const getLhkProofById = async (nomor, user) => {
     };
   });
 
-  const [obatRows] = await db.query(
-    `SELECT lpv_brg_kode AS kode, lpv_qty_actual AS actual
-     FROM ${T.resep} WHERE lpv_lpr_nomor = ?`,
-    [no],
-  );
-  const petaObat = new Map(
-    obatRows.map((r) => [String(r.kode).toUpperCase(), Number(r.actual) || 0]),
-  );
-  // Obat yang sudah tercatat tapi keluar dari daftar saat ini tetap tampil
-  const tambahan = [...petaObat.keys()].filter(
-    (k) => !KODE_OBAT_PROOF.includes(k),
-  );
-  const master = await ambilMasterObat(db, "", "", tambahan);
-  const Resep = master
-    .filter((m) => m.Aktif || petaObat.has(m.Kode))
-    .map((m) => ({
-      Kode: m.Kode,
-      Nama: m.Nama,
-      Satuan: m.Satuan,
-      Qty_Actual: petaObat.get(m.Kode) ?? 0,
-    }));
-  const Resep_Matriks = await ambilMatriksResep(
-    db,
-    no,
-    new Map(master.map((m) => [m.Kode, m])),
-  );
-
-  return { ...hdr[0], Detail, Resep, Resep_Matriks };
-};
-
-// Resep matriks LHK Proof untuk sekumpulan nomor SPK/MAP (dipakai form SPK
-// untuk melihat resep order sendiri atau order repeat). Hanya LHK yang punya
-// matriks; LHK lama yang hanya berisi Actual dilewati.
-const getResepByKunci = async (kunci) => {
-  const daftar = [
-    ...new Set((kunci || []).map((k) => norm(k)).filter(Boolean)),
-  ];
-  if (daftar.length === 0) {
-    return [];
-  }
-  const [rows] = await db.query(
-    `SELECT h.lpr_nomor AS Nomor,
-            DATE_FORMAT(h.lpr_tanggal, '%Y-%m-%d') AS Tanggal,
-            d.lprd_spk_nomor AS Nomor_SPK
-     FROM ${T.dtl} d
-     JOIN ${T.hdr} h ON h.lpr_nomor = d.lprd_lpr_nomor
-     WHERE d.lprd_spk_nomor IN (?)
-     ORDER BY h.lpr_tanggal DESC, h.lpr_nomor DESC`,
-    [daftar],
-  );
-  if (rows.length === 0) {
-    return [];
-  }
-
-  const urut = [];
-  const sumber = new Map();
-  for (const r of rows) {
-    if (!sumber.has(r.Nomor)) {
-      sumber.set(r.Nomor, { Tanggal: r.Tanggal, Nomor_SPK: [] });
-      urut.push(r.Nomor);
-    }
-    sumber.get(r.Nomor).Nomor_SPK.push(r.Nomor_SPK);
-  }
-
-  const master = await ambilMasterObat(db, "", "", []);
-  const peta = new Map(master.map((m) => [m.Kode, m]));
-  const hasil = [];
-  for (const nomor of urut) {
-    const matriks = await ambilMatriksResep(db, nomor, peta);
-    if (matriks.Kolom.length === 0) {
-      continue;
-    }
-    hasil.push({
-      Nomor: nomor,
-      Tanggal: sumber.get(nomor).Tanggal,
-      Nomor_SPK: sumber.get(nomor).Nomor_SPK,
-      Resep_Matriks: matriks,
-    });
-  }
-  return hasil;
+  return { ...hdr[0], Detail };
 };
 
 // --- Info SPK/MAP untuk mengisi baris ---
@@ -859,10 +423,6 @@ const getInfoSpk = async (nomor, user) => {
   const peta = await ambilInfoSpk(db, [no]);
   const info = peta.get(no);
   periksaSumber(info, no, user);
-  await pastikanRantaiLhk(db, {
-    kodeLini: "PROOF",
-    daftarSpk: [no],
-  });
   const afdruk = (await ambilPlangkanAfdruk(db, [info.nomor])).get(
     norm(info.nomor),
   );
@@ -924,14 +484,9 @@ const createLhkProof = async (body, user) => {
     await conn.beginTransaction();
     await pastikanPabrik(conn, data.pabrik);
     await validasiSumberBaris(conn, data.baris, user);
-    await pastikanRantaiLhk(conn, {
-      kodeLini: "PROOF",
-      daftarSpk: data.baris.map((b) => b.spk),
-    });
     await terapkanKunciAfdruk(conn, data.baris);
     await validasiUkuran(conn, data.baris);
     const baris = hitungJumlahMeter(data.baris);
-    const petaObat = await validasiObat(conn, data.resep);
 
     const nomor = await buatNomor(conn, data.tanggal);
     try {
@@ -951,14 +506,6 @@ const createLhkProof = async (body, user) => {
       throw e;
     }
     await simpanDetail(conn, nomor, baris);
-    await simpanResep(
-      conn,
-      nomor,
-      data.resep,
-      petaObat,
-      bolehPotongStok(data.tanggal, false),
-    );
-    await simpanMatriksResep(conn, nomor, data.matriks);
 
     await conn.commit();
     return nomor;
@@ -1002,11 +549,6 @@ const updateLhkProof = async (nomor, body, user) => {
     await pastikanBelumDipakai(conn, no, user);
     await pastikanPabrik(conn, data.pabrik);
     await validasiSumberBaris(conn, data.baris, user);
-    await pastikanRantaiLhk(conn, {
-      kodeLini: "PROOF",
-      daftarSpk: data.baris.map((b) => b.spk),
-      nomorLhk: no,
-    });
     const [spkLama] = await conn.query(
       `SELECT lprd_spk_nomor AS spk FROM ${T.dtl} WHERE lprd_lpr_nomor = ?`,
       [no],
@@ -1019,19 +561,6 @@ const updateLhkProof = async (nomor, body, user) => {
     await validasiUkuran(conn, data.baris);
     const baris = hitungJumlahMeter(data.baris);
 
-    const [obatAda] = await conn.query(
-      `SELECT lpv_brg_kode AS kode, lpv_potong_stok AS potong
-       FROM ${T.resep} WHERE lpv_lpr_nomor = ?`,
-      [no],
-    );
-    // LHK lama (baris bertanda 0) tetap tidak memotong stok saat diubah
-    const lhkLama = obatAda.some((r) => Number(r.potong) === 0);
-    const petaObat = await validasiObat(
-      conn,
-      data.resep,
-      new Set(obatAda.map((r) => String(r.kode).toUpperCase())),
-    );
-
     await conn.query(
       `UPDATE ${T.hdr}
        SET lpr_tanggal = ?, lpr_pab_kode = ?,
@@ -1040,22 +569,6 @@ const updateLhkProof = async (nomor, body, user) => {
       [data.tanggal, data.pabrik, user?.kode ?? null, no],
     );
     await simpanDetail(conn, no, baris);
-    await simpanResep(
-      conn,
-      no,
-      data.resep,
-      petaObat,
-      bolehPotongStok(data.tanggal, lhkLama),
-    );
-    // Resep terkunci begitu sudah ada isinya : kiriman klien diabaikan
-    const [[resepAda]] = await conn.query(
-      `SELECT (SELECT COUNT(*) FROM ${T.resepWarna} WHERE lrw_lpr_nomor = ?) +
-              (SELECT COUNT(*) FROM ${T.resepIsi} WHERE lri_lpr_nomor = ?) AS n`,
-      [no, no],
-    );
-    if (Number(resepAda.n) === 0) {
-      await simpanMatriksResep(conn, no, data.matriks);
-    }
 
     await conn.commit();
     return no;
@@ -1072,8 +585,6 @@ module.exports = {
   getInfoSpk,
   getLookupPabrik,
   getLookupUkuran,
-  getLookupResep,
-  getResepByKunci,
   createLhkProof,
   updateLhkProof,
 };

@@ -13,6 +13,8 @@ const {
 const {
   T,
   KTG_BAHAN,
+  KODE_BAHAN_HP,
+  MAKS_KODE_LOKASI_STOK,
   siapkanBahan,
   validasiBahan,
   cekTutupBuku,
@@ -107,6 +109,7 @@ const siapkanData = (body = {}) => {
     const ukuranSudah = new Set();
     const plangkan = [];
     let jPlangkan = 0;
+    let jPlangkanBs = 0;
     for (const p of daftar) {
       const u = teks(p?.Ukuran);
       if (!/^\d+(\.\d+)?$/.test(u)) {
@@ -118,13 +121,15 @@ const siapkanData = (body = {}) => {
       }
       ukuranSudah.add(key);
 
-      const qty = bilangan(p.Qty, `Baris ${n}: Qty ukuran ${u}`);
-      if (qty > 0) {
-        plangkan.push({ key, ukuran: u, qty });
+      const qty = bilangan(p.Qty, `Baris ${n}: Qty baik ukuran ${u}`);
+      const qtyBs = bilangan(p.Qty_BS, `Baris ${n}: Qty BS ukuran ${u}`);
+      if (qty > 0 || qtyBs > 0) {
+        plangkan.push({ key, ukuran: u, qty, qtyBs });
         jPlangkan += qty;
+        jPlangkanBs += qtyBs;
       }
     }
-    if (jPlangkan > MAKS_INT) {
+    if (jPlangkan > MAKS_INT || jPlangkanBs > MAKS_INT) {
       throw galat(`Baris ${n}: jumlah plangkan terlalu besar`);
     }
 
@@ -135,7 +140,7 @@ const siapkanData = (body = {}) => {
       );
     }
 
-    return { spk, plangkan, jPlangkan, ket };
+    return { spk, plangkan, jPlangkan, jPlangkanBs, ket };
   });
 
   return { tanggal, pabrik, bahan, baris };
@@ -168,6 +173,33 @@ const validasiSumberBaris = async (q, baris, user) => {
   return peta;
 };
 
+// SPK turunan MAP (spk_memo terisi) yang bukan repeat tidak boleh di-Afdruk
+// lewat nomor SPK-nya: Afdruk dilakukan lewat nomor MAP. SPK lama (tanpa
+// memo) dan repeat boleh. daftarKecuali: baris yang sudah ada di LHK ini.
+const pastikanSpkBolehAfdruk = async (
+  q,
+  daftarSpk,
+  daftarKecuali = new Set(),
+) => {
+  const target = daftarSpk.filter((s) => !daftarKecuali.has(norm(s)));
+  if (target.length === 0) {
+    return;
+  }
+  const [rows] = await q.query(
+    `SELECT spk_nomor AS spk
+     FROM ${T.spk}
+     WHERE spk_nomor IN (?)
+       AND IFNULL(spk_memo, '') <> ''
+       AND IFNULL(spk_repeat, '') = ''`,
+    [target],
+  );
+  if (rows.length > 0) {
+    throw galat(
+      `SPK ${rows.map((r) => r.spk).join(", ")} berasal dari MAP dan bukan repeat. Gunakan nomor MAP-nya`,
+    );
+  }
+};
+
 // Qty plangkan per ukuran dari semua LHK Hapus Plankan yang memuat MAP tsb
 // (dijumlahkan). Mengembalikan Map norm(spk) -> Map kunciUkuran -> qty
 const ambilPlangkanHp = async (q, daftarSpk) => {
@@ -197,8 +229,9 @@ const ambilPlangkanHp = async (q, daftarSpk) => {
   return hasil;
 };
 
-// Baris yang HP-nya punya data per ukuran: plangkan ditimpa dari HP (terkunci).
-// Tanpa data HP (MAP tanpa HP, HP lama, SPK biasa) isian client dipakai apa adanya.
+// Baris yang HP-nya punya data per ukuran: qty Baik = Qty HP - BS (BS dari
+// client, tidak dibatasi HP; Baik tidak negatif). Ukuran yang tidak ada di HP
+// tetap membawa BS dari client. Tanpa data HP isian client dipakai apa adanya.
 // daftarKecuali: baris yang sudah ada di LHK ini (mode ubah), dibiarkan.
 const terapkanKunciHp = async (q, baris, daftarKecuali = new Set()) => {
   const target = baris.filter((b) => !daftarKecuali.has(norm(b.spk)));
@@ -211,16 +244,38 @@ const terapkanKunciHp = async (q, baris, daftarKecuali = new Set()) => {
     if (!dariHp) {
       continue;
     }
-    b.plangkan = [...dariHp.entries()].map(([key, qty]) => ({
-      key,
-      ukuran: String(key / 100),
-      qty,
-    }));
-    b.jPlangkan = [...dariHp.values()].reduce((a, v) => a + v, 0);
+    const bsClient = new Map(b.plangkan.map((p) => [p.key, p.qtyBs]));
+    const hasil = [];
+    for (const [key, qtyHp] of dariHp.entries()) {
+      const qtyBs = bsClient.get(key) ?? 0;
+      hasil.push({
+        key,
+        ukuran: String(key / 100),
+        qty: Math.max(0, qtyHp - qtyBs),
+        qtyBs,
+      });
+    }
+    for (const [key, qtyBs] of bsClient.entries()) {
+      if (!dariHp.has(key) && qtyBs > 0) {
+        hasil.push({ key, ukuran: String(key / 100), qty: 0, qtyBs });
+      }
+    }
+    b.plangkan = hasil;
+    b.jPlangkan = hasil.reduce((a, p) => a + p.qty, 0);
+    b.jPlangkanBs = hasil.reduce((a, p) => a + p.qtyBs, 0);
   }
 };
 
-const MAKS_KODE_LOKASI_STOK = 3; // mst_cab char(3)
+const pastikanBukanBahanHp = (bahan, kodeAda = new Set()) => {
+  const salah = bahan
+    .map((b) => String(b.kode).toUpperCase())
+    .filter((k) => KODE_BAHAN_HP.includes(k) && !kodeAda.has(k));
+  if (salah.length > 0) {
+    throw galat(
+      `Bahan ${salah.join(", ")} dicatat di LHK Hapus Plankan, bukan di LHK Afdruk`,
+    );
+  }
+};
 
 // Hapus lalu isi ulang. DELETE memicu trigger yang membalik stok, INSERT
 // (potongStok = true) memicu trigger yang memotong. Satuan disalin dari master.
@@ -353,10 +408,13 @@ const hitungJumlahMeter = (baris) =>
     const jumlahMeter = round2(
       b.plangkan.reduce((a, p) => a + p.nilai * p.qty, 0),
     );
-    if (jumlahMeter > MAKS_ANGKA) {
+    const jumlahMeterBs = round2(
+      b.plangkan.reduce((a, p) => a + p.nilai * p.qtyBs, 0),
+    );
+    if (jumlahMeter > MAKS_ANGKA || jumlahMeterBs > MAKS_ANGKA) {
       throw galat(`SPK/MAP ${b.spk}: J Meter terlalu besar`);
     }
-    return { ...b, jumlahMeter };
+    return { ...b, jumlahMeter, jumlahMeterBs };
   });
 
 // Hapus semua detail + Detail Plangkan LHK, lalu isi ulang.
@@ -370,13 +428,15 @@ const simpanDetail = async (conn, nomor, baris) => {
     nomor,
     b.spk,
     b.jPlangkan,
+    b.jPlangkanBs,
     b.jumlahMeter,
+    b.jumlahMeterBs,
     b.ket,
   ]);
   await conn.query(
     `INSERT INTO ${T.dtl}
-       (lad_lah_nomor, lad_spk_nomor, lad_j_plangkan, lad_jumlahmeter,
-        lad_keterangan)
+       (lad_lah_nomor, lad_spk_nomor, lad_j_plangkan, lad_j_plangkan_bs,
+        lad_jumlahmeter, lad_jumlahmeter_bs, lad_keterangan)
      VALUES ?`,
     [valuesDtl],
   );
@@ -384,13 +444,13 @@ const simpanDetail = async (conn, nomor, baris) => {
   const valuesDtl2 = [];
   for (const b of baris) {
     for (const p of b.plangkan) {
-      valuesDtl2.push([nomor, b.spk, p.nilai, p.qty]);
+      valuesDtl2.push([nomor, b.spk, p.nilai, p.qty, p.qtyBs]);
     }
   }
   if (valuesDtl2.length > 0) {
     await conn.query(
       `INSERT INTO ${T.dtl2}
-         (lad2_lah_nomor, lad2_spk_nomor, lad2_up_kode, lad2_qty)
+         (lad2_lah_nomor, lad2_spk_nomor, lad2_up_kode, lad2_qty, lad2_qty_bs)
        VALUES ?`,
       [valuesDtl2],
     );
@@ -464,27 +524,32 @@ const getLhkAfdrukById = async (nomor, user) => {
   );
 
   const [qtyRows] = await db.query(
-    `SELECT lad2_spk_nomor AS spk, lad2_up_kode AS ukuran, lad2_qty AS qty
+    `SELECT lad2_spk_nomor AS spk, lad2_up_kode AS ukuran,
+            lad2_qty AS qty, lad2_qty_bs AS qtyBs
      FROM ${T.dtl2} WHERE lad2_lah_nomor = ?`,
     [no],
   );
   const peta = new Map(
     qtyRows.map((r) => [
       `${norm(r.spk)}|${kunciUkuran(r.ukuran)}`,
-      Number(r.qty),
+      { qty: Number(r.qty), bs: Number(r.qtyBs) },
     ]),
   );
   const ukuran = await getLookupUkuran();
 
   const Detail = detail.map((d) => {
-    const Plangkan = ukuran.map((u) => ({
-      Ukuran: u.Ukuran,
-      Qty: peta.get(`${norm(d.Nomor_SPK)}|${kunciUkuran(u.Ukuran)}`) ?? 0,
-    }));
+    const Plangkan = ukuran.map((u) => {
+      const v = peta.get(`${norm(d.Nomor_SPK)}|${kunciUkuran(u.Ukuran)}`);
+      return { Ukuran: u.Ukuran, Qty: v?.qty ?? 0, Qty_BS: v?.bs ?? 0 };
+    });
     return {
       ...d,
       J_Plangkan: Plangkan.reduce((a, p) => a + p.Qty, 0),
+      J_Plangkan_BS: Plangkan.reduce((a, p) => a + p.Qty_BS, 0),
       Jumlah_Meter: round2(Plangkan.reduce((a, p) => a + p.Ukuran * p.Qty, 0)),
+      Jumlah_Meter_BS: round2(
+        Plangkan.reduce((a, p) => a + p.Ukuran * p.Qty_BS, 0),
+      ),
       Plangkan,
     };
   });
@@ -499,6 +564,7 @@ const getInfoSpk = async (nomor, user) => {
   const peta = await ambilInfoSpk(db, [no]);
   const info = peta.get(no);
   periksaSumber(info, no, user);
+  await pastikanSpkBolehAfdruk(db, [info.nomor]);
   // Cek rantai saat nomor di-Enter / dipilih, supaya penolakan muncul sebelum
   // Simpan. Cek di createLhkAfdruk / updateLhkAfdruk tetap berjalan.
   await pastikanRantaiLhk(db, { kodeLini: "AFDRUK", daftarSpk: [no] });
@@ -514,6 +580,7 @@ const getInfoSpk = async (nomor, user) => {
     Plangkan: ukuran.map((u) => ({
       Ukuran: u.Ukuran,
       Qty: hp?.get(kunciUkuran(u.Ukuran)) ?? 0,
+      Qty_BS: 0,
     })),
   };
 };
@@ -545,6 +612,7 @@ const getLookupPabrik = async (search, user) => {
 const createLhkAfdruk = async (body, user) => {
   const data = siapkanData(body);
   pastikanLokasiUser(data.pabrik, user);
+  pastikanBukanBahanHp(data.bahan);
   await cekTutupBuku(data.tanggal);
 
   const conn = await db.getConnection();
@@ -561,6 +629,10 @@ const createLhkAfdruk = async (body, user) => {
     await conn.beginTransaction();
     await pastikanPabrik(conn, data.pabrik);
     await validasiSumberBaris(conn, data.baris, user);
+    await pastikanSpkBolehAfdruk(
+      conn,
+      data.baris.map((b) => b.spk),
+    );
     await pastikanRantaiLhk(conn, {
       kodeLini: "AFDRUK",
       daftarSpk: data.baris.map((b) => b.spk),
@@ -647,11 +719,13 @@ const updateLhkAfdruk = async (nomor, body, user) => {
       `SELECT lad_spk_nomor AS spk FROM ${T.dtl} WHERE lad_lah_nomor = ?`,
       [no],
     );
-    await terapkanKunciHp(
+    const sudahAda = new Set(spkLama.map((r) => norm(r.spk)));
+    await pastikanSpkBolehAfdruk(
       conn,
-      data.baris,
-      new Set(spkLama.map((r) => norm(r.spk))),
+      data.baris.map((b) => b.spk),
+      sudahAda,
     );
+    await terapkanKunciHp(conn, data.baris, sudahAda);
     await validasiUkuran(conn, data.baris);
     const baris = hitungJumlahMeter(data.baris);
 
@@ -662,6 +736,10 @@ const updateLhkAfdruk = async (nomor, body, user) => {
     );
     // LHK lama (baris bahan bertanda 0) tetap tidak memotong stok saat diubah
     const lhkLama = bahanAda.some((r) => Number(r.potong) === 0);
+    pastikanBukanBahanHp(
+      data.bahan,
+      new Set(bahanAda.map((r) => String(r.kode).toUpperCase())),
+    );
     const petaBahan = await validasiBahan(
       conn,
       data.bahan,

@@ -60,6 +60,7 @@ const deleteData = async (req, res) => {
   try {
     const { nomor } = req.params;
     await service.deleteMintaBahan(nomor);
+    req.app.get("io")?.emit("notif:realisasi");
     res.status(200).json({ success: true, message: "Data berhasil dihapus." });
   } catch (error) {
     res.status(500).json({
@@ -79,6 +80,7 @@ const setClose = async (req, res) => {
         .json({ success: false, message: "Alasan harus diisi" });
 
     await service.setCloseManual(nomor, alasan);
+    req.app.get("io")?.emit("notif:realisasi");
     res.status(200).json({ success: true, message: "Berhasil diclose." });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });

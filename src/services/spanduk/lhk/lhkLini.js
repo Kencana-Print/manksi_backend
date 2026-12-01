@@ -18,11 +18,12 @@ const RANTAI = {
 };
 
 // Lini di luar rantai linear: predecessor ditentukan eksplisit.
-// Proof (MAP) langsung dari Afdruk, tidak lewat Cetak.
 // Hapus Plankan (MAP) opsional: setelah Design, tapi bukan syarat Afdruk
 // (MAP dengan plangkan baru langsung ke Afdruk tanpa Hapus Plankan).
+// Proof (MAP) tidak ada di RANTAI maupun CABANG: lini pertama, tanpa syarat
+// LHK sebelumnya, dan tidak mengunci lini lain.
 const CABANG = {
-  MAP: { PROOF: "AFDRUK", HAPUS_PLANKAN: "DESIGN" },
+  MAP: { HAPUS_PLANKAN: "DESIGN" },
   SPK: {},
 };
 

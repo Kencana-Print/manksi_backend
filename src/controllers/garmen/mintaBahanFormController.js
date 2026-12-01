@@ -70,6 +70,7 @@ const saveData = async (req, res) => {
 
     // Eksekusi Service (Validasi Tutup Buku, PIN 5, dan aturan Spanduk ada di dalam sini)
     const result = await service.saveMintaBahan(payload, req.user, isEdit);
+    req.app.get("io")?.emit("notif:realisasi");
 
     res
       .status(200)

@@ -18,8 +18,14 @@ const T = {
   desain: "tlhkdesign",
 };
 
-// Proof tidak masuk rantai mutasi produksi (keputusan 16 Okt 2026)
-const TABEL_PEMAKAI_LHK = [];
+// Proof dirujuk LHK Pemakaian Obat (Tinta): terkunci selama Tinta-nya ada
+const TABEL_PEMAKAI_LHK = [
+  {
+    tabel: "tlhk_tinta_hdr",
+    kolom: "lnt_lpr_nomor",
+    label: "LHK Pemakaian Obat",
+  },
+];
 
 const {
   filterCabang,

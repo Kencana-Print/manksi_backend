@@ -39,6 +39,7 @@ const deleteData = async (req, res) => {
   try {
     const { nomor } = req.params;
     await service.deleteData(nomor);
+    req.app.get("io")?.emit("notif:realisasi");
     res.status(200).json({ success: true, message: "Berhasil dihapus" });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
@@ -57,10 +58,20 @@ const ajukanPerubahan = async (req, res) => {
   }
 };
 
+const getJumlahBelumRealisasi = async (req, res) => {
+  try {
+    const jumlah = await service.hitungBelumRealisasi();
+    res.status(200).json({ success: true, data: { jumlah } });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
 module.exports = {
   getBrowse,
   getDetail,
   getExportDetail,
   deleteData,
   ajukanPerubahan,
+  getJumlahBelumRealisasi,
 };

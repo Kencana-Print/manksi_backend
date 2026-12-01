@@ -30,6 +30,10 @@ const T = {
 const KTG_BAHAN = "SPANDUK";
 const MAKS_QTY_BAHAN = 9999999999.99; // decimal(12,2)
 const MAKS_KODE_BAHAN = 20; // varchar(20)
+// Bahan yang dicatat dan dipotong stoknya di LHK Hapus Plankan. Di Afdruk hanya
+// boleh bila sudah ada di LHK itu sendiri (LHK lama). Kode = tgarmen_brg.brg_kode.
+const KODE_BAHAN_HP = ["AK260272", "S0007", "S0045", "S0003", "S0001"];
+const MAKS_KODE_LOKASI_STOK = 3; // mst_cab char(3)
 
 const qtyBahan = (v, label) => {
   const s = teks(v);
@@ -127,4 +131,6 @@ module.exports = {
   KTG_BAHAN,
   siapkanBahan,
   validasiBahan,
+  KODE_BAHAN_HP,
+  MAKS_KODE_LOKASI_STOK,
 };

@@ -73,6 +73,8 @@ const getMonitoringAfdruk = async (tglAwal, tglAkhir) => {
       IFNULL(d.lad_j_plangkan, 0)                                      AS J_Plangkan,
       IFNULL(d.lad_jumlahmeter,
              ROUND(IFNULL(d.lad_j_plangkan, 0) * IFNULL(x.spk_panjang, 0), 2)) AS J_Meter,
+      IFNULL(d.lad_j_plangkan_bs, 0)                                   AS J_Plangkan_BS,
+      IFNULL(d.lad_jumlahmeter_bs, 0)                                  AS J_Meter_BS,
       IFNULL(u.Jumlah_Meter, 0)                                        AS Jumlah_Meter,
       ${SQL_KOLOM_BAHAN},
       d.lad_keterangan                                                 AS Keterangan
@@ -121,6 +123,8 @@ const getMonitoringAfdruk = async (tglAwal, tglAkhir) => {
       J_Plangkan: Number(r.J_Plangkan) || 0,
       J_Meter: dua(r.J_Meter),
       Jumlah_Meter: dua(r.Jumlah_Meter),
+      J_Plangkan_BS: Number(r.J_Plangkan_BS) || 0,
+      J_Meter_BS: dua(r.J_Meter_BS),
     };
     for (const u of UKURAN) {
       hasil[u.alias] = Number(r[u.alias]) || 0;

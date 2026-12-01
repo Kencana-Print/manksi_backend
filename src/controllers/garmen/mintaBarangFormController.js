@@ -36,6 +36,7 @@ const save = async (req, res) => {
       });
     }
     const result = await formService.saveData(req.body, req.user);
+    req.app.get("io")?.emit("notif:realisasi");
     res.status(200).json({
       success: true,
       message: "Data berhasil disimpan.",

@@ -28,6 +28,7 @@ const searchSpk = async (
         AND spk_cmo <> ''
         AND spk_jumlah <> spk_jumlah_kirim
     `;
+
     if (divisi) {
       baseQuery += ` AND FIND_IN_SET(spk_divisi, ?)`;
       params.push(String(divisi));
@@ -151,6 +152,90 @@ const searchSpk = async (
     ) a
     WHERE Aktif = 'Y' AND CMO <> '' AND Divisi = 1
   `;
+    if (keyword) {
+      whereSearch = ` AND (Nomor LIKE ? OR Nama LIKE ?)`;
+      params.push(`%${keyword}%`, `%${keyword}%`);
+    }
+  } else if (filterMode === "lhk-hapus-plankan") {
+    // LHK Hapus Plankan: semua SPK (termasuk turunan MAP) dan MAP yang sudah
+    // di-LHK Design. Yang sudah ber-HP, SPK yang sudah di-repeat SPK aktif
+    // ber-CMO yang lebih baru, dan MAP yang sudah direvisi disembunyikan.
+    // Himpunan pengecualian dihitung sekali (derived table), bukan per baris.
+    baseQuery = `
+    FROM (
+      SELECT s.spk_nomor AS Nomor, s.spk_nama AS Nama, s.spk_nama2 AS Nama2,
+             DATE_FORMAT(s.spk_tanggal, '%Y-%m-%d') AS Tanggal,
+             s.spk_jumlah AS Jumlah, s.spk_ukuran AS Ukuran,
+             s.spk_divisi AS Divisi, s.spk_cmo AS CMO, s.spk_aktif AS Aktif,
+             'SPK' AS Jenis
+      FROM tspk s
+      LEFT JOIN (
+        SELECT DISTINCT spk_repeat AS ref
+        FROM tspk
+        WHERE spk_aktif = 'Y' AND spk_cmo <> ''
+          AND spk_repeat <> '' AND spk_repeat <> spk_nomor
+          AND IFNULL(spk_so_ref, '') <> spk_repeat
+      ) r1 ON r1.ref = s.spk_nomor
+      LEFT JOIN (
+        SELECT DISTINCT spk_repeat AS ref
+        FROM tspk
+        WHERE spk_aktif = 'Y' AND spk_cmo <> ''
+          AND spk_repeat <> '' AND spk_repeat <> spk_nomor
+          AND IFNULL(spk_so_ref, '') <> spk_repeat
+      ) r2 ON r2.ref = s.spk_so_ref
+      LEFT JOIN (
+        SELECT DISTINCT lhpd_spk_nomor AS nomor FROM tlhk_hapusplangkan_dtl
+      ) h ON h.nomor = s.spk_nomor
+      WHERE s.spk_aktif = 'Y' AND s.spk_cmo <> '' AND s.spk_divisi = 1
+        AND r1.ref IS NULL AND r2.ref IS NULL AND h.nomor IS NULL
+      UNION ALL
+      SELECT m.mspk_nomor, m.mspk_nama, m.mspk_nama2,
+             DATE_FORMAT(m.mspk_tanggal, '%Y-%m-%d'),
+             m.mspk_jumlah, m.mspk_ukuran,
+             m.mspk_divisi, m.mspk_cmo, 'Y', 'MAP'
+      FROM tmemospk m
+      LEFT JOIN (
+        SELECT DISTINCT mspk_referensi AS ref
+        FROM tmemospk
+        WHERE mspk_cmo <> '' AND mspk_referensi <> ''
+          AND mspk_referensi <> mspk_nomor
+      ) rm ON rm.ref = m.mspk_nomor
+      LEFT JOIN (
+        SELECT DISTINCT lhpd_spk_nomor AS nomor FROM tlhk_hapusplangkan_dtl
+      ) h2 ON h2.nomor = m.mspk_nomor
+      WHERE m.mspk_cmo <> '' AND m.mspk_divisi = 1
+        AND rm.ref IS NULL AND h2.nomor IS NULL
+        AND EXISTS (SELECT 1 FROM tlhkdesign d WHERE d.ld_spk = m.mspk_nomor)
+    ) a
+    WHERE Aktif = 'Y' AND CMO <> '' AND Divisi = 1
+  `;
+    if (keyword) {
+      whereSearch = ` AND (Nomor LIKE ? OR Nama LIKE ?)`;
+      params.push(`%${keyword}%`, `%${keyword}%`);
+    }
+  } else if (filterMode === "lhk-afdruk") {
+    baseQuery = `
+  FROM (
+    SELECT spk_nomor AS Nomor, spk_nama AS Nama, spk_nama2 AS Nama2,
+           DATE_FORMAT(spk_tanggal, '%Y-%m-%d') AS Tanggal,
+           spk_jumlah AS Jumlah, spk_ukuran AS Ukuran,
+           spk_divisi AS Divisi, spk_cmo AS CMO, spk_aktif AS Aktif, 'SPK' AS Jenis
+    FROM tspk
+    WHERE (IFNULL(spk_repeat, '') <> '' OR IFNULL(spk_memo, '') = '')
+      AND NOT EXISTS (
+        SELECT 1 FROM tlhk_afdruk_dtl x WHERE x.lad_spk_nomor = spk_nomor
+      )
+    UNION ALL
+    SELECT mspk_nomor, mspk_nama, mspk_nama2, DATE_FORMAT(mspk_tanggal, '%Y-%m-%d'),
+           mspk_jumlah, mspk_ukuran, mspk_divisi, mspk_cmo, 'Y', 'MAP'
+    FROM tmemospk
+    WHERE EXISTS (SELECT 1 FROM tlhkdesign d WHERE d.ld_spk = mspk_nomor)
+      AND NOT EXISTS (
+        SELECT 1 FROM tlhk_afdruk_dtl x WHERE x.lad_spk_nomor = mspk_nomor
+      )
+  ) a
+  WHERE Aktif = 'Y' AND CMO <> '' AND Divisi = 1
+`;
     if (keyword) {
       whereSearch = ` AND (Nomor LIKE ? OR Nama LIKE ?)`;
       params.push(`%${keyword}%`, `%${keyword}%`);

@@ -21,6 +21,12 @@ router.get(
   checkPermission(MENU_ID, "view"),
   controller.getExportDetail,
 );
+router.get(
+  "/jumlah-belum-realisasi",
+  verifyToken,
+  checkPermission(MENU_ID, "view"),
+  controller.getJumlahBelumRealisasi,
+);
 
 // Rute Dinamis GET (Selalu letakkan di bawah rute GET spesifik)
 router.get(
