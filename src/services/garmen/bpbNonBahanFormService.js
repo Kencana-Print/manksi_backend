@@ -497,7 +497,7 @@ const saveData = async (payload, user) => {
       );
     } else {
       await conn.query(
-        `INSERT INTO tgarmenbpb_hdr (bpb_jenis, bpb_nomor, bpb_tanggal, bpb_mb_nomor, bpb_po_nomor, bpb_sup_kode, bpb_ket, bpb_cab, date_create, user_create) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NOW(), ?)`,
+        `INSERT INTO tgarmenbpb_hdr (bpb_jenis, bpb_nomor, bpb_tanggal, bpb_mb_nomor, bpb_po_nomor, bpb_sup_kode, bpb_ket, bpb_cab, bpb_bagian, date_create, user_create) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), ?)`,
         [
           bpb_jenis,
           bpb_nomor,
@@ -507,6 +507,7 @@ const saveData = async (payload, user) => {
           bpb_sup_kode || "",
           bpb_ket || "",
           bpb_jenis === "ASET" ? KECAB_ASET : user.cabang || "HO-",
+          user.bagian || "",
           user.kode,
         ],
       );
