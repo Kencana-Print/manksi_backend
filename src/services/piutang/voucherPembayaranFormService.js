@@ -320,11 +320,22 @@ const getAlokasiDpBpg = async (bpbNomor) => {
   return { po: h.po, ...alokasiFifo(dp.dp, daftar, bpbNomor) };
 };
 
-// Rincian bahan PO Celup. Nilai bahan = jumlah × harga × (100−disc)/100 × faktor PPN header.
-// Dibulatkan 2 desimal per bahan; selisih pembulatan ditaruh di bahan terakhir supaya
-// jumlah semua bahan = total PO. Dengan begitu sisa PO (rupiah) tetap konsisten
-// untuk Rekap, browse, dan daftar nota POB.
-// vouIni = voucher yang sedang diedit (bahannya dianggap milik sendiri, bukan "dibayar lain").
+// Toleransi pembulatan jumlah (qty bisa desimal)
+const EPS_JML = 0.0001;
+const round4 = (n) => Math.round((Number(n) + Number.EPSILON) * 10000) / 10000;
+
+// Nilai satu bahan untuk jumlah yang dibayar. Bila melunasi seluruh sisa, nilainya
+// = sisa nilai bahan (bukan hitung ulang) supaya selisih pembulatan tidak menumpuk.
+const nilaiBayarItem = (it, jumlahBayar) =>
+  jumlahBayar >= it.jumlahSisa - EPS_JML
+    ? it.nilaiSisa
+    : round2(((jumlahBayar * it.harga * (100 - it.disc)) / 100) * it.faktor);
+
+// Rincian bahan PO. Nilai penuh per bahan = jumlah × harga × (100−disc)/100 × faktor PPN
+// header, dibulatkan 2 desimal; selisih pembulatan ditaruh di bahan terakhir supaya
+// jumlah semua bahan = total PO.
+// Sisa per bahan = jumlah PO − jumlah yang sudah dibayar di voucher LAIN.
+// vouIni = voucher yang sedang diedit (pembayarannya dianggap milik sendiri).
 const getItemsCelup = async (po, vouIni = "") => {
   const [rows] = await db.query(
     `SELECT d.pod_nourut AS nourut, d.pod_bhn_kode AS kode,
@@ -332,25 +343,39 @@ const getItemsCelup = async (po, vouIni = "") => {
             d.pod_Jumlah AS jumlah, d.pod_hargabeli AS harga, d.pod_disc AS disc,
             d.pod_Jumlah * d.pod_hargabeli * (100 - d.pod_disc) / 100 AS dasar,
             IF(h.po_status_ppn = 1, (100 + h.po_ppn) / 100, 1) AS faktor,
-            IFNULL(vi.vdi_vou_nomor, '') AS vou
+            IFNULL((SELECT SUM(x.vdi_jumlah) FROM tvoucher_dtl_item x
+                    WHERE x.vdi_nota = h.po_nomor AND x.vdi_pod_nourut = d.pod_nourut
+                      AND x.vdi_vou_nomor <> ?), 0) AS jmlLain,
+            IFNULL((SELECT SUM(x.vdi_nilai) FROM tvoucher_dtl_item x
+                    WHERE x.vdi_nota = h.po_nomor AND x.vdi_pod_nourut = d.pod_nourut
+                      AND x.vdi_vou_nomor <> ?), 0) AS nilaiLain,
+            IFNULL((SELECT GROUP_CONCAT(x.vdi_vou_nomor ORDER BY x.vdi_vou_nomor SEPARATOR ', ')
+                    FROM tvoucher_dtl_item x
+                    WHERE x.vdi_nota = h.po_nomor AND x.vdi_pod_nourut = d.pod_nourut
+                      AND x.vdi_vou_nomor <> ?), '') AS vouLain,
+            IFNULL((SELECT SUM(x.vdi_jumlah) FROM tvoucher_dtl_item x
+                    WHERE x.vdi_nota = h.po_nomor AND x.vdi_pod_nourut = d.pod_nourut
+                      AND x.vdi_vou_nomor = ?), 0) AS jmlIni
      FROM tpo_hdr h
      INNER JOIN tpo_dtl d
        ON d.pod_po_Nomor = h.po_nomor AND d.pod_bhn_kode <> ''
      LEFT JOIN tbahan b ON b.Bhn_kode = d.pod_bhn_kode
-     LEFT JOIN tvoucher_dtl_item vi
-       ON vi.vdi_nota = h.po_nomor AND vi.vdi_pod_nourut = d.pod_nourut
      WHERE h.po_nomor = ?
      ORDER BY d.pod_nourut`,
-    [po],
+    [vouIni, vouIni, vouIni, vouIni, po],
   );
   if (!rows.length) return [];
   const faktor = Number(rows[0].faktor);
   const total = round2(rows.reduce((s, r) => s + Number(r.dasar), 0) * faktor);
-  let jml = 0;
-  const items = rows.map((r) => {
-    const nilai = round2(Number(r.dasar) * faktor);
-    jml = round2(jml + nilai);
-    return {
+  const nilaiPenuh = rows.map((r) => round2(Number(r.dasar) * faktor));
+  const selisih = round2(total - nilaiPenuh.reduce((s, n) => s + n, 0));
+  nilaiPenuh[nilaiPenuh.length - 1] = round2(
+    nilaiPenuh[nilaiPenuh.length - 1] + selisih,
+  );
+
+  return rows.map((r, idx) => {
+    const jumlahLain = Number(r.jmlLain);
+    const it = {
       nourut: Number(r.nourut),
       kode: r.kode,
       nama: r.nama,
@@ -358,14 +383,19 @@ const getItemsCelup = async (po, vouIni = "") => {
       jumlah: Number(r.jumlah),
       harga: Number(r.harga),
       disc: Number(r.disc),
-      nilai,
-      vouLain: r.vou && r.vou !== vouIni ? r.vou : "",
-      milikIni: !!r.vou && r.vou === vouIni,
+      faktor,
+      jumlahLain,
+      jumlahSisa: Math.max(0, round4(Number(r.jumlah) - jumlahLain)),
+      nilaiSisa: Math.max(0, round2(nilaiPenuh[idx] - Number(r.nilaiLain))),
+      vouLain: r.vouLain,
+      milikIni: Number(r.jmlIni) > 0,
     };
+    // default = bayar seluruh sisa; saat edit = jumlah yang tersimpan di voucher ini
+    const jumlahBayar = it.milikIni
+      ? Math.min(round4(r.jmlIni), it.jumlahSisa)
+      : it.jumlahSisa;
+    return { ...it, jumlahBayar, nilai: nilaiBayarItem(it, jumlahBayar) };
   });
-  const last = items[items.length - 1];
-  last.nilai = round2(last.nilai + (total - jml));
-  return items;
 };
 
 // Voucher POB lama untuk PO ini yang TIDAK punya rincian bahan (dibayar utuh).
@@ -637,7 +667,7 @@ const getNotaDetail = async (
       const mode = await cekModeCelup(info.nomor);
       if (!mode.utuhLain) {
         const items = await getItemsCelup(info.nomor);
-        const tersedia = items.filter((i) => !i.vouLain);
+        const tersedia = items.filter((i) => i.jumlahSisa > EPS_JML);
         if (!tersedia.length) {
           throw new Error(`Semua bahan PO ${info.nomor} sudah dibayar.`);
         }
@@ -650,7 +680,7 @@ const getNotaDetail = async (
           breakdown: true,
           items: items.map((i) => ({ ...i, checked: false })),
           nilai: 0,
-          nilaiMax: round2(tersedia.reduce((s, i) => s + i.nilai, 0)),
+          nilaiMax: round2(tersedia.reduce((s, i) => s + i.nilaiSisa, 0)),
           // mode nilai bebas (DP / bayar sebagian), batas = sisa PO
           bisaBebas: true,
           nilaiMaxBebas: Math.max(0, round2(info.total - info.sudah)),
@@ -1305,7 +1335,9 @@ const getDetailForm = async (nomor) => {
             baris.breakdown = true;
             baris.items = items.map((i) => ({ ...i, checked: i.milikIni }));
             baris.nilaiMax = round2(
-              items.filter((i) => !i.vouLain).reduce((s, i) => s + i.nilai, 0),
+              items
+                .filter((i) => i.jumlahSisa > EPS_JML)
+                .reduce((s, i) => s + i.nilaiSisa, 0),
             );
           }
         }
@@ -1701,32 +1733,47 @@ const save = async (payload, userKode) => {
         );
       }
       if (!mode.utuhIni) {
-        const dipilih = new Set(
+        const input = new Map(
           (Array.isArray(d.items) ? d.items : [])
             .filter((i) => i.checked)
-            .map((i) => Number(i.nourut)),
+            .map((i) => [Number(i.nourut), Number(i.jumlahBayar)]),
         );
-        if (!dipilih.size) {
+        if (!input.size) {
           throw new Error(`PO ${info.nomor}: centang minimal satu bahan.`);
         }
         const semua = await getItemsCelup(info.nomor, isEdit ? nomor : "");
-        const terpilih = semua.filter((i) => dipilih.has(i.nourut));
-        if (terpilih.length !== dipilih.size) {
+        const terpilih = semua.filter((i) => input.has(i.nourut));
+        if (terpilih.length !== input.size) {
           throw new Error(
             `PO ${info.nomor}: ada bahan yang tidak ditemukan. Muat ulang nota.`,
           );
         }
-        const bentrok = terpilih.filter((i) => i.vouLain);
-        if (bentrok.length) {
-          throw new Error(
-            `PO ${info.nomor}: bahan ${bentrok.map((i) => `${i.kode} (${i.vouLain})`).join(", ")} sudah dibayar di voucher lain.`,
-          );
-        }
-        d.nilai = round2(terpilih.reduce((s, i) => s + i.nilai, 0));
+        // Jumlah divalidasi dan nilai dihitung ulang di server, bukan angka kiriman klien
+        const itemSimpan = terpilih.map((i) => {
+          const jml = round4(input.get(i.nourut));
+          if (!(jml > 0)) {
+            throw new Error(
+              `PO ${info.nomor}: jumlah bahan ${i.kode} harus lebih dari 0.`,
+            );
+          }
+          if (jml > i.jumlahSisa + EPS_JML) {
+            throw new Error(
+              `PO ${info.nomor}: jumlah bahan ${i.kode} melebihi sisa (${i.jumlahSisa.toLocaleString("id-ID")}).`,
+            );
+          }
+          const jumlah = Math.min(jml, i.jumlahSisa);
+          return {
+            nourut: i.nourut,
+            jumlah,
+            jumlahPo: i.jumlah,
+            nilai: nilaiBayarItem(i, jumlah),
+          };
+        });
+        d.nilai = round2(itemSimpan.reduce((s, i) => s + i.nilai, 0));
         d.total = round2(
           d.nilai - (Number(d.bs) || 0) * (Number(d.tarif) || 0),
         );
-        d.itemSimpan = terpilih;
+        d.itemSimpan = itemSimpan;
         continue;
       }
       // utuhIni: baris lama voucher ini (dibuat sebelum fitur rincian) → jalur lama di bawah
@@ -1980,11 +2027,23 @@ const save = async (payload, userKode) => {
           ],
         );
         for (const it of d.itemSimpan || []) {
+          // Locked read: dua user yang menyimpan bahan yang sama diserialkan di sini
+          const [[pakai]] = await conn.query(
+            `SELECT IFNULL(SUM(vdi_jumlah), 0) AS dibayar
+             FROM tvoucher_dtl_item
+             WHERE vdi_nota = ? AND vdi_pod_nourut = ? FOR UPDATE`,
+            [d.nomor, it.nourut],
+          );
+          if (Number(pakai.dibayar) + it.jumlah > it.jumlahPo + EPS_JML) {
+            throw new Error(
+              "Ada bahan PO yang baru saja dibayar di voucher lain. Muat ulang nota lalu cek ulang jumlahnya.",
+            );
+          }
           await conn.query(
             `INSERT INTO tvoucher_dtl_item
-               (vdi_vou_nomor, vdi_nota, vdi_pod_nourut, vdi_nilai)
-             VALUES (?, ?, ?, ?)`,
-            [anomor, d.nomor, it.nourut, it.nilai],
+               (vdi_vou_nomor, vdi_nota, vdi_pod_nourut, vdi_jumlah, vdi_nilai)
+             VALUES (?, ?, ?, ?, ?)`,
+            [anomor, d.nomor, it.nourut, it.jumlah, it.nilai],
           );
         }
       }
@@ -2081,12 +2140,9 @@ const save = async (payload, userKode) => {
   } catch (e) {
     await conn.rollback();
     // Dua user menyimpan bahan yang sama bersamaan → ditahan UNIQUE (vdi_nota, vdi_pod_nourut)
-    if (
-      e.code === "ER_DUP_ENTRY" &&
-      String(e.message).includes("uq_vdi_item")
-    ) {
+    if (e.code === "ER_LOCK_DEADLOCK") {
       throw new Error(
-        "Ada bahan PO Celup yang baru saja dibayar di voucher lain. Muat ulang nota lalu centang ulang.",
+        "Voucher lain sedang menyimpan PO yang sama. Coba simpan lagi.",
       );
     }
     throw e;
