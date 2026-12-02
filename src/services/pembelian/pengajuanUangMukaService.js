@@ -1278,6 +1278,7 @@ const getInfoLaci = async (user) => {
 
 module.exports = {
   BKK_P04_MULAI,
+  ATM_TIM_PER_LACI,
   SQL_NOMINAL_BARIS_PO,
   SQL_SUMBER_FEE,
   SQL_NOMINAL_INSENTIF,

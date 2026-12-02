@@ -868,7 +868,7 @@ const simpanBahan = async (conn, nomor, kodeBaru) => {
 
 // Toleransi per jenis order (meter) dan faktor meter -> yard.
 // HARUS sama dengan TOLERANSI_JO dan FAKTOR_YARD di SpkTabOrder.vue.
-const TOLERANSI_JO = { LT: 0.08, VB: 0.14, BD: 0.01, UM: 0.06, SP: 0.14 };
+const TOLERANSI_JO = { LT: 0.08, VB: 0.14, BD: 0.01, UU: 0.06, SP: 0.14 };
 const METER_PER_YARD = 0.9; // pembulatan lapangan, bukan 0,9144
 
 const hitungButuhYard = (panjang, jumlah, joKode) => {
