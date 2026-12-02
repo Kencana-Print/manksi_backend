@@ -324,9 +324,13 @@ const cariBkkEligibleSatu = async (
     );
   } else if (kas.jenis === "MANUAL") {
     // BKK manual: dibuat langsung (bukan hasil kasbon / penyelesaian), kredit ke
-    // laci/akun kas klaim. Transfer antar laci (sisi debet ke kas) tidak ikut.
+    // laci/akun kas klaim. Transfer antar laci (sisi debet ke kas) tidak ikut,
+    // kecuali kas dengan klaimTransferLaci (laci Finance): transfer keluar ke laci
+    // lain ikut bisa diklaim untuk mengisi saldo laci itu. Yang tetap ditolak
+    // hanya BKK yang debetnya ke kas klaim itu sendiri.
     const sumber = kas.sumber?.length ? kas.sumber : [kas.rek];
     const indukKas = [...new Set([KODE_INDUK_KAS, ...sumber])];
+    const tolakDebet = kas.klaimTransferLaci ? sumber : indukKas;
     sql = `
     SELECT '' AS bon,
       j.jur_no AS bkk,
@@ -358,7 +362,13 @@ const cariBkkEligibleSatu = async (
         WHERE x.jurd_jur_no = j.jur_no AND x.jurd_nourut <> 0
           AND (r.rek_kode IN (?) OR r.rek_parent IN (?))
       )`;
-    params.push(sumber, kas.cabang, TANGGAL_MULAI_KLAIM, indukKas, indukKas);
+    params.push(
+      sumber,
+      kas.cabang,
+      TANGGAL_MULAI_KLAIM,
+      tolakDebet,
+      tolakDebet,
+    );
   } else {
     // KAS_KECIL: kredit nourut 0 harus di salah satu akun sumber (laci / induk lama)
     const sumber = kas.sumber?.length ? kas.sumber : [kas.rek];

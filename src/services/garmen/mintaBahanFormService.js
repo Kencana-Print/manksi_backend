@@ -243,12 +243,30 @@ const getSpkDetailsAndMkb = async (
 
   const ukuran = (v) => (v === null || v === undefined ? null : Number(v));
 
+  // Spanduk + BARU: bahan dan qty dari pemakaian bahan SPK (null = MAP, isi manual)
+  const pemakaianSpk =
+    spanduk &&
+    String(keterangan || "")
+      .trim()
+      .toUpperCase() === "BARU"
+      ? await ambilPemakaianSpk(db, spkNomor)
+      : null;
+  if (pemakaianSpk) {
+    return {
+      spkInfo: { Nama: spk.Nama, Jumlah: spk.Jumlah },
+      mkbHeader: null,
+      mkbDetails: [pemakaianSpk],
+      terkunci: true,
+    };
+  }
+
   return {
     spkInfo: { Nama: spk.Nama, Jumlah: spk.Jumlah },
     mkbHeader:
       mkbRows.length > 0
         ? { nomor: mkbRows[0].mkb_nomor, tanggal: mkbRows[0].mkb_tanggal }
         : null,
+    terkunci: false,
     mkbDetails: mkbRows.map((r) => {
       const pcs = Number(spk.Jumlah);
       return {
@@ -376,6 +394,74 @@ const kunciQtyDariMkb = async (conn, payload) => {
 };
 
 /**
+ * Spanduk + BARU: bahan dan qty diambil dari pemakaian bahan SPK.
+ * Mengembalikan null untuk MAP (tidak ada di tspk), yang tetap isi manual.
+ */
+const ambilPemakaianSpk = async (conn, spkNomor) => {
+  const [rows] = await conn.query(
+    `SELECT s.spk_jumlah, s.spk_bhn_kode, s.spk_bhn_butuh_yard,
+            IFNULL(b.Bhn_Name, '') AS nama, IFNULL(b.Bhn_satuan, '') AS satuan,
+            IFNULL(b.bhn_konstruksi, '') AS konstruksi,
+            b.bhn_panjang AS panjang, b.bhn_lebar AS lebar
+       FROM tspk s
+       LEFT JOIN tbahan b ON b.Bhn_kode = s.spk_bhn_kode
+      WHERE s.spk_nomor = ? AND s.spk_aktif = 'Y'`,
+    [spkNomor],
+  );
+  if (rows.length === 0) return null;
+
+  const r = rows[0];
+  if (!r.spk_bhn_kode || r.spk_bhn_butuh_yard === null) {
+    throw new Error(
+      "SPK tsb belum punya pemakaian bahan (Butuh Yard).\nBuka SPK, pilih bahan lalu Simpan ulang, atau gunakan keterangan selain BARU.",
+    );
+  }
+
+  const ukuran = (v) => (v === null || v === undefined ? null : Number(v));
+  const pcs = Number(r.spk_jumlah) || 0;
+  const jumlah = Number(Number(r.spk_bhn_butuh_yard).toFixed(2));
+
+  return {
+    kode: r.spk_bhn_kode,
+    nama: r.nama,
+    satuan: r.satuan,
+    setting: "",
+    konstruksi: r.konstruksi,
+    panjang: ukuran(r.panjang),
+    lebar: ukuran(r.lebar),
+    babaran: pcs > 0 ? Number((jumlah / pcs).toFixed(4)) : 0,
+    pcs,
+    butuh: jumlah,
+    jumlah,
+    komponen: "",
+    ket: "",
+  };
+};
+
+/**
+ * Spanduk + BARU: baris detail ditimpa dari pemakaian bahan SPK (apa pun yang
+ * dikirim form). Mengembalikan true bila terkunci, false untuk MAP (isi manual).
+ */
+const kunciDariPemakaianSpk = async (conn, payload, nomorSendiri) => {
+  const baris = await ambilPemakaianSpk(conn, payload.spk);
+  if (!baris) return false;
+
+  const [dup] = await conn.query(
+    `SELECT min_nomor FROM tmintabahan_hdr
+      WHERE min_cab = ? AND min_spk_nomor = ? AND min_ket LIKE "%BARU%" AND min_nomor <> ?`,
+    [payload.cabang, payload.spk, nomorSendiri || ""],
+  );
+  if (dup.length > 0) {
+    throw new Error(
+      `SPK tsb sudah dibuatkan permintaan baru dengan nomor: ${dup[0].min_nomor}\nAlihkan ke tambahan atau lainnya.`,
+    );
+  }
+
+  payload.details = [baris];
+  return true;
+};
+
+/**
  * Simpan Data Baru / Edit (Delphi: simpandata)
  */
 const saveMintaBahan = async (payload, user, isEdit = false) => {
@@ -435,6 +521,53 @@ const saveMintaBahan = async (payload, user, isEdit = false) => {
       await kunciQtyDariMkb(conn, payload);
     }
 
+    // --- KUNCI SPANDUK BARU: bahan dan qty dari pemakaian bahan SPK ---
+    let kunciSpk = 0;
+    let bekukanDetail = false;
+    let dataLamaBaru = false;
+    const ketBaru =
+      String(payload.keterangan || "")
+        .trim()
+        .toUpperCase() === "BARU";
+
+    if (isEdit) {
+      const [[kunciLama]] = await conn.query(
+        `SELECT min_kunci_spk, min_ket, min_spk_nomor
+           FROM tmintabahan_hdr WHERE min_nomor = ? FOR UPDATE`,
+        [nomor],
+      );
+      if (Number(kunciLama?.min_kunci_spk) === 1) {
+        if (payload.spk !== kunciLama.min_spk_nomor || !ketBaru) {
+          throw new Error(
+            "Permintaan BARU Spanduk ini terkunci dari pemakaian bahan SPK: SPK dan Keterangan tidak bisa diubah.\nKekurangan bahan: buat permintaan baru dengan Keterangan TAMBAHAN.",
+          );
+        }
+        kunciSpk = 1;
+        bekukanDetail = true;
+      } else {
+        // permintaan BARU lama (diisi manual) dibiarkan apa adanya
+        dataLamaBaru =
+          String(kunciLama?.min_ket || "")
+            .trim()
+            .toUpperCase() === "BARU";
+      }
+    }
+
+    if (
+      !bekukanDetail &&
+      !dataLamaBaru &&
+      ketBaru &&
+      adalahSpanduk(payload.cabang)
+    ) {
+      kunciSpk = (await kunciDariPemakaianSpk(
+        conn,
+        payload,
+        isEdit ? nomor : "",
+      ))
+        ? 1
+        : 0;
+    }
+
     if (isEdit) {
       // Ambil keterangan LAMA sebelum di-UPDATE
       const [[lama]] = await conn.query(
@@ -445,6 +578,7 @@ const saveMintaBahan = async (payload, user, isEdit = false) => {
       const qUpdate = `
         UPDATE tmintabahan_hdr SET 
           min_tanggal = ?, min_cab = ?, min_spk_nomor = ?, min_ket = ?, min_divisi = ?,
+          min_kunci_spk = ?,
           date_modified = NOW(), user_modified = ?
         WHERE min_nomor = ?
       `;
@@ -454,6 +588,7 @@ const saveMintaBahan = async (payload, user, isEdit = false) => {
         payload.spk,
         payload.keterangan,
         payload.divisi,
+        kunciSpk,
         user.kode,
         nomor,
       ]);
@@ -483,10 +618,12 @@ const saveMintaBahan = async (payload, user, isEdit = false) => {
           [nomor],
         );
       }
-      // Hapus detail lama
-      await conn.query(`DELETE FROM tmintabahan_dtl WHERE mind_nomor = ?`, [
-        nomor,
-      ]);
+      // Hapus detail lama (permintaan terkunci: detail tidak disentuh)
+      if (!bekukanDetail) {
+        await conn.query(`DELETE FROM tmintabahan_dtl WHERE mind_nomor = ?`, [
+          nomor,
+        ]);
+      }
     } else {
       nomor = await generateNomor(payload.tanggal.substring(0, 4), conn);
 
@@ -498,8 +635,8 @@ const saveMintaBahan = async (payload, user, isEdit = false) => {
 
       const qInsert = `
         INSERT INTO tmintabahan_hdr 
-        (min_nomor, min_tanggal, min_cab, min_divisi, min_spk_nomor, min_ket, min_apv, min_apvmgr, date_create, user_create) 
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, NOW(), ?)
+        (min_nomor, min_tanggal, min_cab, min_divisi, min_spk_nomor, min_ket, min_apv, min_apvmgr, min_kunci_spk, date_create, user_create) 
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), ?)
       `;
       await conn.query(qInsert, [
         nomor,
@@ -510,12 +647,13 @@ const saveMintaBahan = async (payload, user, isEdit = false) => {
         payload.keterangan,
         min_apv,
         min_apvmgr,
+        kunciSpk,
         user.kode,
       ]);
     }
 
     // Insert Detail Baru
-    for (const d of payload.details) {
+    for (const d of bekukanDetail ? [] : payload.details) {
       if (d.kode && d.nama) {
         const qDtl = `
           INSERT INTO tmintabahan_dtl (mind_nomor, mind_bhn_kode, mind_jumlah, mind_pcs, mind_babaran, mind_komponen, mind_ket) 

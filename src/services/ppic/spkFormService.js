@@ -866,6 +866,41 @@ const simpanBahan = async (conn, nomor, kodeBaru) => {
   );
 };
 
+// Toleransi per jenis order (meter) dan faktor meter -> yard.
+// HARUS sama dengan TOLERANSI_JO dan FAKTOR_YARD di SpkTabOrder.vue.
+const TOLERANSI_JO = { LT: 0.08, VB: 0.14, BD: 0.01, UM: 0.06, SP: 0.14 };
+const METER_PER_YARD = 0.9; // pembulatan lapangan, bukan 0,9144
+
+const hitungButuhYard = (panjang, jumlah, joKode) => {
+  const tol =
+    TOLERANSI_JO[
+      String(joKode || "")
+        .trim()
+        .toUpperCase()
+    ] ?? 0;
+  const mentah = ((Number(panjang) || 0) + tol) * (Number(jumlah) || 0);
+  return Math.round((mentah / METER_PER_YARD) * 1000) / 1000;
+};
+
+// Simpan kebutuhan bahan (yard) ke tspk supaya bisa dibaca menu lain.
+// Dipanggil setelah simpanBahan, di transaksi yang sama.
+const simpanButuhBahan = async (conn, nomor) => {
+  const [[spk]] = await conn.query(
+    `SELECT spk_divisi, spk_bhn_kode, spk_jo_kode, spk_panjang, spk_jumlah
+       FROM tspk WHERE spk_nomor = ?`,
+    [nomor],
+  );
+  if (!isDivisiSpanduk(spk?.spk_divisi)) return;
+
+  const butuh = spk.spk_bhn_kode
+    ? hitungButuhYard(spk.spk_panjang, spk.spk_jumlah, spk.spk_jo_kode)
+    : null;
+  await conn.query(
+    `UPDATE tspk SET spk_bhn_butuh_yard = ? WHERE spk_nomor = ?`,
+    [butuh, nomor],
+  );
+};
+
 const getBahanInfo = async (kode) => {
   const k = String(kode || "").trim();
   if (!k.startsWith("SB")) throw new Error("Kode bahan tidak valid.");
@@ -1053,6 +1088,7 @@ const saveData = async (payload, user) => {
     if (payload.bahanStatus !== undefined) {
       await simpanStatusBahan(conn, nomor, payload.bahanStatus);
     }
+    await simpanButuhBahan(conn, nomor);
 
     // ─────────────────────────────────────────────
     // CABANG PREMIUM vs LEGACY — hanya P04 yang proses

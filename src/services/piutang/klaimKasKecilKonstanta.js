@@ -25,6 +25,7 @@ const KAS_KLAIM = [
     sup: "S0000145", // pakai nilai sup yang sudah ada di entri ini
     jenis: "PC",
     jugaKasbon: true,
+    klaimTransferLaci: true, // transfer kas ke laci lain ikut bisa diklaim (isi saldo Finance)
     sumber: ["A-111123", "A-111103"],
   },
   {

@@ -122,6 +122,24 @@ const queryCetak = async (awal, akhir, fmt) => {
   return rows;
 };
 
+// Pakai & Waste = Pemakaian Bahan (tanggal pemakaian), satuan yard
+const queryPemakaian = async (awal, akhir, fmt) => {
+  const [rows] = await db.query(
+    `SELECT DATE_FORMAT(h.pmb_tanggal, '${fmt}') AS periode,
+            h.pmb_spk_nomor AS spk,
+            SUM(d.pmbd_pakai) AS pakai,
+            SUM(d.pmbd_waste) AS waste,
+            GROUP_CONCAT(DISTINCT d.pmbd_bhn_kode) AS kode_bahan
+     FROM tpemakaian_bahan_hdr h
+     JOIN tpemakaian_bahan_dtl d ON d.pmbd_pmb_nomor = h.pmb_nomor
+     WHERE h.pmb_tanggal >= ? AND h.pmb_tanggal < DATE_ADD(?, INTERVAL 1 DAY)
+       AND d.pmbd_bhn_kode LIKE ?
+     GROUP BY periode, spk`,
+    [awal, akhir, KODE_KAIN],
+  );
+  return rows;
+};
+
 // ── Master pendukung ────────────────────────────────────────────────────────
 
 const querySpk = (daftar) =>
@@ -215,13 +233,15 @@ const getData = async ({ tglAwal, tglAkhir, grain = "bulan" }) => {
     throw galat("Tanggal awal tidak boleh melebihi tanggal akhir.");
   const fmt = FORMAT_PERIODE[cekGrain(grain)];
 
-  const [permintaan, realisasi, retur, cetak, toleransi] = await Promise.all([
-    queryPermintaan(awal, akhir, fmt),
-    queryRealisasi(awal, akhir, fmt),
-    queryRetur(awal, akhir, fmt),
-    queryCetak(awal, akhir, fmt),
-    queryToleransi(),
-  ]);
+  const [permintaan, realisasi, retur, cetak, toleransi, pemakaian] =
+    await Promise.all([
+      queryPermintaan(awal, akhir, fmt),
+      queryRealisasi(awal, akhir, fmt),
+      queryRetur(awal, akhir, fmt),
+      queryCetak(awal, akhir, fmt),
+      queryToleransi(),
+      queryPemakaian(awal, akhir, fmt),
+    ]);
 
   // Retur tanpa nomor SPK tidak bisa dipetakan ke baris laporan.
   const returValid = retur.filter((r) => r.spk);
@@ -230,16 +250,17 @@ const getData = async ({ tglAwal, tglAkhir, grain = "bulan" }) => {
     .reduce((t, r) => t + n(r.sisa), 0);
 
   const daftarSpk = new Set();
-  [permintaan, realisasi, returValid, cetak].forEach((src) =>
+  [permintaan, realisasi, returValid, cetak, pemakaian].forEach((src) =>
     src.forEach((r) => daftarSpk.add(r.spk)),
   );
 
-  const kodeBahan = new Set();
-  realisasi.forEach((r) =>
-    String(r.kode_bahan || "")
+  const pecahKode = (v) =>
+    String(v || "")
       .split(",")
-      .filter(Boolean)
-      .forEach((k) => kodeBahan.add(k)),
+      .filter(Boolean);
+  const kodeBahan = new Set();
+  [...realisasi, ...pemakaian].forEach((r) =>
+    pecahKode(r.kode_bahan).forEach((k) => kodeBahan.add(k)),
   );
 
   const [spkRows, bahanRows, supplierRows] = await Promise.all([
@@ -278,6 +299,9 @@ const getData = async ({ tglAwal, tglAkhir, grain = "bulan" }) => {
         ambil: 0,
         sisa: 0,
         aktual: 0,
+        pakaiPmb: 0,
+        waste: 0,
+        adaPmb: false,
         lokasi: "-",
         kodeBahan: [],
       });
@@ -292,12 +316,17 @@ const getData = async ({ tglAwal, tglAkhir, grain = "bulan" }) => {
   realisasi.forEach((r) => {
     const b = ambilBaris(r.periode, r.spk);
     b.aktual += n(r.aktual);
-    b.kodeBahan = String(r.kode_bahan || "")
-      .split(",")
-      .filter(Boolean);
+    b.kodeBahan = [...new Set([...b.kodeBahan, ...pecahKode(r.kode_bahan)])];
   });
   returValid.forEach((r) => {
     ambilBaris(r.periode, r.spk).sisa += n(r.sisa);
+  });
+  pemakaian.forEach((r) => {
+    const b = ambilBaris(r.periode, r.spk);
+    b.pakaiPmb += n(r.pakai);
+    b.waste += n(r.waste);
+    b.adaPmb = true;
+    b.kodeBahan = [...new Set([...b.kodeBahan, ...pecahKode(r.kode_bahan)])];
   });
   for (const k of orderCetak.keys()) {
     const [periode, spk] = k.split("|");
@@ -323,8 +352,10 @@ const getData = async ({ tglAwal, tglAkhir, grain = "bulan" }) => {
         : undefined;
       const yardToleransi = ((persenTol || 0) / 100) * yardOrder;
 
-      const yardPakai = b.aktual - b.sisa;
-      const waste = 0; // belum ada pembahasan sumber waste di web
+      // Ada Pemakaian Bahan: pakai real dari PMB (waste terpisah).
+      // Belum ada PMB pada periode itu: sementara pakai tetap Aktual - Sisa.
+      const yardPakai = b.adaPmb ? b.pakaiPmb : b.aktual - b.sisa;
+      const waste = b.waste;
       const loss = yardPakai - yardOrder - yardToleransi;
 
       const kain = new Set(

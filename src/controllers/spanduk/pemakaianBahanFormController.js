@@ -1,0 +1,75 @@
+const service = require("../../services/spanduk/pemakaianBahanFormService");
+
+const kirimError = (res, error, statusDefault) => {
+  if (error.notFound) {
+    return res.status(404).json({ success: false, message: error.message });
+  }
+  if (error.forbidden) {
+    return res.status(403).json({ success: false, message: error.message });
+  }
+  return res
+    .status(error.code || error.sqlMessage ? 500 : statusDefault)
+    .json({ success: false, message: error.message });
+};
+
+const getSpk = async (req, res) => {
+  try {
+    const data = await service.getFormSpk(req.params.nomor, req.user);
+    res.status(200).json({ success: true, data });
+  } catch (error) {
+    kirimError(res, error, 400);
+  }
+};
+
+const getById = async (req, res) => {
+  try {
+    const data = await service.getDetail(req.params.nomor, req.user);
+    res.status(200).json({ success: true, data });
+  } catch (error) {
+    kirimError(res, error, 400);
+  }
+};
+
+const create = async (req, res) => {
+  try {
+    const data = await service.saveData(req.body, req.user, false);
+    res.status(201).json({
+      success: true,
+      message: "Pemakaian Bahan berhasil disimpan",
+      data,
+    });
+  } catch (error) {
+    kirimError(res, error, 400);
+  }
+};
+
+const update = async (req, res) => {
+  try {
+    // nomor selalu dari URL, bukan dari body
+    const data = await service.saveData(
+      { ...req.body, nomor: req.params.nomor },
+      req.user,
+      true,
+    );
+    res.status(200).json({
+      success: true,
+      message: "Pemakaian Bahan berhasil diubah",
+      data,
+    });
+  } catch (error) {
+    kirimError(res, error, 400);
+  }
+};
+
+const remove = async (req, res) => {
+  try {
+    await service.remove(req.params.nomor, req.user);
+    res
+      .status(200)
+      .json({ success: true, message: "Pemakaian Bahan berhasil dihapus" });
+  } catch (error) {
+    kirimError(res, error, 400);
+  }
+};
+
+module.exports = { getSpk, getById, create, update, remove };

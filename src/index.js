@@ -94,6 +94,8 @@ const spandukBastMapRoutes = require("./routes/spanduk/bastMapSpandukRoutes");
 const spandukBastMapFormRoutes = require("./routes/spanduk/bastMapSpandukFormRoutes");
 const mutasiMarketingSpandukRoutes = require("./routes/spanduk/mutasiMarketingSpandukRoutes");
 const mutasiMarketingSpandukFormRoutes = require("./routes/spanduk/mutasiMarketingSpandukFormRoutes");
+const spandukPemakaianBahanRoutes = require("./routes/spanduk/pemakaianBahanRoutes");
+const spandukPemakaianBahanFormRoutes = require("./routes/spanduk/pemakaianBahanFormRoutes");
 
 // Garmen Routes
 const mintaBahanRoutes = require("./routes/garmen/mintaBahanRoutes");
@@ -718,6 +720,8 @@ app.use("/api/spanduk/bast-map", spandukBastMapRoutes);
 app.use("/api/spanduk/bast-map-form", spandukBastMapFormRoutes);
 app.use("/api/spanduk/mutasi-marketing", mutasiMarketingSpandukRoutes);
 app.use("/api/spanduk/mutasi-marketing-form", mutasiMarketingSpandukFormRoutes);
+app.use("/api/spanduk/pemakaian-bahan", spandukPemakaianBahanRoutes);
+app.use("/api/spanduk/pemakaian-bahan-form", spandukPemakaianBahanFormRoutes);
 
 app.use("/api/garmen/bahan-baku/minta-bahan", mintaBahanRoutes);
 app.use("/api/garmen/bahan-baku/realisasi-minta", realisasiBahanRoutes);
