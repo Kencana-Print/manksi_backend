@@ -286,7 +286,7 @@ const simpanSatu = async (conn, no, tanggal, komponen, user) => {
     await cekTutupBuku(lama[0].tgl);
   }
   await cekTutupBuku(tanggal);
-  await pastikanBelumDipakai(conn, no, user);
+  const catat = await pastikanBelumDipakai(conn, no, user, { ubah: true });
   await validasiMesin(conn, komponen);
 
   await conn.query(
@@ -671,10 +671,10 @@ const mulaiSesi = async (body = {}, user) => {
       );
     }
 
-    // Sebelum header dibuat, supaya Mulai pertama tidak ikut terkunci rantai
+    // Mulai sesi tidak mengubah isi LHK, jadi tidak dikunci rantai; perubahan isi
+    // dicatat di log saat disimpan
     for (const no of daftar) {
       await ambilSumber(conn, no, user);
-      await pastikanBelumDipakai(conn, no, user);
     }
 
     const [[waktu]] = await conn.query(

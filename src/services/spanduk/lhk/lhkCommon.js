@@ -141,6 +141,8 @@ const buatPembantuLhk = ({
   kolomNomorDtl,
   kolomSpkDtl,
   tabelPemakai = [],
+  // Opsional: (q, nomor) => objek snapshot untuk log ubah. Default: header + detail utama.
+  ambilSnapshot = null,
   sqlCabSpk = "spk_cab",
   sqlCabMemo = "mspk_cab", // mspk_cab2 belum dipakai: lihat catatan di PRD
 }) => {
@@ -234,10 +236,11 @@ const buatPembantuLhk = ({
       return { selesai: async () => {} };
     }
 
-    const sebelum = await ambilSnapshotLhk(q, nomor);
+    const ambil = ambilSnapshot ?? ambilSnapshotLhk;
+    const sebelum = await ambil(q, nomor);
     return {
       selesai: async () => {
-        const sesudah = await ambilSnapshotLhk(q, nomor);
+        const sesudah = await ambil(q, nomor);
         await q.query(
           `INSERT INTO tlhk_log_ubah
              (lgu_jenis, lgu_nomor, lgu_user, lgu_turunan, lgu_sebelum, lgu_sesudah)
