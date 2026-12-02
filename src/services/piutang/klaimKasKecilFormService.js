@@ -330,7 +330,7 @@ const cariBkkEligibleSatu = async (
     // hanya BKK yang debetnya ke kas klaim itu sendiri.
     const sumber = kas.sumber?.length ? kas.sumber : [kas.rek];
     const indukKas = [...new Set([KODE_INDUK_KAS, ...sumber])];
-    const tolakDebet = kas.klaimTransferLaci ? sumber : indukKas;
+    const tolakDebet = kas.klaimTransferLaci ? [kas.rek] : indukKas;
     sql = `
     SELECT '' AS bon,
       j.jur_no AS bkk,
