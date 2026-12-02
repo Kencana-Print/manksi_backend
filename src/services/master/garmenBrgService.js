@@ -118,12 +118,14 @@ const generateKode = async (jenis, kategori, accKodeAssembled) => {
           : kategori === KTG_SPANDUK
             ? "S"
             : "D";
+    // OBAT spanduk di data berformat S0001..S0092 (4 digit); G/M/D tetap 3 digit
+    const lebar = prefix === "S" ? 4 : 3;
     const [[row]] = await db.query(
-      `SELECT IFNULL(MAX(RIGHT(brg_kode, 3)), 0) AS max_val FROM tgarmen_brg WHERE brg_jenis="OBAT" AND LEFT(brg_kode, 1) = ?`,
+      `SELECT IFNULL(MAX(RIGHT(brg_kode, ${lebar})), 0) AS max_val FROM tgarmen_brg WHERE brg_jenis="OBAT" AND LEFT(brg_kode, 1) = ?`,
       [prefix],
     );
     const nextNum = parseInt(row.max_val, 10) + 1;
-    return prefix + String(nextNum).padStart(3, "0"); // ex: G001
+    return prefix + String(nextNum).padStart(lebar, "0"); // ex: G001, S0094
   }
 
   if (jenis === "SPAREPART") {
