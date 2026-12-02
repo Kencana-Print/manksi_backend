@@ -15,6 +15,32 @@ const STOK_TABLE_MAP = {
   SPAREPART: "tmasterstok_sparepart",
   "ATK/RTK": "tmasterstok_atk",
 };
+const BAGIAN_SUPERADMIN = ["EDP", "DIREKSI", "AUDIT"];
+const CABANG_VALID = ["P01", "P02", "P03", "P04", "P05", "HO-"];
+
+const adalahSuperadmin = (user) =>
+  BAGIAN_SUPERADMIN.includes(
+    String(user?.bagian ?? "")
+      .trim()
+      .toUpperCase(),
+  );
+
+// Superadmin (dan user tanpa cabang, seperti perilaku lama form) bebas memilih
+// cabang. User lain dipaksa ke cabangnya: saat baru memakai cabang user, saat
+// ubah mempertahankan cabang yang tersimpan.
+const tentukanCabang = (user, cabangInput, cabangTersimpan) => {
+  const cabUser = String(user?.cabang ?? "")
+    .trim()
+    .toUpperCase();
+  if (adalahSuperadmin(user) || !cabUser) {
+    const cab = String(cabangInput ?? "")
+      .trim()
+      .toUpperCase();
+    if (!CABANG_VALID.includes(cab)) throw new Error("Cabang tidak valid.");
+    return cab;
+  }
+  return cabangTersimpan || cabUser;
+};
 
 // ── generateNomor: KRA+tahun+5digit, TANPA separator ──
 const generateNomor = async (conn, jenis, tahun) => {
@@ -58,7 +84,7 @@ const resolveKode = async (
   currentNomor,
   bagian,
 ) => {
-  const cekResult = await cekKor(jenis, kode, tanggal, currentNomor);
+  const cekResult = await cekKor(jenis, kode, tanggal, cabang, currentNomor);
   if (cekResult.duplicate) {
     throw new Error(
       `Sudah ada koreksi pada tgl tsb dengan No: ${cekResult.existingNomor}`,
@@ -277,6 +303,17 @@ const saveData = async (payload, user, existingNomor = null) => {
 
   const isEdit = !!existingNomor;
 
+  let cabangTersimpan = "";
+  if (isEdit) {
+    const [[lama]] = await db.query(
+      `SELECT kor_cab FROM tgarmenkor_hdr WHERE kor_nomor = ?`,
+      [existingNomor],
+    );
+    if (!lama) throw new Error("Nomor tersebut belum ada.");
+    cabangTersimpan = lama.kor_cab;
+  }
+  const cab = tentukanCabang(user, cabang, cabangTersimpan);
+
   let statusPin5 = "";
   let urutPin5 = 0;
   if (isEdit) {
@@ -301,7 +338,7 @@ const saveData = async (payload, user, existingNomor = null) => {
            kor_tanggal = ?, kor_ket = ?, kor_cab = ?,
            date_modified = NOW(), user_modified = ?
          WHERE kor_nomor = ?`,
-        [tanggal, keterangan, cabang, user.kode, nomor],
+        [tanggal, keterangan, cab, user.kode, nomor],
       );
     } else {
       const tahun = new Date(tanggal).getFullYear().toString();
@@ -311,7 +348,7 @@ const saveData = async (payload, user, existingNomor = null) => {
         `INSERT INTO tgarmenkor_hdr
            (kor_jenis, kor_nomor, kor_tanggal, kor_ket, kor_cab, kor_bagian, user_create, date_create)
          VALUES (?, ?, ?, ?, ?, ?, ?, NOW())`,
-        [jenis, nomor, tanggal, keterangan, cabang, user.bagian, user.kode],
+        [jenis, nomor, tanggal, keterangan, cab, user.bagian, user.kode],
       );
     }
 
