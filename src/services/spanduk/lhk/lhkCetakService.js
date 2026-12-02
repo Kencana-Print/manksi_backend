@@ -115,6 +115,7 @@ const getKainLhkCetak = async (tglAwal, tglAkhir, user) => {
 
   const query = `
     SELECT k.lck_lch_nomor AS Nomor,
+           k.lck_spk_nomor AS Nomor_SPK,
            k.lck_brg_kode AS Kode_Bahan,
            b.Bhn_Name AS Nama_Bahan,
            b.bhn_lebar AS Lebar,
@@ -124,7 +125,7 @@ const getKainLhkCetak = async (tglAwal, tglAkhir, user) => {
     LEFT JOIN ${T.bahan} b ON b.Bhn_kode = k.lck_brg_kode
     WHERE h.lch_tanggal BETWEEN ? AND ?
     ${cab.sql}
-    ORDER BY k.lck_lch_nomor, b.Bhn_Name, k.lck_brg_kode
+    ORDER BY k.lck_lch_nomor, k.lck_spk_nomor, b.Bhn_Name, k.lck_brg_kode
   `;
   const [rows] = await db.query(query, [tglAwal, tglAkhir, ...cab.params]);
   return rows;

@@ -252,7 +252,9 @@ const updateLhkKoli = async (nomor, body, user) => {
     await cekTutupBuku(data.tanggal);
 
     await pastikanLhkDiCabang(conn, no, user);
-    await pastikanBelumDipakai(conn, no, user);
+    const catat = await pastikanBelumDipakai(conn, no, user, {
+      ubah: true,
+    });
     await pastikanPabrik(conn, data.pabrik);
     await validasiSumberBaris(conn, data.baris, user);
     await pastikanRantaiLhk(conn, {
@@ -269,6 +271,8 @@ const updateLhkKoli = async (nomor, body, user) => {
       [data.tanggal, data.pabrik, user?.kode ?? null, no],
     );
     await simpanDetail(conn, no, data.baris);
+
+    await catat.selesai();
     await conn.commit();
     return no;
   } catch (e) {

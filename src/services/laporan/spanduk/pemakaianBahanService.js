@@ -12,9 +12,10 @@ async function getPemakaianBahan(tglAwal, tglAkhir) {
 
   // 1. Baris LHK x kain + master tbahan (lck_brg_kode sudah kode SB, PRD #167)
   const [rows] = await db.query(
-    `SELECT CONCAT(h.lch_nomor, '|', k.lck_brg_kode) AS Kunci,
+    `SELECT CONCAT(h.lch_nomor, '|', k.lck_spk_nomor, '|', k.lck_brg_kode) AS Kunci,
             DATE_FORMAT(h.lch_tanggal, '%Y-%m-%d') AS Tanggal,
             h.lch_nomor    AS Nomor_LHK,
+            k.lck_spk_nomor AS Nomor_SPK,
             h.lch_sesi     AS Sesi,
             h.lch_pab_kode AS Kode_Pabrik,
             k.lck_brg_kode AS Kode_Bahan,
@@ -26,7 +27,7 @@ async function getPemakaianBahan(tglAwal, tglAkhir) {
        JOIN tlhk_cetak_kain k ON k.lck_lch_nomor = h.lch_nomor
        LEFT JOIN tbahan b     ON b.Bhn_kode = k.lck_brg_kode
       WHERE h.lch_tanggal BETWEEN ? AND ?
-      ORDER BY h.lch_tanggal, h.lch_nomor, b.Bhn_Name, k.lck_brg_kode`,
+      ORDER BY h.lch_tanggal, h.lch_nomor, k.lck_spk_nomor, b.Bhn_Name, k.lck_brg_kode`,
     [tglAwal, tglAkhir],
   );
 
@@ -101,6 +102,7 @@ async function getPemakaianBahan(tglAwal, tglAkhir) {
       Kunci: r.Kunci,
       Tanggal: r.Tanggal,
       Nomor_LHK: r.Nomor_LHK,
+      Nomor_SPK: r.Nomor_SPK || "",
       Sesi: r.Sesi,
       Kode_Pabrik: r.Kode_Pabrik,
       Kode_Bahan: r.Kode_Bahan,

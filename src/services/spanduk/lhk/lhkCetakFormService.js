@@ -185,7 +185,7 @@ const cekDobelSesi = async (q, tanggal, sesi, niks, nomorSendiri) => {
 // Body: { Tanggal, Kode_Pabrik, Sesi, Kar_Borongan, Kar_Harian,
 //         Detail: [{ Nomor_SPK, Qty_Cetak, Jml_Plangkan }],
 //         Karyawan: [{ Nik }] },
-//         Kain: [{ Kode_Bahan, Qty_Meter }]
+//         Kain: [{ Nomor_SPK, Kode_Bahan, Qty_Meter }] (kain menempel per SPK/MAP)
 // Jam kerja dan lembur TIDAK diterima dari client; dihitung server dari absensi.
 const siapkanData = (body = {}) => {
   const tanggal = parseTanggal(body.Tanggal);
@@ -254,6 +254,9 @@ const siapkanData = (body = {}) => {
     return { nik };
   });
 
+  // Kain menempel per SPK/MAP. Klien lama tanpa Nomor_SPK diterima hanya
+  // bila LHK memuat tepat satu baris SPK/MAP.
+  const petaSpkBaris = new Map(baris.map((b) => [norm(b.spk), b.spk]));
   const daftarKain = Array.isArray(body.Kain) ? body.Kain : [];
   const sudahKain = new Set();
   const kain = daftarKain.map((k, i) => {
@@ -262,11 +265,23 @@ const siapkanData = (body = {}) => {
     if (!kode.startsWith("SB")) {
       throw galat(`Kain ${n}: kode bahan tidak valid`);
     }
-    if (sudahKain.has(kode)) {
-      throw galat(`Kain ${n}: bahan ${kode} muncul lebih dari sekali`);
+    let spkKain = teks(k?.Nomor_SPK);
+    if (!spkKain && baris.length === 1) {
+      spkKain = baris[0].spk;
     }
-    sudahKain.add(kode);
-    return { kode, qty: meter(k.Qty_Meter, `Kain ${n}: qty`) };
+    if (!spkKain) {
+      throw galat(`Kain ${n}: nomor SPK/MAP wajib diisi`);
+    }
+    const spk = petaSpkBaris.get(norm(spkKain));
+    if (!spk) {
+      throw galat(`Kain ${n}: SPK/MAP ${spkKain} tidak ada di baris LHK`);
+    }
+    const kunciKain = `${spk}|${kode}`;
+    if (sudahKain.has(kunciKain)) {
+      throw galat(`Kain ${n}: bahan ${kode} sudah ada untuk SPK/MAP ${spk}`);
+    }
+    sudahKain.add(kunciKain);
+    return { spk, kode, qty: meter(k.Qty_Meter, `Kain ${n}: qty`) };
   });
 
   return {
@@ -340,6 +355,17 @@ const validasiKain = async (q, kain, nomorLhk) => {
   const salah = kain.find((k) => !ada.has(k.kode));
   if (salah) {
     throw galat(`Bahan ${salah.kode} bukan bahan Spanduk yang aktif`);
+  }
+};
+
+// LHK baru: tiap SPK/MAP di LHK wajib punya minimal satu baris kain
+const pastikanKainPerSpk = (data) => {
+  const adaKain = new Set(data.kain.map((k) => norm(k.spk)));
+  const tanpaKain = data.baris.find((b) => !adaKain.has(norm(b.spk)));
+  if (tanpaKain) {
+    throw galat(
+      `SPK/MAP ${tanpaKain.spk}: minimal satu baris kain harus diisi`,
+    );
   }
 };
 
@@ -447,9 +473,10 @@ const simpanDetail = async (
     await conn.query(`DELETE FROM ${T.kain} WHERE lck_lch_nomor = ?`, [nomor]);
     if (data.kain.length > 0) {
       await conn.query(
-        `INSERT INTO ${T.kain} (lck_lch_nomor, lck_brg_kode, lck_qty_meter)
+        `INSERT INTO ${T.kain}
+           (lck_lch_nomor, lck_spk_nomor, lck_brg_kode, lck_qty_meter)
          VALUES ?`,
-        [data.kain.map((k) => [nomor, k.kode, k.qty])],
+        [data.kain.map((k) => [nomor, k.spk, k.kode, k.qty])],
       );
     }
   }
@@ -544,14 +571,15 @@ const getLhkCetakById = async (nomor, user) => {
   );
 
   const [kain] = await db.query(
-    `SELECT k.lck_brg_kode AS Kode_Bahan,
+    `SELECT k.lck_spk_nomor AS Nomor_SPK,
+            k.lck_brg_kode AS Kode_Bahan,
             b.Bhn_Name AS Nama_Bahan,
             b.bhn_lebar AS Lebar,
             k.lck_qty_meter AS Qty_Meter
      FROM ${T.kain} k
      LEFT JOIN ${T.bahan} b ON b.Bhn_kode = k.lck_brg_kode
      WHERE k.lck_lch_nomor = ?
-     ORDER BY b.Bhn_Name, k.lck_brg_kode`,
+     ORDER BY k.lck_spk_nomor, b.Bhn_Name, k.lck_brg_kode`,
     [no],
   );
 
@@ -569,6 +597,7 @@ const getLhkCetakById = async (nomor, user) => {
       Plangkan_Otomatis: plg.get(d.Nomor_SPK)?.otomatis === true,
     })),
     Kain: kain.map((k) => ({
+      Nomor_SPK: String(k.Nomor_SPK || ""),
       Kode_Bahan: String(k.Kode_Bahan),
       Nama_Bahan: k.Nama_Bahan,
       Lebar: k.Lebar,
@@ -712,9 +741,7 @@ const getLookupKaryawan = async (pabrik, sesiParam, tanggalParam, user) => {
 // --- CREATE ---
 const createLhkCetak = async (body, user) => {
   const data = siapkanData(body);
-  if (data.kain.length === 0) {
-    throw galat("Minimal satu baris kain harus diisi");
-  }
+  pastikanKainPerSpk(data);
   pastikanLokasiUser(data.pabrik, user);
   if (!SESI_VALID.includes(data.sesi)) {
     throw galat("Sesi wajib dipilih (PAGI atau SIANG)");
@@ -832,7 +859,9 @@ const updateLhkCetak = async (nomor, body, user) => {
     await cekTutupBuku(data.tanggal);
 
     await pastikanLhkDiCabang(conn, no, user);
-    await pastikanBelumDipakai(conn, no, user);
+    const catat = await pastikanBelumDipakai(conn, no, user, {
+      ubah: true,
+    });
     await pastikanPabrik(conn, data.pabrik);
     const peta = await validasiSumberBaris(conn, data.baris, user);
     await terapkanPlangkan(conn, data, no);
@@ -843,8 +872,8 @@ const updateLhkCetak = async (nomor, body, user) => {
       nomorLhk: no,
     });
     const legacy = lama[0].sesi === "";
-    if (!legacy && data.kain.length === 0) {
-      throw galat("Minimal satu baris kain harus diisi");
+    if (!legacy) {
+      pastikanKainPerSpk(data);
     }
     let jamInput = lama[0].jam;
     if (!legacy) {
@@ -928,6 +957,7 @@ const updateLhkCetak = async (nomor, body, user) => {
       !legacy,
       !legacy || data.kain.length > 0,
     );
+    await catat.selesai();
 
     await conn.commit();
     return { nomor: no, menungguApproval: statusApv === APV.MENUNGGU };

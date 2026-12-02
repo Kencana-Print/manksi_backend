@@ -586,7 +586,9 @@ const updateLhkHapusPlankan = async (nomor, body, user) => {
     await cekTutupBuku(data.tanggal);
 
     await pastikanLhkDiCabang(conn, no, user);
-    await pastikanBelumDipakai(conn, no, user);
+    const catat = await pastikanBelumDipakai(conn, no, user, {
+      ubah: true,
+    });
     await pastikanPabrik(conn, data.pabrik);
     await validasiSumberBaris(conn, data.baris, user);
     await pastikanSpkBolehHp(
@@ -628,6 +630,7 @@ const updateLhkHapusPlankan = async (nomor, body, user) => {
       petaBahan,
       bolehPotongStok(data.tanggal, false),
     );
+    await catat.selesai();
 
     await conn.commit();
     return no;

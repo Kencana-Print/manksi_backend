@@ -79,22 +79,16 @@ const pastikanPemakaianBahanSudahDiinput = async (q, { daftarSpk, user }) => {
   }
 };
 
-// Kunci mundur: LHK suatu lini tidak boleh diubah/dihapus bila salah satu
-// SPK/MAP di dalamnya sudah punya LHK di lini berikutnya (pengganti MP-6/MP-14).
-// Superadmin dibebaskan. Lini dikenali dari tabel + kolom nomor detail yang
-// sama dengan yang dipakai buatPembantuLhk.
-const pastikanTidakTerkunciRantai = async (
-  q,
-  { tabelDtl, kolomNomorDtl, nomor, user },
-) => {
-  if (adalahSuperadmin(user)) {
-    return;
-  }
+// Turunan LHK: SPK/MAP di LHK ini yang sudah punya LHK di lini berikutnya (atau
+// pemakai non-LHK). Mengembalikan daftar temuan, tidak melempar error. Dipakai
+// kunci hapus (di bawah) dan log ubah. Lini dikenali dari tabel + kolom nomor
+// detail yang sama dengan yang dipakai buatPembantuLhk.
+const cariTurunanRantai = async (q, { tabelDtl, kolomNomorDtl, nomor }) => {
   const lini = DAFTAR_LINI.find(
     (l) => l.S.T.dtl === tabelDtl && l.kolom.nomorDtl === kolomNomorDtl,
   );
   if (!lini) {
-    return;
+    return { kodeLini: null, temuan: [] };
   }
 
   const [isi] = await q.query(
@@ -107,7 +101,7 @@ const pastikanTidakTerkunciRantai = async (
   );
   const daftar = isi.map((r) => String(r.spk).trim()).filter(Boolean);
   if (daftar.length === 0) {
-    return;
+    return { kodeLini: lini.kode, temuan: [] };
   }
 
   // Yang ada di tspk = SPK, selebihnya MAP (sama seperti gate pembuatan)
@@ -132,13 +126,13 @@ const pastikanTidakTerkunciRantai = async (
     }
   }
 
+  const temuan = [];
   for (const [kodeBerikut, daftarBerikut] of perBerikut) {
     const ada = await spkPunyaLhk(q, kodeBerikut, daftarBerikut);
     const terkunci = daftarBerikut.filter((n) => ada.has(n.toUpperCase()));
     if (terkunci.length > 0) {
-      throw galat(
-        `LHK ${nomor} tidak bisa diubah/dihapus: SPK/MAP ` +
-          `${ringkasDaftar(terkunci)} sudah punya LHK ${namaLini(kodeBerikut)}.`,
+      temuan.push(
+        `SPK/MAP ${ringkasDaftar(terkunci)} sudah punya LHK ${namaLini(kodeBerikut)}`,
       );
     }
   }
@@ -152,17 +146,39 @@ const pastikanTidakTerkunciRantai = async (
       [daftar],
     );
     if (rows.length > 0) {
-      throw galat(
-        `LHK ${nomor} tidak bisa diubah/dihapus: MAP ` +
-          `${ringkasDaftar(rows.map((r) => String(r.nomor)))} ` +
-          `sudah punya ${pemakai.nama}.`,
+      temuan.push(
+        `MAP ${ringkasDaftar(rows.map((r) => String(r.nomor)))} sudah punya ${pemakai.nama}`,
       );
     }
+  }
+
+  return { kodeLini: lini.kode, temuan };
+};
+
+// Kunci HAPUS (pengganti MP-6/MP-14): LHK tidak boleh dihapus bila salah satu
+// SPK/MAP di dalamnya sudah punya LHK di lini berikutnya. Mengubah LHK tidak
+// dikunci lagi; perubahannya dicatat di tlhk_log_ubah (lihat lhkCommon).
+// Superadmin dibebaskan.
+const pastikanTidakTerkunciRantai = async (
+  q,
+  { tabelDtl, kolomNomorDtl, nomor, user },
+) => {
+  if (adalahSuperadmin(user)) {
+    return;
+  }
+  const { temuan } = await cariTurunanRantai(q, {
+    tabelDtl,
+    kolomNomorDtl,
+    nomor,
+  });
+  if (temuan.length > 0) {
+    throw galat(`LHK ${nomor} tidak bisa dihapus: ${temuan[0]}.`);
   }
 };
 
 module.exports = {
   pastikanTidakTerkunciRantai,
+  cariTurunanRantai,
   pastikanPemakaianBahanSudahDiinput,
   TANGGAL_MULAI_GATE_PEMAKAIAN,
 };
