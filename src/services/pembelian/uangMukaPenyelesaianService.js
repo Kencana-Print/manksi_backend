@@ -756,8 +756,11 @@ const saveData = async (payload, user) => {
     (s, d) => s + (d.verified && d.total > 0 ? d.total : 0),
     0,
   );
-  // Bagian Kas = yang keluar dari laci (BKK). Di luar PD semua baris adalah Kas.
+  // totalKas = bagian yang benar-benar mengurangi laci (dipakai cek saldo laci).
+  // totalBkk = seluruh belanja yang dibukukan di satu BKK (kredit laci). Di PD, bagian ATM
+  // lebih dulu dipindahkan ke laci lewat BBK transfer + BKM otomatis (lihat E6).
   const totalKas = modePd ? totalPerSumber.get(rek_kode) || 0 : totalTerpakai;
+  const totalBkk = totalTerpakai;
   const sisa =
     Math.round((Number(bonDb.bon_nominal) - totalTerpakai) * 100) / 100;
   const perluBukuSisa =
@@ -798,9 +801,9 @@ const saveData = async (payload, user) => {
       );
 
     // PD: akun Kas (laci) tidak boleh minus; ATM boleh minus.
-    // Belanja Kas boleh melebihi dana yang diserahkan selama saldo laci cukup.
-    // Saat ubah, BKK lama milik PD ini akan diganti, jadi nilainya dikembalikan
-    // dulu ke saldo yang tersedia.
+    // Bagian ATM masuk ke laci lewat BBK transfer + BKM otomatis, jadi yang mengurangi
+    // laci hanya totalKas. Saat ubah, BKK lama dan BKM otomatis transfernya akan
+    // diganti, jadi efek bersihnya dikembalikan dulu ke saldo yang tersedia.
     if (modePd && totalKas > 0) {
       let tersedia = Number(await hitungSaldoAkun(rek_kode, conn)) || 0;
       if (is_edit && no_bkk_lama) {
@@ -810,7 +813,17 @@ const saveData = async (payload, user) => {
            WHERE jurd_jur_no = ? AND jurd_rek_kode = ?`,
           [no_bkk_lama, rek_kode],
         );
-        tersedia += Number(lama.kredit) || 0;
+        const [[transferLama]] = await conn.query(
+          `SELECT IFNULL(SUM(i.jurd_debet), 0) AS debet
+           FROM finance.tjurnal j
+           JOIN finance.tjurnalitem i ON i.jurd_jur_no = j.jur_no
+           WHERE j.jur_otomatis = 1 AND j.jur_tipetransaksi = 'BKM'
+             AND MID(j.jur_no, 3, 18) = ? AND j.jur_rek_kode = ?
+             AND i.jurd_rek_kode = ? AND i.jurd_nourut = 0`,
+          [nomor, rek_kode, rek_kode],
+        );
+        tersedia +=
+          (Number(lama.kredit) || 0) - (Number(transferLama.debet) || 0);
       }
       if (tersedia + 0.005 < totalKas)
         throw badRequest(
@@ -820,8 +833,8 @@ const saveData = async (payload, user) => {
 
     let noBkk = no_bkk_lama || "";
 
-    // Ubah PD: semua baris dipindah ke ATM → BKK lama tidak dipakai lagi
-    if (modePd && is_edit && noBkk && totalKas === 0) {
+    // Ubah PD: tidak ada belanja terverifikasi lagi → BKK lama tidak dipakai lagi
+    if (modePd && is_edit && noBkk && totalBkk === 0) {
       await conn.query(
         `DELETE FROM finance.tjurnalitem WHERE jurd_jur_no = ?`,
         [noBkk],
@@ -830,7 +843,7 @@ const saveData = async (payload, user) => {
       noBkk = "";
     }
 
-    if (totalKas !== 0) {
+    if (totalBkk !== 0) {
       if (is_edit && noBkk) {
         await conn.query(
           `
@@ -958,14 +971,9 @@ const saveData = async (payload, user) => {
         ],
       );
 
-    // Bagian Kas: kredit header BKK
-    if (totalKas !== 0 && noBkk) {
-      await kreditHeader(
-        noBkk,
-        rek_kode,
-        totalKas,
-        barisTerpakai.find((d) => sumberDari(d) === rek_kode),
-      );
+    // Kredit header BKK = seluruh belanja (bagian ATM sudah dipindahkan ke laci, lihat E6)
+    if (totalBkk !== 0 && noBkk) {
+      await kreditHeader(noBkk, rek_kode, totalBkk, barisTerpakai[0]);
     }
 
     // Bagian ATM: BBK lama dihapus, lalu dibuat satu BBK per akun ATM.
@@ -981,8 +989,15 @@ const saveData = async (payload, user) => {
       );
       await conn.query(`DELETE FROM finance.tjurnal WHERE jur_no = ?`, [lama]);
     }
-    const bbkAtm = new Map(); // kode ATM -> nomor BBK
+    // Bagian ATM: satu BBK transfer per ATM (kredit ATM, debit laci) + BKM otomatis di laci.
+    // Nomor BKM otomatis transfer memakai awalan 91, 92, ... supaya tidak bentrok dengan
+    // BKM/BBM otomatis item (01, 02, ...). Pembersihan jur_otomatis di atas ikut menghapusnya
+    // saat ubah.
+    const bbkAtm = new Map(); // kode ATM -> nomor BBK transfer
+    let urutTransfer = 0;
     for (const atmKode of sumberAtm) {
+      const nilaiAtm = totalPerSumber.get(atmKode);
+      const uraianTransfer = `TRANSFER DANA BELANJA ${nomor} DARI ${atmKode} KE ${rek_kode}`;
       const noBbk = await getMaxNomorBkk(cabang, "BBK", conn);
       await conn.query(
         `INSERT INTO finance.tjurnal
@@ -993,7 +1008,7 @@ const saveData = async (payload, user) => {
         [
           noBbk,
           tgl_bkk,
-          keterangan || "",
+          uraianTransfer,
           nota || "",
           penerima,
           cabang,
@@ -1001,11 +1016,42 @@ const saveData = async (payload, user) => {
           user.kode,
         ],
       );
-      await kreditHeader(
-        noBbk,
-        atmKode,
-        totalPerSumber.get(atmKode),
-        barisTerpakai.find((d) => sumberDari(d) === atmKode),
+      await kreditHeader(noBbk, atmKode, nilaiAtm, null);
+      await conn.query(
+        `INSERT INTO finance.tjurnalitem
+          (jurd_jur_no, jurd_trs, jurd_nourut, jurd_ref, jurd_uraian,
+           jurd_debet, jurd_rek_kode, jurd_cc_kode, jurd_dcnama)
+         VALUES (?, 'BBK', 1, 'TRANSFER_ATM', ?, ?, ?, 0, '')`,
+        [noBbk, uraianTransfer, nilaiAtm, rek_kode],
+      );
+
+      urutTransfer++;
+      const noBkmTransfer = `${String(90 + urutTransfer).padStart(2, "0")}${nomor}`;
+      await conn.query(
+        `INSERT INTO finance.tjurnal
+          (jur_no, jur_tanggal, jur_tipetransaksi, jur_cabang,
+           jur_penerima, jur_keterangan, jur_rek_kode,
+           jur_otomatis, date_create, user_create)
+         VALUES (?, ?, 'BKM', ?, ?, ?, ?, 1, NOW(), ?)`,
+        [
+          noBkmTransfer,
+          tgl_bkk,
+          cabang,
+          penerima,
+          `BKM OTOMATIS: ${uraianTransfer}`,
+          rek_kode,
+          user.kode,
+        ],
+      );
+      await conn.query(
+        `INSERT INTO finance.tjurnalitem (jurd_jur_no, jurd_rek_kode, jurd_debet, jurd_uraian)
+         VALUES (?, ?, ?, ?)`,
+        [noBkmTransfer, rek_kode, nilaiAtm, uraianTransfer],
+      );
+      await conn.query(
+        `INSERT INTO finance.tjurnalitem (jurd_jur_no, jurd_trs, jurd_nourut, jurd_uraian, jurd_kredit, jurd_rek_kode)
+         VALUES (?, 'BKM', 1, ?, ?, ?)`,
+        [noBkmTransfer, keterangan || "", nilaiAtm, atmKode],
       );
       bbkAtm.set(atmKode, noBbk);
     }
@@ -1241,11 +1287,11 @@ const saveData = async (payload, user) => {
         }
       }
 
-      const sumber = sumberDari(d);
-      const dok =
-        sumber === rek_kode
-          ? { no: noBkk, trs: nomerator }
-          : { no: bbkAtm.get(sumber), trs: "BBK" };
+      // Semua baris dibukukan di satu BKK (kredit laci). Sumber ATM hanya memicu BBK
+      // transfer ATM → laci (E6), bukan dokumen biaya sendiri. BKM/BBM otomatis item
+      // juga mengkredit laci.
+      const sumber = rek_kode;
+      const dok = { no: noBkk, trs: nomerator };
 
       if (v && d.total > 0 && dok.no) {
         const cUraian =
