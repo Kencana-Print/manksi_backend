@@ -75,6 +75,32 @@ const setKeputusan = async (req, res) => {
   }
 };
 
+const getProof = async (req, res) => {
+  try {
+    res.json({ data: await service.getProof(req.params.nomor, req.user) });
+  } catch (error) {
+    kirimError(res, error);
+  }
+};
+
+const addProof = async (req, res) => {
+  try {
+    const data = await service.addProof(req.params.nomor, req.files, req.user);
+    res.status(201).json({ message: "Gambar proof berhasil diupload", data });
+  } catch (error) {
+    kirimError(res, error);
+  }
+};
+
+const deleteProof = async (req, res) => {
+  try {
+    await service.deleteProof(req.params.id, req.user);
+    res.json({ message: "Gambar proof dihapus" });
+  } catch (error) {
+    kirimError(res, error);
+  }
+};
+
 module.exports = {
   lookupMap,
   lookupBahan,
@@ -83,4 +109,7 @@ module.exports = {
   create,
   update,
   setKeputusan,
+  getProof,
+  addProof,
+  deleteProof,
 };

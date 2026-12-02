@@ -18,6 +18,7 @@ const {
 const {
   kunciItemPengajuanDanaBbk,
   getItemPengajuanDanaBbk,
+  PGJ_BBK_MULAI,
 } = require("../pembelian/uangMukaService");
 
 // ── Account header BBK (A-112 atau rek_kol_id=12) ─────────────────────
@@ -507,7 +508,6 @@ const validasiKlaimBbk = async (
   }
 };
 
-const PGJ_BBK_MULAI = "2026-11-01";
 const CABANG_PGJ_BBK = ["P01"];
 
 const validasiPengajuanDanaBbk = async (

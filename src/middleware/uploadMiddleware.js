@@ -119,6 +119,33 @@ const uploadExcel = multer({
   fileFilter: excelFileFilter,
 });
 
+// Instance khusus foto proof BAST MAP: terima gambar mentah dari HP (maks 10MB),
+// lalu dikecilkan dan dikonversi ke JPEG di service. Ekstensi temp dibuat server.
+const proofFileFilter = (req, file, cb) => {
+  if (["image/jpeg", "image/png", "image/webp"].includes(file.mimetype)) {
+    cb(null, true);
+  } else {
+    cb(new Error("File harus berupa gambar JPG, PNG, atau WEBP."), false);
+  }
+};
+
+upload.proof = multer({
+  storage: multer.diskStorage({
+    destination: function (req, file, cb) {
+      cb(null, tempDir);
+    },
+    filename: function (req, file, cb) {
+      const uniqueSuffix = Date.now() + "-" + Math.round(Math.random() * 1e9);
+      cb(null, "temp-proof-" + uniqueSuffix + ".tmp");
+    },
+  }),
+  limits: {
+    fileSize: 10 * 1024 * 1024,
+    files: 10,
+  },
+  fileFilter: proofFileFilter,
+});
+
 // Export tetap backward-compatible: semua route lain yang sudah
 // `require("../../middleware/uploadMiddleware")` dan pakai
 // `upload.single(...)` langsung TIDAK perlu diubah sama sekali —

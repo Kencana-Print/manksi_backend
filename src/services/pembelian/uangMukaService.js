@@ -782,6 +782,9 @@ const SQL_ITEM_BELUM_DIDANAI = `NOT EXISTS (
          OR td2.pmd_dana_approved > 0
          OR IFNULL(td2.pmd_bon, '') <> ''))`;
 
+// Batas awal tanggal Pengajuan Dana yang boleh dibayar (dipakai BBK dan Pengajuan Transfer).
+const PGJ_BBK_MULAI = "2026-11-01";
+
 const SQL_SYARAT_ITEM_BBK = `
       a.pjh_ke IN ('HO-', 'P01')
   AND d.pjd_nama <> '' AND d.pjd_closed_manual = 0
@@ -943,6 +946,7 @@ module.exports = {
   getItemPengajuanDanaBbk,
   kunciItemPengajuanDanaBbk,
   SQL_SYARAT_ITEM_BBK,
+  PGJ_BBK_MULAI,
   getRefPgjBbk,
   getRefPgjPjt,
   getRefPgjTerpakai,

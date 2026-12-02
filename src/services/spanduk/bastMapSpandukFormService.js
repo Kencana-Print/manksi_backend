@@ -1,4 +1,8 @@
 const db = require("../../config/database");
+const fs = require("fs");
+const path = require("path");
+const crypto = require("crypto");
+const sharp = require("sharp");
 const {
   galat,
   teks,
@@ -18,6 +22,7 @@ const T = {
   garmenBrg: "tgarmen_brg",
   stokObat: "tmasterstok_obat",
   putus: "tkesesuaianmap_keputusan",
+  proof: "tkesesuaianmap_proof",
 };
 
 const DIVISI_SPANDUK = 1;
@@ -506,6 +511,207 @@ const setKeputusan = async (nomorUrl, payload, user) => {
   }
 };
 
+// ── GAMBAR PROOF ──
+const PROOF_DIR = path.join(
+  process.cwd(),
+  "public",
+  "uploads",
+  "bast-map-proof",
+);
+const PROOF_URL = "/uploads/bast-map-proof";
+const MAKS_PROOF = 10;
+const PROOF_SISI_MAKS = 1600;
+const PROOF_KUALITAS = 80;
+
+// Nomor MAP sudah divalidasi ambilMap; sanitasi ini hanya jaring pengaman nama folder
+const folderProof = (nomor) => {
+  const f = String(nomor).replace(/[^A-Za-z0-9._-]/g, "_");
+  if (!f || /^\.+$/.test(f)) throw galat("Nomor MAP tidak valid");
+  return f;
+};
+
+const hapusFileDiam = (p) => {
+  try {
+    fs.unlinkSync(p);
+  } catch {
+    // file sudah tidak ada
+  }
+};
+
+// multer membaca nama file sebagai latin1; kembalikan ke UTF-8 bila memang UTF-8
+const namaAsli = (n) => {
+  const mentah = path.basename(String(n ?? "").replace(/\\/g, "/"));
+  const utf8 = Buffer.from(mentah, "latin1").toString("utf8");
+  return (utf8.includes("\uFFFD") ? mentah : utf8).slice(0, 255) || "proof.jpg";
+};
+
+// Decode ulang + kecilkan + JPEG: file palsu gagal di sini, EXIF/GPS terbuang
+const olahGambar = async (file) => {
+  try {
+    return await sharp(file.path, { failOn: "error" })
+      .rotate()
+      .resize({
+        width: PROOF_SISI_MAKS,
+        height: PROOF_SISI_MAKS,
+        fit: "inside",
+        withoutEnlargement: true,
+      })
+      .flatten({ background: "#ffffff" })
+      .jpeg({ quality: PROOF_KUALITAS, mozjpeg: true })
+      .toBuffer();
+  } catch {
+    throw galat(
+      `File "${namaAsli(file.originalname)}" bukan gambar yang valid`,
+    );
+  }
+};
+
+const pastikanBelumDiserahkan = async (conn, nomor) => {
+  const [serah] = await conn.query(
+    `SELECT mmkd_nomor FROM tmutasi_marketing_spanduk_dtl
+     WHERE mmkd_mspk_nomor = ? LIMIT 1`,
+    [nomor],
+  );
+  if (serah.length > 0) {
+    throw galat(
+      `Gambar proof tidak bisa diubah: MAP sudah diserahkan ke marketing (${serah[0].mmkd_nomor})`,
+    );
+  }
+};
+
+const getProof = async (nomorUrl, user) => {
+  const nomor = teks(nomorUrl);
+  await ambilMap(db, nomor, user);
+  const folder = folderProof(nomor);
+  const [rows] = await db.query(
+    `SELECT prf_id, prf_filename, prf_original_name, prf_user_upload,
+            DATE_FORMAT(prf_date_upload, '%Y-%m-%d %H:%i:%s') AS prf_date_upload
+       FROM ${T.proof} WHERE prf_mspk_nomor = ? ORDER BY prf_id`,
+    [nomor],
+  );
+  return rows.map((r) => ({
+    id: r.prf_id,
+    filename: r.prf_filename,
+    originalName: r.prf_original_name,
+    url: `${PROOF_URL}/${folder}/${r.prf_filename}`,
+    userUpload: r.prf_user_upload,
+    dateUpload: r.prf_date_upload,
+  }));
+};
+
+const addProof = async (nomorUrl, files, user) => {
+  const nomor = teks(nomorUrl);
+  const daftar = Array.isArray(files) ? files : [];
+  try {
+    if (!nomor) throw galat("Nomor MAP wajib diisi");
+    if (daftar.length === 0) throw galat("Tidak ada file yang diupload");
+
+    // Olah dulu di luar transaksi supaya kunci baris MAP tidak ditahan lama
+    const hasil = [];
+    for (const f of daftar) {
+      hasil.push({
+        nama: namaAsli(f.originalname),
+        buffer: await olahGambar(f),
+      });
+    }
+
+    const conn = await db.getConnection();
+    const tertulis = [];
+    try {
+      await conn.beginTransaction();
+      await ambilMap(conn, nomor, user, true);
+      await pastikanBelumDiserahkan(conn, nomor);
+
+      const [[ada]] = await conn.query(
+        `SELECT COUNT(*) AS n FROM ${T.bast} WHERE mspk_nomor = ?`,
+        [nomor],
+      );
+      if (!Number(ada.n)) {
+        throw galat("Simpan BAST dulu sebelum mengupload gambar proof");
+      }
+      const [[sudah]] = await conn.query(
+        `SELECT COUNT(*) AS n FROM ${T.proof} WHERE prf_mspk_nomor = ?`,
+        [nomor],
+      );
+      if (Number(sudah.n) + hasil.length > MAKS_PROOF) {
+        throw galat(
+          `Gambar proof maksimal ${MAKS_PROOF} per MAP (sudah ada ${sudah.n})`,
+        );
+      }
+
+      const nmFolder = folderProof(nomor);
+      const folder = path.join(PROOF_DIR, nmFolder);
+      fs.mkdirSync(folder, { recursive: true });
+
+      const hasilSimpan = [];
+      for (const h of hasil) {
+        const nmFile = `${Date.now()}-${crypto.randomBytes(6).toString("hex")}.jpg`;
+        const lokasi = path.join(folder, nmFile);
+        fs.writeFileSync(lokasi, h.buffer);
+        tertulis.push(lokasi);
+        const [r] = await conn.query(
+          `INSERT INTO ${T.proof}
+             (prf_mspk_nomor, prf_filename, prf_original_name, prf_user_upload, prf_date_upload)
+           VALUES (?, ?, ?, ?, NOW())`,
+          [nomor, nmFile, h.nama, user.kode],
+        );
+        hasilSimpan.push({
+          id: r.insertId,
+          filename: nmFile,
+          originalName: h.nama,
+          url: `${PROOF_URL}/${nmFolder}/${nmFile}`,
+        });
+      }
+
+      await conn.commit();
+      return hasilSimpan;
+    } catch (error) {
+      await conn.rollback();
+      tertulis.forEach(hapusFileDiam);
+      throw error;
+    } finally {
+      conn.release();
+    }
+  } finally {
+    daftar.forEach((f) => hapusFileDiam(f.path));
+  }
+};
+
+const deleteProof = async (idUrl, user) => {
+  const id = Number(idUrl);
+  if (!Number.isInteger(id) || id <= 0) throw galat("ID gambar tidak valid");
+
+  const conn = await db.getConnection();
+  let lokasi = "";
+  try {
+    await conn.beginTransaction();
+    const [[row]] = await conn.query(
+      `SELECT prf_mspk_nomor, prf_filename FROM ${T.proof}
+        WHERE prf_id = ? FOR UPDATE`,
+      [id],
+    );
+    if (!row) throw galat("Gambar proof tidak ditemukan", "notFound");
+
+    await ambilMap(conn, row.prf_mspk_nomor, user, true);
+    await pastikanBelumDiserahkan(conn, row.prf_mspk_nomor);
+
+    await conn.query(`DELETE FROM ${T.proof} WHERE prf_id = ?`, [id]);
+    lokasi = path.join(
+      PROOF_DIR,
+      folderProof(row.prf_mspk_nomor),
+      path.basename(row.prf_filename),
+    );
+    await conn.commit();
+  } catch (error) {
+    await conn.rollback();
+    throw error;
+  } finally {
+    conn.release();
+  }
+  if (lokasi) hapusFileDiam(lokasi);
+  return { deleted: true };
+};
+
 module.exports = {
   getLookupMap,
   getLookupBahan,
@@ -514,6 +720,9 @@ module.exports = {
   create,
   update,
   setKeputusan,
+  getProof,
+  addProof,
+  deleteProof,
   KESESUAIAN_SPANDUK,
   BATAS_HARI_BAST,
   hariKerjaSql,

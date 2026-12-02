@@ -11,6 +11,7 @@ const {
 const {
   getItemPengajuanDanaBbk,
   kunciItemPengajuanDanaBbk,
+  PGJ_BBK_MULAI,
 } = require("./uangMukaService");
 
 // ── Account header (rekening bank — rek_rekening<>"" AND rek_jp=0) ────
@@ -1366,7 +1367,7 @@ const getSisaCarryOver = async () => {
 const BATAS_PGJ_PJT_SEBELUM = "2999-12-31";
 
 const getPengajuanDanaOptions = async (search = "") =>
-  getItemPengajuanDanaBbk({ search, sebelum: BATAS_PGJ_PJT_SEBELUM });
+  getItemPengajuanDanaBbk({ search, mulai: PGJ_BBK_MULAI });
 
 // Mode baru/edit: kunci + cek item, lalu normalkan baris dari data server.
 // Dipanggil SETELAH baris belum-realisasi milik PJT ini dihapus.
@@ -1396,7 +1397,7 @@ const validasiPengajuanDana = async (conn, detail) => {
   await kunciItemPengajuanDanaBbk(
     conn,
     daftar.map((x) => ({ nomor: x.nomor, nourut: x.nourut })),
-    { sebelum: BATAS_PGJ_PJT_SEBELUM },
+    { mulai: PGJ_BBK_MULAI },
   );
 
   for (const x of daftar) {
@@ -1425,7 +1426,7 @@ const validasiPengajuanDanaRealisasi = async (conn, nomorPjt, detail) => {
   }
   if (!items.length) return;
   await kunciItemPengajuanDanaBbk(conn, items, {
-    sebelum: BATAS_PGJ_PJT_SEBELUM,
+    mulai: PGJ_BBK_MULAI,
     pjtNomor: nomorPjt,
   });
 };
