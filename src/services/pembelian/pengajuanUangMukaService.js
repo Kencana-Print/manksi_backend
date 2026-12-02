@@ -721,6 +721,12 @@ const getPrintPenyerahan = async (nomor) => {
 const CABANG_PETTY = ["HO-", "P01", "P04"];
 // Akun ATM (A-11242x) milik pusat: hanya Petty Cash pusat yang boleh memakainya
 const CABANG_ATM_PETTY = ["HO-", "P01"];
+// ATM tim pembelanjaan yang ikut dihitung sebagai dana tersedia & boleh jadi Sumber Dana
+// untuk laci tertentu (di luar ATM milik user sendiri). Sumber tunggal: dipakai juga
+// oleh uangMukaPenyelesaianService.
+const ATM_TIM_PER_LACI = {
+  "A-111120": ["A-112421", "A-112422", "A-112423"], // ERNA: ATM Pak Joko, Pak Ratno, Mas Ilham
+};
 const LOCK_NOMOR_PC = "manksi_penomoran_pc";
 
 const generateNomorPettyCash = async (tanggal, conn) => {
@@ -1009,10 +1015,13 @@ const createPenyerahan = async (
       );
 
     const saldoLaci = await hitungSaldoAkun(laci, conn);
-    const atmMilik = await getAtmMilikUser(conn, user.kode);
+    const kodeAtm = new Set([
+      ...(await getAtmMilikUser(conn, user.kode)).map((a) => a.kode),
+      ...(ATM_TIM_PER_LACI[laci] || []),
+    ]);
     let saldoAtm = 0;
-    for (const a of atmMilik)
-      saldoAtm += Number(await hitungSaldoAkun(a.kode, conn)) || 0;
+    for (const k of kodeAtm)
+      saldoAtm += Number(await hitungSaldoAkun(k, conn)) || 0;
     const belumSelesai = await hitungPdBelumSelesai(conn, laci);
     const tersedia = saldoLaci + saldoAtm - belumSelesai;
     if (total > tersedia + 0.005)
@@ -1221,9 +1230,11 @@ const getInfoLaci = async (user) => {
   const atmOpsi = CABANG_ATM_PETTY.includes(cabang)
     ? await getAtmOptions(db)
     : [];
-  const milik = new Set(
-    (await getAtmMilikUser(db, user.kode)).map((a) => a.kode),
-  );
+  const kode = await cariLaciPemilik(db, user.kode);
+  const milik = new Set([
+    ...(await getAtmMilikUser(db, user.kode)).map((a) => a.kode),
+    ...(ATM_TIM_PER_LACI[kode] || []),
+  ]);
   const atm = [];
   for (const a of atmOpsi) {
     atm.push({
@@ -1234,8 +1245,6 @@ const getInfoLaci = async (user) => {
   }
   const atmMilik = atm.filter((a) => a.milik);
   const saldoAtm = atmMilik.reduce((s, a) => s + (Number(a.saldo) || 0), 0);
-
-  const kode = await cariLaciPemilik(db, user.kode);
   if (!kode)
     return {
       kode: "",

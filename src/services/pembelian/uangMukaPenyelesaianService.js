@@ -11,6 +11,25 @@ const {
 } = require("../piutang/klaimKasKecilGuardService");
 const supplierService = require("../master/supplierService");
 
+// ATM milik pembuat dana belanja + ATM tim untuk laci tertentu.
+const getAtmSumber = async (conn, userKode, laciKode) => {
+  const { getAtmMilikUser } = require("./uangMukaRealisasiService");
+  const { ATM_TIM_PER_LACI } = require("./pengajuanUangMukaService");
+  const milik = await getAtmMilikUser(conn, userKode);
+  const tambahan = (ATM_TIM_PER_LACI[laciKode] || []).filter(
+    (k) => !milik.some((a) => a.kode === k),
+  );
+  if (!tambahan.length) return milik;
+  const [rows] = await conn.query(
+    `SELECT rek_kode AS kode, rek_nama AS nama
+     FROM finance.trekening
+     WHERE rek_kode IN (?) AND rek_isaktif = 0
+     ORDER BY rek_kode`,
+    [tambahan],
+  );
+  return [...milik, ...rows];
+};
+
 const TANGGAL_MULAI_SISA = "2026-10-22";
 const AMBANG_SISA = 100;
 const badRequest = (msg) => Object.assign(new Error(msg), { status: 400 });
@@ -443,9 +462,9 @@ const getFormData = async (nomor) => {
   const detail = [...detailNonGA, ...detailGA, ...detailItem2];
 
   // Akun sumber per baris (hanya Penyerahan Dana Belanja): laci + ATM milik pembuat PD
+  // + ATM tim belanja bila laci ini terdaftar di ATM_TIM_PER_LACI
   let sumberOptions = [];
   if (bon.pum_jenis === "PD") {
-    const { getAtmMilikUser } = require("./uangMukaRealisasiService");
     sumberOptions = [
       {
         kode: bon.bon_rek_kode,
@@ -454,7 +473,11 @@ const getFormData = async (nomor) => {
         saldo: await hitungSaldoAkun(bon.bon_rek_kode),
       },
     ];
-    for (const a of await getAtmMilikUser(db, bon.pum_user_create))
+    for (const a of await getAtmSumber(
+      db,
+      bon.pum_user_create,
+      bon.bon_rek_kode,
+    ))
       sumberOptions.push({
         kode: a.kode,
         nama: a.nama,
@@ -691,23 +714,20 @@ const saveData = async (payload, user) => {
       );
   }
   // ── Akun sumber per baris (khusus Penyerahan Dana Belanja) ──
-  // Kosong = laci (rek_kode). Selain itu harus ATM milik pembuat dana belanja.
-  // require di dalam fungsi untuk menghindari impor melingkar antar service.
+  // Kosong = laci (rek_kode). Selain itu harus ATM milik pembuat dana belanja
+  // atau ATM tim yang diizinkan untuk laci ini (ATM_TIM_PER_LACI).
   const sumberDari = (d) => (modePd && d.sumber ? d.sumber : rek_kode);
   const atmBoleh = modePd
-    ? (
-        await require("./uangMukaRealisasiService").getAtmMilikUser(
-          db,
-          bonDb.pum_user_create,
-        )
-      ).map((a) => a.kode)
+    ? (await getAtmSumber(db, bonDb.pum_user_create, bonDb.bon_rek_kode)).map(
+        (a) => a.kode,
+      )
     : [];
   for (const d of detail.filter((x) => x.uraian)) {
     const s = sumberDari(d);
     if (s === rek_kode) continue;
     if (!atmBoleh.includes(s))
       throw badRequest(
-        `Akun sumber ${s} pada "${d.uraian}" bukan ATM milik pembuat dana belanja.`,
+        `Akun sumber ${s} pada "${d.uraian}" bukan ATM yang diizinkan untuk laci ${bonDb.bon_rek_kode}.`,
       );
     if (d.ga === 1)
       throw badRequest(
