@@ -269,6 +269,10 @@ const getPoMmtData = async (startDate, endDate, supplier) => {
   }
 };
 
+const PO_IS_HARGA_M2_SQL = `UPPER(TRIM(IFNULL(b.brg_satuan_harga, ''))) = 'M2'`;
+const PO_M2_VALUE_SQL = `CASE WHEN ${PO_IS_HARGA_M2_SQL} THEN IFNULL(d.pod_m2, 0) ELSE 0 END`;
+const PO_M2_FACTOR_SQL = `CASE WHEN ${PO_IS_HARGA_M2_SQL} THEN COALESCE(NULLIF(d.pod_m2, 0), 1) ELSE 1 END`;
+
 const getPoDetailByNomor = async (nomor) => {
   const sql = `
     SELECT 
@@ -276,8 +280,9 @@ const getPoDetailByNomor = async (nomor) => {
       COALESCE(b.brg_nama, t.brg_nama) AS nama,
       d.pod_keterangan AS namaext, d.pod_brg_satuan AS Satuan, d.pod_qty AS QTY,
       d.pod_qty_terima AS QtyBPB, d.pod_harga AS harga, d.pod_discpr AS diskon, d.pod_spk_nomor AS spk,
-      d.pod_m2 AS m2,
-      d.pod_qty * COALESCE(NULLIF(d.pod_m2, 0), 1) * d.pod_harga * (1 - d.pod_discpr / 100) AS total
+      ${PO_M2_VALUE_SQL} AS m2,
+      COALESCE(b.brg_satuan_harga, '') AS brg_satuan_harga,
+      d.pod_qty * ${PO_M2_FACTOR_SQL} * d.pod_harga * (1 - IFNULL(d.pod_discpr, 0) / 100) AS total
     FROM tpo_mmt_dtl d
     LEFT JOIN tbarang_mmt b ON d.pod_brg_kode = b.brg_kode
     LEFT JOIN tgarmen_brg t ON d.pod_brg_kode = t.brg_kode
@@ -286,6 +291,18 @@ const getPoDetailByNomor = async (nomor) => {
   `;
   const [rows] = await pool.query(sql, [nomor]);
   return rows;
+};
+
+const calculatePoTotals = (detailRows, isPpn, ppnRateRaw) => {
+  const subTotal = detailRows.reduce(
+    (sum, d) => sum + (Number(d.total ?? d.Total) || 0),
+    0,
+  );
+  const ppnActive = Number(isPpn) === 1;
+  const ppnRate = ppnActive ? Number(ppnRateRaw) || 11 : 0;
+  const totalPpn = ppnActive ? subTotal * (ppnRate / 100) : 0;
+  const grandTotal = subTotal + totalPpn;
+  return { ppnRate, subTotal, totalPpn, grandTotal };
 };
 
 const getPOById = async (nomor) => {
@@ -297,9 +314,11 @@ const getPOById = async (nomor) => {
       h.po_taxamount AS PpnRate, h.po_isclosed AS IsClosed, h.po_type AS JenisPo,
       h.po_dateline AS Dateline,
       h.po_kirim AS AlamatPabrik,  h.po_acc AS PoAcc,
-      h.po_pemesan AS Pemesan, h.user_create AS UserCreate   
+      h.po_pemesan AS Pemesan, h.user_create AS UserCreate,
+      ${PO_STATUS_CASE_SQL} AS Status
     FROM tpo_mmt_hdr h
     LEFT JOIN tsupplier s ON h.po_sup_kode = s.sup_kode
+    ${PO_RECEIPT_STATUS_JOINS_SQL}
     WHERE h.po_nomor = ?`,
     [nomor],
   );
@@ -310,12 +329,13 @@ const getPOById = async (nomor) => {
   const [detailRows] = await pool.query(
     `SELECT d.pod_nourut AS no, d.pod_brg_kode AS kode, 
       COALESCE(b.brg_nama, t.brg_nama) AS nama,
-      d.pod_keterangan AS namaext, d.pod_brg_satuan AS satuan, d.pod_qty AS jumlah, d.pod_m2 AS m2,
+      d.pod_keterangan AS namaext, d.pod_brg_satuan AS satuan, d.pod_qty AS jumlah, ${PO_M2_VALUE_SQL} AS m2,
       d.pod_harga AS harga, d.pod_discpr AS diskon, d.pod_spk_nomor AS spk,
       d.pod_mb_nomor AS mb_nomor, 
       COALESCE(b.brg_panjang, 0) AS panjang, 
       COALESCE(b.brg_lebar, 0) AS lebar,
-      d.pod_qty * d.pod_m2 * d.pod_harga * (1 - d.pod_discpr / 100) AS total
+      COALESCE(b.brg_satuan_harga, '') AS brg_satuan_harga,
+      d.pod_qty * ${PO_M2_FACTOR_SQL} * d.pod_harga * (1 - IFNULL(d.pod_discpr, 0) / 100) AS total
     FROM tpo_mmt_dtl d
     LEFT JOIN tbarang_mmt b ON d.pod_brg_kode = b.brg_kode
     LEFT JOIN tgarmen_brg t ON d.pod_brg_kode = t.brg_kode
@@ -324,14 +344,19 @@ const getPOById = async (nomor) => {
   );
 
   const nomorPermintaan = detailRows.find((d) => d.mb_nomor)?.mb_nomor || "";
+  const totals = calculatePoTotals(detailRows, header.IsPpn, header.PpnRate);
 
   return {
     ...header,
+    PpnRate: totals.ppnRate,
+    SubTotal: totals.subTotal,
+    TotalPpn: totals.totalPpn,
+    GrandTotal: totals.grandTotal,
     NomorPermintaan: nomorPermintaan,
     Detail: detailRows,
     Commitments: [],
     rolls: [],
-    Status: header.IsClosed === 1 ? "CLOSE" : "OPEN",
+    Status: header.Status || (header.IsClosed === 1 ? "CLOSE" : "OPEN"),
     PinStatus: "",
   };
 };
@@ -357,9 +382,31 @@ const savePoMmt = async (data, nomorToEdit, currentUser) => {
       AlamatPabrik,
     } = data;
 
-    const totalAmount = detail
-      .filter((d) => d.kode)
-      .reduce((sum, d) => sum + (Number(d.total) || 0), 0);
+    const validItems = detail.filter((d) => d.kode);
+    const kodeList = [...new Set(validItems.map((d) => d.kode))];
+    const satuanHargaMap = new Map();
+    if (kodeList.length > 0) {
+      const [brgRows] = await connection.query(
+        `SELECT brg_kode, brg_satuan_harga FROM tbarang_mmt WHERE brg_kode IN (?)`,
+        [kodeList],
+      );
+      for (const r of brgRows) {
+        satuanHargaMap.set(
+          r.brg_kode,
+          String(r.brg_satuan_harga || "").trim().toUpperCase(),
+        );
+      }
+    }
+
+    const totalAmount = validItems.reduce((sum, item) => {
+      const qty = parseFloat(item.jumlah) || 0;
+      const isHargaM2 = satuanHargaMap.get(item.kode) === "M2";
+      const m2Value = isHargaM2 ? parseFloat(item.m2 ?? item.M2) || 0 : 0;
+      const harga = parseFloat(item.harga) || 0;
+      const diskon = Number(item.diskon) || 0;
+      const qtyHitung = isHargaM2 && m2Value > 0 ? qty * m2Value : qty;
+      return sum + qtyHitung * harga * (1 - diskon / 100);
+    }, 0);
     const isTaxInt = isPpn ? 1 : 0;
 
     if (isUpdating) {
@@ -417,8 +464,9 @@ const savePoMmt = async (data, nomorToEdit, currentUser) => {
       );
     }
 
-    const validItems = detail.filter((d) => d.kode);
     for (const [index, item] of validItems.entries()) {
+      const isHargaM2 = satuanHargaMap.get(item.kode) === "M2";
+      const m2Value = isHargaM2 ? parseFloat(item.m2 ?? item.M2) || 0 : 0;
       await connection.query(
         `INSERT INTO tpo_mmt_dtl (
           pod_po_nomor, pod_nourut, pod_mb_nomor, pod_brg_kode, pod_brg_satuan,
@@ -431,7 +479,7 @@ const savePoMmt = async (data, nomorToEdit, currentUser) => {
           item.kode,
           item.satuan,
           parseFloat(item.jumlah) || 0,
-          parseFloat(item.m2) || 0,
+          m2Value,
           parseFloat(item.harga) || 0,
           Number(item.diskon) || 0,
           String(item.namaext || item.nama || ""),
@@ -589,7 +637,11 @@ const getPoDataForPrint = async (nomor) => {
     const panjang = Number(d.panjang) || 0;
     const lebar = Number(d.lebar) || 0;
 
-    const qtyHitung = m2 > 0 ? qty * m2 : qty;
+    const isHargaM2 =
+      String(d.brg_satuan_harga || "")
+        .trim()
+        .toUpperCase() === "M2";
+    const qtyHitung = isHargaM2 && m2 > 0 ? qty * m2 : qty;
     const total = qtyHitung * harga * (1 - diskon / 100);
 
     return {
@@ -609,18 +661,12 @@ const getPoDataForPrint = async (nomor) => {
     };
   });
 
-  // 2. Akumulasi total kotor (Grand Total sebelum dipisah PPN)
-  const grandTotal = detailPrint.reduce((sum, d) => sum + d.Total, 0);
-  const ppnRate = poData.PpnRate || 11;
-
-  let subTotal = grandTotal;
-  let totalPpn = 0;
-
-  // 3. Hitung mundur jika IsPpn = 1 (Include PPN)
-  if (poData.IsPpn === 1) {
-    subTotal = grandTotal / (1 + ppnRate / 100);
-    totalPpn = grandTotal - subTotal;
-  }
+  // 2. Akumulasi SubTotal dan hitung PPN Exclude (sama dengan form Detail & getPOById)
+  const { ppnRate, subTotal, totalPpn, grandTotal } = calculatePoTotals(
+    detailPrint,
+    poData.IsPpn,
+    poData.PpnRate,
+  );
 
   return {
     Header: {
@@ -699,7 +745,14 @@ const getUnfulfilledMbDetail = async (mbNomor) => {
     Detail: rows.map((item) => {
       const panjang = parseFloat(item.Panjang) || 0;
       const lebar = parseFloat(item.Lebar) || 0;
-      const m2 = panjang * lebar;
+      const isHargaM2 =
+        String(item.brg_satuan_harga || "")
+          .trim()
+          .toUpperCase() === "M2";
+      const m2 = isHargaM2 ? panjang * lebar : 0;
+      const jumlah = parseFloat(item.Sisa_Qty_Roll) || 0;
+      const harga = parseFloat(item.Harga_Master) || 0;
+      const qtyHitung = m2 > 0 ? jumlah * m2 : jumlah;
 
       return {
         Kode: item.Kode,
@@ -707,16 +760,16 @@ const getUnfulfilledMbDetail = async (mbNomor) => {
         Satuan: item.Satuan,
         Nomor_SPK: item.Nomor_SPK,
 
-        Jumlah: parseFloat(item.Sisa_Qty_Roll),
+        Jumlah: jumlah,
         Panjang: panjang,
         Lebar: lebar,
         M2: m2 > 0 ? m2 : 0,
         brg_satuan_harga: item.brg_satuan_harga,
 
-        Harga: parseFloat(item.Harga_Master) || 0, // Ambil harga master sebagai default
+        Harga: harga, // Ambil harga master sebagai default
         Diskon: 0,
         mb_nomor: mbNomor,
-        total: parseFloat(item.Sisa_Qty_Roll) * (parseFloat(item.Harga_Master) || 0),
+        total: qtyHitung * harga,
       };
     }),
   };
@@ -734,8 +787,9 @@ const getPOLookupData = async (keyword) => {
                     (SELECT GROUP_CONCAT(DISTINCT d2.pod_mb_nomor SEPARATOR ', ') 
                      FROM tpo_mmt_dtl d2 
                      WHERE d2.pod_po_nomor = h.po_nomor AND d2.pod_mb_nomor IS NOT NULL) AS NomorRequest,
-                    (SELECT SUM(d.pod_qty * d.pod_harga) 
+                    (SELECT SUM(d.pod_qty * ${PO_M2_FACTOR_SQL} * d.pod_harga * (1 - IFNULL(d.pod_discpr, 0) / 100)) 
                      FROM tpo_mmt_dtl d 
+                     LEFT JOIN tbarang_mmt b ON d.pod_brg_kode = b.brg_kode
                      WHERE d.pod_po_nomor = h.po_nomor) AS TotalHarga,
                     ${PO_STATUS_CASE_SQL} AS Status
                 FROM tpo_mmt_hdr h
@@ -788,7 +842,7 @@ const getPODetail = async (poNomor) => {
         d.pod_nourut AS no, d.pod_brg_kode AS kode, 
         COALESCE(b.brg_nama, t.brg_nama) AS nama,
         d.pod_keterangan AS namaext, d.pod_brg_satuan AS satuan, 
-        d.pod_qty AS jumlah, d.pod_m2 AS m2,
+        d.pod_qty AS jumlah, ${PO_M2_VALUE_SQL} AS m2,
         d.pod_harga AS harga, d.pod_discpr AS diskon, d.pod_spk_nomor AS spk,
         d.pod_mb_nomor AS mb_nomor, 
         COALESCE(b.brg_panjang, 0) AS panjang, COALESCE(b.brg_lebar, 0) AS lebar,
@@ -802,7 +856,7 @@ const getPODetail = async (poNomor) => {
             IFNULL(rr.qty_terima, 0)
           )
         ) AS sudah_terima,
-        d.pod_qty * d.pod_m2 * d.pod_harga * (1 - d.pod_discpr / 100) AS total
+        d.pod_qty * ${PO_M2_FACTOR_SQL} * d.pod_harga * (1 - IFNULL(d.pod_discpr, 0) / 100) AS total
       FROM tpo_mmt_dtl d
       LEFT JOIN tbarang_mmt b ON d.pod_brg_kode = b.brg_kode
     LEFT JOIN tgarmen_brg t ON d.pod_brg_kode = t.brg_kode
@@ -866,4 +920,5 @@ module.exports = {
   getPOLookupData,
   getPODetail,
   accManagerPO,
+  calculatePoTotals,
 };
