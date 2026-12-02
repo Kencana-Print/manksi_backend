@@ -34,9 +34,10 @@ const filterCabang = (user) => {
 const SQL_BARIS = `
   SELECT d.pmbd_pmb_nomor AS nomor,
          d.pmbd_bhn_kode AS bhn_kode,
-         d.pmbd_pakai * 1e0 AS pakai,
-         d.pmbd_waste * 1e0 AS waste,
-         d.pmbd_keterangan AS ket,
+         SUM(d.pmbd_pakai) * 1e0 AS pakai,
+         SUM(d.pmbd_waste) * 1e0 AS waste,
+         SUM(d.pmbd_barcode <> '') AS jml_roll,
+         GROUP_CONCAT(DISTINCT NULLIF(d.pmbd_keterangan, '') SEPARATOR '; ') AS ket,
          IFNULL((
            SELECT SUM(rd.promind_Jumlah)
            FROM ${T.realHdr} rh
@@ -65,6 +66,7 @@ const SQL_BARIS = `
   FROM ${T.dtl} d
   JOIN ${T.hdr} h ON h.pmb_nomor = d.pmbd_pmb_nomor
   WHERE h.pmb_tanggal BETWEEN ? AND ?
+  GROUP BY d.pmbd_pmb_nomor, d.pmbd_bhn_kode, h.pmb_spk_nomor, h.pmb_tanggal
 `;
 
 // Browse master: satu baris per dokumen (SPK + tanggal).

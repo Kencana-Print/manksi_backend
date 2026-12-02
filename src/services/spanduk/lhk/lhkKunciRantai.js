@@ -1,4 +1,4 @@
-const { galat, adalahSuperadmin } = require("./lhkCommon");
+const { galat, adalahSuperadmin, fmtTgl } = require("./lhkCommon");
 const {
   DAFTAR_LINI,
   namaLini,
@@ -25,6 +25,58 @@ const PEMAKAI_NON_LHK = {
 const KUNCI_TAMBAHAN = {
   MAP: { HAPUS_PLANKAN: ["AFDRUK"] },
   SPK: { HAPUS_PLANKAN: ["AFDRUK"] },
+};
+
+// Gate Pemakaian Bahan: LHK sesudah Cetak (Quiring, Jahit, Lipat, Koli) tidak
+// bisa dibuat bila ada hari Cetak SPK itu yang belum punya Pemakaian Bahan.
+// Hari Cetak mulai tanggal ini yang dihitung; sebelumnya dibebaskan.
+const TANGGAL_MULAI_GATE_PEMAKAIAN = "2026-12-14";
+
+// Pemakaian Bahan diinput H+1: hari Cetak yang sudah lewat (sebelum hari ini)
+// harus sudah punya dokumen Pemakaian Bahan. Hari ini sendiri belum dituntut.
+// Hanya untuk LHK baru; superadmin dibebaskan.
+const pastikanPemakaianBahanSudahDiinput = async (q, { daftarSpk, user }) => {
+  if (adalahSuperadmin(user)) {
+    return;
+  }
+  const spk = [...new Set(daftarSpk.map((n) => String(n).trim()))].filter(
+    Boolean,
+  );
+  if (spk.length === 0) {
+    return;
+  }
+
+  const [cetak] = await q.query(
+    `SELECT DISTINCT d.lcd_spk_nomor AS spk,
+            DATE_FORMAT(h.lch_tanggal, '%Y-%m-%d') AS tgl
+     FROM tlhk_cetak_dtl d
+     JOIN tlhk_cetak_hdr h ON h.lch_nomor = d.lcd_lch_nomor
+     WHERE d.lcd_spk_nomor IN (?)
+       AND h.lch_tanggal >= ? AND h.lch_tanggal < CURDATE()`,
+    [spk, TANGGAL_MULAI_GATE_PEMAKAIAN],
+  );
+  if (cetak.length === 0) {
+    return;
+  }
+
+  const [pmb] = await q.query(
+    `SELECT pmb_spk_nomor AS spk, DATE_FORMAT(pmb_tanggal, '%Y-%m-%d') AS tgl
+     FROM tpemakaian_bahan_hdr
+     WHERE pmb_spk_nomor IN (?) AND pmb_tanggal >= ?`,
+    [spk, TANGGAL_MULAI_GATE_PEMAKAIAN],
+  );
+  const sudah = new Set(pmb.map((r) => `${r.spk}|${r.tgl}`));
+
+  const kurang = cetak
+    .filter((r) => !sudah.has(`${r.spk}|${r.tgl}`))
+    .sort((a, b) => a.spk.localeCompare(b.spk) || a.tgl.localeCompare(b.tgl))
+    .map((r) => `${r.spk} (${fmtTgl(r.tgl)})`);
+  if (kurang.length > 0) {
+    throw galat(
+      `Pemakaian Bahan belum diinput: ${ringkasDaftar(kurang)}. ` +
+        `Input dulu di menu Pemakaian Bahan (H+1 dari tanggal Cetak).`,
+    );
+  }
 };
 
 // Kunci mundur: LHK suatu lini tidak boleh diubah/dihapus bila salah satu
@@ -109,4 +161,8 @@ const pastikanTidakTerkunciRantai = async (
   }
 };
 
-module.exports = { pastikanTidakTerkunciRantai };
+module.exports = {
+  pastikanTidakTerkunciRantai,
+  pastikanPemakaianBahanSudahDiinput,
+  TANGGAL_MULAI_GATE_PEMAKAIAN,
+};

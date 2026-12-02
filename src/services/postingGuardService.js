@@ -1,7 +1,7 @@
 const db = require("../config/database");
 
 // Mulai tanggal ini account induk (rek_isheader = 1) tidak boleh dipakai transaksi.
-const TANGGAL_MULAI_BLOKIR_INDUK = "2026-11-01";
+const TANGGAL_MULAI_BLOKIR_INDUK = "2026-11-03";
 
 const toYmd = (tanggal) => {
   if (tanggal instanceof Date) {
