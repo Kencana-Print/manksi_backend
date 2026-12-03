@@ -80,6 +80,7 @@ const getRekapVoucherOptions = async (search = "") => {
         DATE_FORMAT(h.vou_tanggal,'%Y-%m-%d') AS tanggal,
         h.vou_sup_kode AS supKode,
         s.sup_nama AS supplier,
+        IFNULL(h.vou_keterangan, '') AS keterangan,
         ${SQL_NOMINAL_VOUCHER} AS nominal
      FROM tvoucher_hdr h
      INNER JOIN tsupplier s ON s.sup_kode = h.vou_sup_kode
@@ -126,6 +127,7 @@ const getVoucherOptions = async (search = "") => {
       DATE_FORMAT(h.vou_tanggal,'%Y-%m-%d') AS tanggal,
       h.vou_sup_kode AS supKode,
       s.sup_nama AS supplier,
+      IFNULL(h.vou_keterangan, '') AS keterangan,
       ${SQL_NOMINAL_VOUCHER} AS nominal
     FROM tvoucher_hdr h
     INNER JOIN tsupplier s ON s.sup_kode = h.vou_sup_kode
@@ -695,7 +697,8 @@ const getRekapPanggilRows = async (rekapNomor) => {
     throw new Error("Rekap pembayaran sudah dibatalkan.");
 
   const [rekap] = await db.query(
-    `SELECT rkbd_vou_nomor AS vou, rkbd_tipe AS tipe, rkbd_nota AS nota
+    `SELECT rkbd_vou_nomor AS vou, rkbd_tipe AS tipe, rkbd_nota AS nota,
+            IFNULL(rkbd_keterangan, '') AS ket
      FROM trekap_bayar_dtl
      WHERE rkbd_nomor = ? AND (rkbd_vou_nomor <> '' OR rkbd_tipe = 'PCK')
      ORDER BY rkbd_nourut`,
@@ -703,16 +706,23 @@ const getRekapPanggilRows = async (rekapNomor) => {
   );
   if (!rekap.length) return [];
 
-  // Urutan rekap, tanpa duplikat (satu voucher bisa muncul di banyak baris)
+  // Urutan rekap, tanpa duplikat (satu voucher bisa muncul di banyak baris);
+  // keterangan = yang pertama terisi di antara baris-barisnya
   const urutan = [];
-  const lihat = new Set();
+  const lihat = new Map();
   for (const r of rekap) {
     const pck = r.tipe === "PCK";
     const no = pck ? r.nota : r.vou;
     const kunci = `${pck ? "PCK" : "VOU"}|${String(no).toUpperCase()}`;
-    if (lihat.has(kunci)) continue;
-    lihat.add(kunci);
-    urutan.push({ pck, no });
+    const ket = String(r.ket || "").trim();
+    const ada = lihat.get(kunci);
+    if (ada) {
+      if (!ada.ket && ket) ada.ket = ket;
+      continue;
+    }
+    const u = { pck, no, ket };
+    lihat.set(kunci, u);
+    urutan.push(u);
   }
   const daftarVou = urutan.filter((u) => !u.pck).map((u) => u.no);
   const daftarPck = urutan.filter((u) => u.pck).map((u) => u.no);
@@ -731,6 +741,7 @@ const getRekapPanggilRows = async (rekapNomor) => {
       const [vou] = await db.query(
         `SELECT h.vou_nomor AS nomor, h.vou_sup_kode AS supKode,
                 IFNULL(s.sup_nama, '') AS supNama,
+                IFNULL(h.vou_keterangan, '') AS keterangan,
                 ${SQL_NOMINAL_VOUCHER} AS nominal
          FROM tvoucher_hdr h
          LEFT JOIN tsupplier s ON s.sup_kode = h.vou_sup_kode
@@ -768,7 +779,9 @@ const getRekapPanggilRows = async (rekapNomor) => {
           rekening: b?.rekening || "",
           atasnama: b?.atasnama || "",
           nominal: Number(v.nominal),
-          ket: "",
+          ket: String(v.keterangan || "")
+            .trim()
+            .slice(0, 250),
           rekapNomor: nomor,
           cekRekening:
             daftar.length === 0 ? "KOSONG" : daftar.length > 1 ? "BANYAK" : "",
@@ -782,7 +795,11 @@ const getRekapPanggilRows = async (rekapNomor) => {
 
   return urutan
     .map((u) => {
-      if (!u.pck) return hasilVou.get(u.no);
+      if (!u.pck) {
+        const r = hasilVou.get(u.no);
+        // Keterangan baris rekap (bila ada) didahulukan, lalu keterangan voucher
+        return r ? { ...r, ket: (u.ket || r.ket).slice(0, 250) } : null;
+      }
       const p = pckSiap.get(String(u.no).toUpperCase());
       if (!p) return null;
       const store = p.namaStore || p.store;

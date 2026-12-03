@@ -1563,6 +1563,9 @@ const save = async (payload, userKode) => {
 
   if (!supKode) throw new Error("Supplier belum diisi.");
 
+  const ket = String(keterangan || "").trim();
+  if (!ket) throw new Error("Keterangan voucher wajib diisi.");
+
   // Biaya tambahan (materai, selisih beli ecer/roll, dsb.) boleh untuk semua tipe nota.
   const bahanIsi = (Array.isArray(bahanTambahan) ? bahanTambahan : []).filter(
     (b) => b && b.nama,
