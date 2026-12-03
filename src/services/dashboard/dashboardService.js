@@ -1351,6 +1351,10 @@ const toLocalDateStr = (d) => {
 // selama sudah terbayar, tetap terhitung sebagai pembayaran.
 const KREDIT_SAMPAI = "9999-12-31";
 
+// Sisa piutang per invoice di bawah batas ini (termasuk negatif / lebih bayar)
+// dianggap 0: tidak ditampilkan dan tidak ikut dihitung di Target Collection.
+const MIN_SISA_PIUTANG = 5000;
+
 const PILIH_NORMAL_FILTER = `
   AND NOT EXISTS (
     SELECT 1 FROM tinv_flag tf2 WHERE tf2.invf_taknormal = p.nota
@@ -1377,25 +1381,29 @@ const getSisaPiutangPerSales = async (cutoff, tglSebelum = null) => {
     params.push(tglSebelum);
   }
   const [rows] = await db.query(
-    `SELECT inv.sal_kode,
-            SUM(p.debet - IFNULL(kr.kredit, 0)) AS Sisa
-     FROM piutang_debet p
-     INNER JOIN (${INV_SALES_SUBQUERY}) inv ON inv.nota = p.nota
-     LEFT JOIN (
-        SELECT IFNULL(tfm.invf_normal, kd.nota) AS nota,
-               SUM(kd.kredit) AS kredit
-        FROM piutang_kredit_detail kd
-        INNER JOIN piutang_kredit_header kh ON kh.nomor = kd.nomor
-        LEFT JOIN tinv_flag tfm ON tfm.invf_taknormal = kd.nota
-        WHERE kh.tanggal <= ?
-        GROUP BY IFNULL(tfm.invf_normal, kd.nota)
-     ) kr ON kr.nota = p.nota
-     WHERE inv.sal_kode IS NOT NULL
-       AND p.is_writeoff = 0
-       AND (p.flag = 0 OR EXISTS (SELECT 1 FROM tinv_flag tf WHERE tf.invf_normal = p.nota))
-       ${PILIH_NORMAL_FILTER}
-       ${tglFilter}
-     GROUP BY inv.sal_kode`,
+    `SELECT t.sal_kode,
+            SUM(IF(t.sisa >= ${MIN_SISA_PIUTANG}, t.sisa, 0)) AS Sisa
+     FROM (
+       SELECT inv.sal_kode,
+              p.debet - IFNULL(kr.kredit, 0) AS sisa
+       FROM piutang_debet p
+       INNER JOIN (${INV_SALES_SUBQUERY}) inv ON inv.nota = p.nota
+       LEFT JOIN (
+          SELECT IFNULL(tfm.invf_normal, kd.nota) AS nota,
+                 SUM(kd.kredit) AS kredit
+          FROM piutang_kredit_detail kd
+          INNER JOIN piutang_kredit_header kh ON kh.nomor = kd.nomor
+          LEFT JOIN tinv_flag tfm ON tfm.invf_taknormal = kd.nota
+          WHERE kh.tanggal <= ?
+          GROUP BY IFNULL(tfm.invf_normal, kd.nota)
+       ) kr ON kr.nota = p.nota
+       WHERE inv.sal_kode IS NOT NULL
+         AND p.is_writeoff = 0
+         AND (p.flag = 0 OR EXISTS (SELECT 1 FROM tinv_flag tf WHERE tf.invf_normal = p.nota))
+         ${PILIH_NORMAL_FILTER}
+         ${tglFilter}
+     ) t
+     GROUP BY t.sal_kode`,
     params,
   );
   const map = new Map();
@@ -1762,7 +1770,7 @@ const getTargetCollectionDetail = async (user, salKode, bulan, tahun) => {
       akhirBulanLalu,
       "p.tanggal < ?",
       [tglAwalTarget],
-      "HAVING Sisa <> 0",
+      `HAVING Sisa >= ${MIN_SISA_PIUTANG}`,
     ),
   ]);
 
@@ -1778,8 +1786,10 @@ const getTargetCollectionDetail = async (user, salKode, bulan, tahun) => {
       cusKode: r.CusKode,
       cusNama: r.CusNama,
       debet: Number(r.Debet) || 0,
-      sisa: Number(r.Sisa) || 0,
-      terbayar: (Number(r.Debet) || 0) - (Number(r.Sisa) || 0),
+      sisa: (Number(r.Sisa) || 0) >= MIN_SISA_PIUTANG ? Number(r.Sisa) : 0,
+      terbayar:
+        (Number(r.Debet) || 0) -
+        ((Number(r.Sisa) || 0) >= MIN_SISA_PIUTANG ? Number(r.Sisa) : 0),
       sisaKini: Number(r.SisaKini) || 0,
       sudahDitandai: Number(r.SudahDitandai) === 1,
     })),
@@ -2169,6 +2179,32 @@ const batalPotensi = async (nomor, alasan, user) => {
   _cache.delete(POTENSI_CACHE_KEY);
 };
 
+// Periode bulanan dari query (bulan 1-12 + tahun). null = semua (all time).
+const parsePeriodePotensi = ({ bulan, tahun } = {}) => {
+  const b = Number(bulan);
+  const t = Number(tahun);
+  if (
+    !Number.isInteger(b) ||
+    !Number.isInteger(t) ||
+    b < 1 ||
+    b > 12 ||
+    t < 2000 ||
+    t > 2100
+  ) {
+    return null;
+  }
+  const mm = String(b).padStart(2, "0");
+  const lastDay = String(new Date(Date.UTC(t, b, 0)).getUTCDate()).padStart(
+    2,
+    "0",
+  );
+  return {
+    key: `${t}-${mm}`,
+    startDate: `${t}-${mm}-01`,
+    endDate: `${t}-${mm}-${lastDay}`,
+  };
+};
+
 // Resolve rantai: Penawaran → MAP (kalau sudah dikonversi) → MAP revisi
 // terbaru (sampai 5 level). Dipakai di getPotensiList & getPotensiSummary
 // supaya keduanya selalu konsisten nunjukin representasi TERKINI.
@@ -2214,6 +2250,8 @@ const loadPotensiResolved = () =>
     const [rows] = await db.query(`
       SELECT
         p.pot_nomor, p.pot_status, p.date_create, p.user_create,
+        DATE_FORMAT(p.date_create, '%Y-%m') AS BlnTandai,
+        DATE_FORMAT(p.date_modified, '%Y-%m') AS BlnBatal,
         p.pot_pen_nomor, p.pot_mspk_nomor,
         p.pot_harga AS HargaAsli,
         s.sal_nama, c.cus_nama,
@@ -2292,10 +2330,12 @@ const loadPotensiResolved = () =>
     });
   });
 
-// SEMUA data — tanpa filter sal_kode
-const getPotensiSummary = async (user) => {
+// SEMUA data — tanpa filter sal_kode. Tanpa bulan/tahun = all time.
+// Dengan bulan/tahun: potensi dihitung per bulan DITANDAI; batal per bulan DIBATALKAN.
+const getPotensiSummary = async (user, { bulan, tahun } = {}) => {
   if (!canViewPotensi(user)) return null;
 
+  const periode = parsePeriodePotensi({ bulan, tahun });
   const rows = await loadPotensiResolved();
   let jmlItem = 0;
   let totalPotensi = 0;
@@ -2304,8 +2344,12 @@ const getPotensiSummary = async (user) => {
 
   for (const r of rows) {
     if (r.pot_status === "BATAL") {
+      if (periode && r.BlnBatal !== periode.key) continue;
       totalBatal += r.HargaAsli;
-    } else if (r.IsRealisasi) {
+      continue;
+    }
+    if (periode && r.BlnTandai !== periode.key) continue;
+    if (r.IsRealisasi) {
       totalRealisasi += r.pot_harga;
     } else {
       jmlItem += 1;
@@ -2315,12 +2359,21 @@ const getPotensiSummary = async (user) => {
   return { jmlItem, totalPotensi, totalRealisasi, totalBatal };
 };
 
-const getPotensiList = async (user, { limit = 20, offset = 0 } = {}) => {
+const getPotensiList = async (
+  user,
+  { limit = 20, offset = 0, bulan, tahun } = {},
+) => {
   if (!canViewPotensi(user)) return { items: [], total: 0 };
 
+  const periode = parsePeriodePotensi({ bulan, tahun });
   const rows = await loadPotensiResolved();
   const aktif = rows
-    .filter((r) => r.pot_status !== "BATAL" && !r.IsRealisasi)
+    .filter(
+      (r) =>
+        r.pot_status !== "BATAL" &&
+        !r.IsRealisasi &&
+        (!periode || r.BlnTandai === periode.key),
+    )
     .sort((a, b) => new Date(b.date_create) - new Date(a.date_create));
 
   const items = aktif
@@ -2344,9 +2397,16 @@ const getPotensiList = async (user, { limit = 20, offset = 0 } = {}) => {
 
 const getPotensiBatalList = async (
   user,
-  { startDate, endDate, limit = 20, offset = 0 } = {},
+  { startDate, endDate, bulan, tahun, limit = 20, offset = 0 } = {},
 ) => {
   if (!canViewPotensi(user)) return { items: [], total: 0 };
+
+  // bulan/tahun menimpa startDate/endDate (filter berdasarkan tanggal batal)
+  const periode = parsePeriodePotensi({ bulan, tahun });
+  if (periode) {
+    startDate = periode.startDate;
+    endDate = periode.endDate;
+  }
 
   const params = [];
   let dateFilter = "";
