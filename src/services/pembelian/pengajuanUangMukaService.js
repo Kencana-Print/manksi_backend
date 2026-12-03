@@ -725,6 +725,7 @@ const CABANG_ATM_PETTY = ["HO-", "P01"];
 // untuk laci tertentu (di luar ATM milik user sendiri). Sumber tunggal: dipakai juga
 // oleh uangMukaPenyelesaianService.
 const ATM_TIM_PER_LACI = {
+  "A-111119": ["A-112421", "A-112422", "A-112423"], // NISRINA
   "A-111120": ["A-112421", "A-112422", "A-112423"], // ERNA: ATM Pak Joko, Pak Ratno, Mas Ilham
 };
 const LOCK_NOMOR_PC = "manksi_penomoran_pc";

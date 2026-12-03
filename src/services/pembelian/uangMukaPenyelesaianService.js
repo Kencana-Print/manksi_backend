@@ -35,6 +35,14 @@ const AMBANG_SISA = 100;
 const badRequest = (msg) => Object.assign(new Error(msg), { status: 400 });
 const fmtRp = (n) => Number(n || 0).toLocaleString("id-ID");
 const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+// Sumber per baris tersimpan sebagai kode ATM + nominal ATM; kosong = kas laci penuh.
+// Data lama: sumber ATM tanpa nominal ATM = seluruh baris dari ATM itu; kode laci = kas.
+const bacaSumber = (kode, nominalAtm, total, laci) => {
+  const k = String(kode || "");
+  if (!k || k === laci) return { sumber: "", nominal_atm: 0 };
+  const atm = Number(nominalAtm) || 0;
+  return { sumber: k, nominal_atm: atm > 0 ? atm : r2(total) };
+};
 
 // Bon dengan date_create >= tanggal ini: item permintaan pembelian (MB...) wajib
 // punya BPB non bahan dari Gudang, dan stok TIDAK lagi ditulis ke
@@ -281,7 +289,12 @@ const getFormData = async (nomor) => {
       jenis_item: r.mb_jenis_item || "",
       cab_item: r.mb_cab_item || "",
       bpb: r.bond_bpb_nomor || "",
-      sumber: r.bond_sumber_rek_kode || "",
+      ...bacaSumber(
+        r.bond_sumber_rek_kode,
+        r.bond_atm_nominal,
+        qtyBeli * harga,
+        bon.bon_rek_kode,
+      ),
     };
   });
 
@@ -303,6 +316,7 @@ const getFormData = async (nomor) => {
       d.pmd_bon, d.pmd_kegunaan, d.pmd_verified_buyed,
       d.pmd_nilai_terpakai, d.pmd_tanggal_approved,
       d.pmd_tanggal_buyed, d.pmd_rek_kode, d.pmd_status_finance,
+      d.pmd_sumber_rek_kode, d.pmd_atm_nominal,
       r.rek_nama, d.pmd_cc_kode, c.cc_nama, d.pmd_dcnama,
       j.pjh_cc_kode, j.pjh_cc_dcnama, pcc.cc_nama AS pjh_cc_nama
     FROM finance.tkasbon k
@@ -398,7 +412,12 @@ const getFormData = async (nomor) => {
         jenis_item: "",
         cab_item: "",
         bpb: "",
-        sumber: "",
+        ...bacaSumber(
+          r.pmd_sumber_rek_kode,
+          r.pmd_atm_nominal,
+          qty * harga,
+          bon.bon_rek_kode,
+        ),
       };
     });
 
@@ -456,7 +475,12 @@ const getFormData = async (nomor) => {
     jenis_item: r.jenis_item || "",
     cab_item: r.cab_item || "",
     bpb: r.bond2_bpb_nomor || "",
-    sumber: r.bond2_sumber_rek_kode || "",
+    ...bacaSumber(
+      r.bond2_sumber_rek_kode,
+      r.bond2_atm_nominal,
+      Number(r.bond2_qty_realisasi) * Number(r.bond2_nominal_realisasi),
+      bon.bon_rek_kode,
+    ),
   }));
 
   const detail = [...detailNonGA, ...detailGA, ...detailItem2];
@@ -713,36 +737,43 @@ const saveData = async (payload, user) => {
         `Penyelesaian Dana Belanja hanya dapat dilakukan oleh pemilik laci ${bonDb.bon_rek_kode}.`,
       );
   }
-  // ── Akun sumber per baris (khusus Penyerahan Dana Belanja) ──
-  // Kosong = laci (rek_kode). Selain itu harus ATM milik pembuat dana belanja
+  // ── Sumber dana per baris (khusus Penyerahan Dana Belanja) ──
+  // Satu baris dibayar dari kas laci (rek_kode) dan/atau SATU ATM: d.sumber = kode ATM,
+  // d.nominal_atm = bagian yang dibayar ATM, sisanya (total - nominal_atm) dari kas.
+  // d.sumber kosong/sama dengan laci = kas penuh. ATM harus milik pembuat dana belanja
   // atau ATM tim yang diizinkan untuk laci ini (ATM_TIM_PER_LACI).
-  const sumberDari = (d) => (modePd && d.sumber ? d.sumber : rek_kode);
+  const atmKodeDari = (d) =>
+    modePd && d.sumber && d.sumber !== rek_kode ? d.sumber : "";
+  const atmDari = (d) => (atmKodeDari(d) ? r2(d.nominal_atm) : 0);
   const atmBoleh = modePd
     ? (await getAtmSumber(db, bonDb.pum_user_create, bonDb.bon_rek_kode)).map(
         (a) => a.kode,
       )
     : [];
   for (const d of detail.filter((x) => x.uraian)) {
-    const s = sumberDari(d);
-    if (s === rek_kode) continue;
-    if (!atmBoleh.includes(s))
+    const atmKode = atmKodeDari(d);
+    if (atmKode && !atmBoleh.includes(atmKode))
       throw badRequest(
-        `Akun sumber ${s} pada "${d.uraian}" bukan ATM yang diizinkan untuk laci ${bonDb.bon_rek_kode}.`,
-      );
-    if (d.ga === 1)
-      throw badRequest(
-        `"${d.uraian}": item Pengajuan Dana (GA) hanya dapat dibayar dari laci.`,
+        `Akun sumber ${atmKode} pada "${d.uraian}" bukan ATM yang diizinkan untuk laci ${bonDb.bon_rek_kode}.`,
       );
   }
   const barisTerpakai = detail.filter((d) => d.verified && d.total > 0);
-  const totalPerSumber = new Map();
   for (const d of barisTerpakai) {
-    const s = sumberDari(d);
-    totalPerSumber.set(s, r2((totalPerSumber.get(s) || 0) + Number(d.total)));
+    if (!atmKodeDari(d)) continue;
+    const atm = atmDari(d);
+    if (atm <= 0) throw badRequest(`"${d.uraian}": nominal ATM wajib diisi.`);
+    if (atm > r2(d.total) + 0.005)
+      throw badRequest(
+        `"${d.uraian}": nominal ATM ${fmtRp(atm)} melebihi total baris ${fmtRp(d.total)}.`,
+      );
   }
-  const sumberAtm = [...totalPerSumber.keys()]
-    .filter((s) => s !== rek_kode)
-    .sort();
+  const totalPerAtm = new Map(); // kode ATM -> total bagian ATM
+  for (const d of barisTerpakai) {
+    const k = atmKodeDari(d);
+    if (!k) continue;
+    totalPerAtm.set(k, r2((totalPerAtm.get(k) || 0) + atmDari(d)));
+  }
+  const sumberAtm = [...totalPerAtm.keys()].sort();
 
   await assertBolehPosting(
     [
@@ -757,9 +788,10 @@ const saveData = async (payload, user) => {
     0,
   );
   // totalKas = bagian yang benar-benar mengurangi laci (dipakai cek saldo laci).
-  // totalBkk = seluruh belanja yang dibukukan di satu BKK (kredit laci). Di PD, bagian ATM
-  // lebih dulu dipindahkan ke laci lewat BBK transfer + BKM otomatis (lihat E6).
-  const totalKas = modePd ? totalPerSumber.get(rek_kode) || 0 : totalTerpakai;
+  // totalBkk = seluruh belanja yang dibukukan di satu BKK (kredit laci). Bagian ATM
+  // lebih dulu dipindahkan ke laci lewat BBK transfer + BKM otomatis.
+  const totalAtm = r2([...totalPerAtm.values()].reduce((s, v) => s + v, 0));
+  const totalKas = modePd ? r2(totalTerpakai - totalAtm) : totalTerpakai;
   const totalBkk = totalTerpakai;
   const sisa =
     Math.round((Number(bonDb.bon_nominal) - totalTerpakai) * 100) / 100;
@@ -996,7 +1028,7 @@ const saveData = async (payload, user) => {
     const bbkAtm = new Map(); // kode ATM -> nomor BBK transfer
     let urutTransfer = 0;
     for (const atmKode of sumberAtm) {
-      const nilaiAtm = totalPerSumber.get(atmKode);
+      const nilaiAtm = totalPerAtm.get(atmKode);
       const uraianTransfer = `TRANSFER DANA BELANJA ${nomor} DARI ${atmKode} KE ${rek_kode}`;
       const noBbk = await getMaxNomorBkk(cabang, "BBK", conn);
       await conn.query(
@@ -1084,6 +1116,10 @@ const saveData = async (payload, user) => {
 
     for (const d of detail) {
       const v = d.verified ? 1 : 0;
+      const sm =
+        modePd && v && d.total > 0
+          ? { kode: atmKodeDari(d), atm: atmDari(d) }
+          : { kode: "", atm: 0 };
 
       if (!d.uraian) {
         nourut++;
@@ -1107,24 +1143,15 @@ const saveData = async (payload, user) => {
 
       if (d.ga === 1) {
         if (!v) {
-          // ⬅ DIUBAH: tambah pmd_status_finance = NULL — item ditolak/
-          // tidak diverifikasi di Penyelesaian, bersihkan status yang
-          // sebelumnya MENUNGGU_PEMBELIAN.
           let sql = `UPDATE ga2.tpermintaan_dtl SET
             pmd_qty_buyed=0, pmd_nilai_buyed=0, pmd_verified_buyed=0, pmd_bon=?,
+            pmd_sumber_rek_kode='', pmd_atm_nominal=0,
             pmd_status_finance = IF(pmd_status_finance IN ('CLOSE', 'CANCEL'), pmd_status_finance, NULL)`;
           if (d.gabrg === 0)
             sql += `, pmd_tanggal_closed=CURDATE(), pmd_user_closed='${user.kode}'`;
           sql += ` WHERE pmd_pmt_nomor=? AND pmd_nourut=?`;
           await conn.query(sql, [nomor, d.pmt, d.no]);
         } else {
-          // ⬅ DIUBAH: tambah pmd_status_finance dihitung dari perbandingan
-          // qty yang BARU SAJA disimpan (d.qty, jadi pmd_qty_buyed) vs
-          // pmd_qty_riil (qty minta) yang SUDAH ADA di baris itu —
-          // dibaca langsung di dalam SQL, bukan dipercaya dari payload
-          // frontend, supaya selalu konsisten dengan nilai qty minta asli
-          // di database. qty_riil <= 0 dianggap belum dipenuhi (jaga-jaga
-          // data korup/kosong, bukan dianggap "otomatis penuh").
           let sql = `UPDATE ga2.tpermintaan_dtl SET
             pmd_qty_buyed=?, pmd_nilai_buyed=?, pmd_verified_buyed=?,
             pmd_rek_kode=?, pmd_cc_kode=?, pmd_dcnama=?, pmd_bon=?,
@@ -1132,6 +1159,7 @@ const saveData = async (payload, user) => {
             pmd_dana_approved=?, pmd_tanggal_reject=NULL,
             pmd_kode_reject=0, pmd_user_reject='',
             pmd_tanggal_buyed=CURDATE(), pmd_user_buyed=?,
+            pmd_sumber_rek_kode=?, pmd_atm_nominal=?,
             pmd_status_finance = CASE
               WHEN pmd_status_finance IN ('CLOSE', 'CANCEL') THEN pmd_status_finance
               WHEN pmd_qty_riil > 0 AND ? >= pmd_qty_riil THEN 'SUDAH_DIPENUHI'
@@ -1151,6 +1179,8 @@ const saveData = async (payload, user) => {
             user.kode,
             d.harga,
             penerima,
+            sm.kode,
+            sm.atm,
             d.qty,
             d.pmt,
             d.no,
@@ -1167,7 +1197,7 @@ const saveData = async (payload, user) => {
             bond_verified=?,
             bond_sup_kode=?, bond_sup_nama=?,
             bond_bank=?, bond_rekening=?, bond_atasnama=?,
-            bond_bpb_nomor=?, bond_sumber_rek_kode=?
+            bond_bpb_nomor=?, bond_sumber_rek_kode=?, bond_atm_nominal=?
           WHERE bond_nomor=? AND bond_nourut=?
         `,
           [
@@ -1183,7 +1213,8 @@ const saveData = async (payload, user) => {
             d.rekening || "",
             d.atasnama || "",
             d.bpb || "",
-            modePd ? sumberDari(d) : "",
+            sm.kode,
+            sm.atm,
             nomor,
             d.no,
           ],
@@ -1198,19 +1229,32 @@ const saveData = async (payload, user) => {
           adalahMB(d.pjh) ||
           (d.pjh || "").substring(0, 2) === "IV";
 
+        const kolomItem2 = [
+          "bond2_nomor",
+          "bond2_nourut",
+          ...(hasPjhLink
+            ? ["bond2_link", "bond2_brg_kode", "bond2_bpb_nomor"]
+            : []),
+          "bond2_nama",
+          "bond2_spesifikasi",
+          "bond2_satuan",
+          "bond2_qty_realisasi",
+          "bond2_nominal_realisasi",
+          "bond2_rek_kode",
+          "bond2_cc_kode",
+          "bond2_dcnama",
+          "bond2_sup_kode",
+          "bond2_sup_nama",
+          "bond2_bank",
+          "bond2_rekening",
+          "bond2_atasnama",
+          "bond2_verified",
+          "bond2_sumber_rek_kode",
+          "bond2_atm_nominal",
+        ];
         await conn.query(
-          `
-            INSERT INTO finance.tkasbonitem2
-              (bond2_nomor, bond2_nourut,
-              ${hasPjhLink ? "bond2_link, bond2_brg_kode, bond2_bpb_nomor," : ""}
-              bond2_nama, bond2_spesifikasi, bond2_satuan,
-              bond2_qty_realisasi, bond2_nominal_realisasi,
-              bond2_rek_kode, bond2_cc_kode, bond2_dcnama,
-              bond2_sup_kode, bond2_sup_nama,
-              bond2_bank, bond2_rekening, bond2_atasnama,
-              bond2_verified, bond2_sumber_rek_kode)
-            VALUES (?, ?${hasPjhLink ? ", ?, ?, ?" : ""}, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-          `,
+          `INSERT INTO finance.tkasbonitem2 (${kolomItem2.join(", ")})
+           VALUES (${kolomItem2.map(() => "?").join(", ")})`,
           [
             nomor,
             nourut,
@@ -1229,7 +1273,8 @@ const saveData = async (payload, user) => {
             d.rekening || "",
             d.atasnama || "",
             v,
-            modePd ? sumberDari(d) : "",
+            sm.kode,
+            sm.atm,
           ],
         );
         if (!modeBpb)
