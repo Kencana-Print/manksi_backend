@@ -71,7 +71,7 @@ const getDetail = async (cab, tanggal) => {
     FROM tdtf_maklon dm
     LEFT JOIN tdtf_maklon_hasil dh ON dh.dmh_dtf_maklon_id = dm.id
     LEFT JOIN tgarmen_brg bh ON bh.brg_kode = dh.dmh_kode_hasil
-    WHERE dm.tanggal = ? AND dm.cab = ?
+    WHERE dm.tanggal = ? AND dm.cab = ? AND dm.lini = 'DTF'
     ORDER BY dm.id, dh.id
   `;
   const [maklonRows] = await db.query(qMaklon, [tanggal, cab]);
@@ -189,9 +189,16 @@ const lookupSoDtf = async (keyword, page = 1, limit = 50) => {
  * relevan untuk dikaitkan ke proses LHK — Maklon berstatus DRAFT
  * belum ada barang yang benar-benar diproses.
  */
-const lookupMaklon = async (keyword, page = 1, limit = 50) => {
+const lookupMaklon = async (
+  keyword,
+  page = 1,
+  limit = 50,
+  cabTujuan = null,
+) => {
   const like = `%${keyword || ""}%`;
   const offset = (Number(page) - 1) * Number(limit);
+  const cabFilter = cabTujuan ? "AND h.mkl_cab_tujuan = ?" : "";
+  const cabParams = cabTujuan ? [cabTujuan] : [];
 
   const base = `
     FROM tmaklon_hdr h
@@ -209,12 +216,14 @@ const lookupMaklon = async (keyword, page = 1, limit = 50) => {
     ) p ON p.nomor = h.mkl_nomor
     WHERE h.mkl_status IN ('DIKIRIM', 'SEBAGIAN DIKIRIM', 'OTW GUDANG', 'DITERIMA SEBAGIAN', 'SELESAI')
       AND (h.mkl_nomor LIKE ? OR h.mkl_keterangan LIKE ?)
+      ${cabFilter}
       AND NOT (IFNULL(r.rencana, 0) > 0 AND IFNULL(p.hasil, 0) >= r.rencana)
   `;
 
   const [[{ total }]] = await db.query(`SELECT COUNT(*) AS total ${base}`, [
     like,
     like,
+    ...cabParams,
   ]);
 
   const [rows] = await db.query(
@@ -233,7 +242,7 @@ const lookupMaklon = async (keyword, page = 1, limit = 50) => {
      ${base}
      ORDER BY h.mkl_tanggal DESC
      LIMIT ? OFFSET ?`,
-    [like, like, Number(limit), offset],
+    [like, like, ...cabParams, Number(limit), offset],
   );
 
   return { items: rows, total: Number(total) };
@@ -247,7 +256,12 @@ const lookupMaklon = async (keyword, page = 1, limit = 50) => {
  * baris PERTAMA yang dipakai, dan qty adalah total gabungan (perlu
  * dikoreksi manual oleh user kalau multi-item).
  */
-const getMaklonAutofill = async (mklNomor, cab = null, tanggal = null) => {
+const getMaklonAutofill = async (
+  mklNomor,
+  cab = null,
+  tanggal = null,
+  excludeLhk = null,
+) => {
   const [[hdr]] = await db.query(
     `SELECT mkl_cab_tujuan FROM tmaklon_hdr WHERE mkl_nomor = ?`,
     [mklNomor],
@@ -263,6 +277,7 @@ const getMaklonAutofill = async (mklNomor, cab = null, tanggal = null) => {
   const prog = await getProgress(mklNomor, {
     excludeCab: cab,
     excludeTanggal: tanggal,
+    excludeLhk,
   });
 
   const [targetJadi] = await db.query(
@@ -375,6 +390,87 @@ const validateRows = (rows) => {
 };
 
 /**
+ * Sinkronisasi item hasil (tdtf_maklon_hasil) satu baris Maklon. Dipakai LHK DTF dan LHK Cetak.
+ * hasilRows: [{ Id, KodeHasil, QtyHasil, BsAfval }]. Mengembalikan id hasil yang dipertahankan.
+ */
+const sinkronHasilMaklon = async (conn, dtfMaklonId, mklKode, hasilRows) => {
+  const filledHasil = (hasilRows || []).filter((h) => h.KodeHasil);
+  const [oldHasil] = await conn.query(
+    `SELECT id FROM tdtf_maklon_hasil WHERE dmh_dtf_maklon_id = ?`,
+    [dtfMaklonId],
+  );
+  const oldHasilIds = oldHasil.map((x) => x.id);
+  const keepIds = [];
+
+  for (const h of filledHasil) {
+    if (h.Id && oldHasilIds.includes(h.Id)) {
+      const [[cur]] = await conn.query(
+        `SELECT dh.dmh_kode_hasil, dh.dmh_qty_hasil, dh.dmh_bs_afval,
+          sd.sjmd_id,
+          EXISTS(SELECT 1 FROM tmaklon_terima_dtl t WHERE t.mtd_sjmd_id = sd.sjmd_id) AS diterima
+         FROM tdtf_maklon_hasil dh
+         LEFT JOIN tsj_maklon_dtl sd ON sd.sjmd_dtf_maklon_hasil_id = dh.id
+         WHERE dh.id = ? FOR UPDATE`,
+        [h.Id],
+      );
+
+      const kode = h.KodeHasil;
+      const qty = Number(h.QtyHasil) || 0;
+      const bs = Number(h.BsAfval) || 0;
+
+      if (cur.diterima) {
+        const berubah =
+          cur.dmh_kode_hasil !== kode ||
+          Number(cur.dmh_qty_hasil) !== qty ||
+          Number(cur.dmh_bs_afval) !== bs;
+        if (berubah) {
+          const err = new Error(
+            `Item hasil ${cur.dmh_kode_hasil} (${mklKode}) sudah diterima gudang, tidak bisa diubah.`,
+          );
+          err.statusCode = 400;
+          throw err;
+        }
+      } else {
+        await conn.query(
+          `UPDATE tdtf_maklon_hasil SET dmh_kode_hasil=?, dmh_qty_hasil=?, dmh_bs_afval=? WHERE id=?`,
+          [kode, qty, bs, h.Id],
+        );
+        if (cur.sjmd_id) {
+          await conn.query(
+            `UPDATE tsj_maklon_dtl SET sjmd_kode_jadi=?, sjmd_qty_terima=?, sjmd_qty_bs=? WHERE sjmd_id=?`,
+            [kode, qty, bs, cur.sjmd_id],
+          );
+        }
+      }
+      keepIds.push(h.Id);
+    } else {
+      const qty = Number(h.QtyHasil) || 0;
+      const bs = Number(h.BsAfval) || 0;
+      if (qty <= 0 && bs <= 0) continue;
+      const [insHasil] = await conn.query(
+        `INSERT INTO tdtf_maklon_hasil (dmh_dtf_maklon_id, dmh_kode_hasil, dmh_qty_hasil, dmh_bs_afval)
+         VALUES (?, ?, ?, ?)`,
+        [dtfMaklonId, h.KodeHasil, qty, bs],
+      );
+      keepIds.push(insHasil.insertId);
+    }
+  }
+
+  // hapus item hasil lama yang sudah dihapus user, kecuali sudah dipakai SJ
+  for (const oldId of oldHasilIds) {
+    if (keepIds.includes(oldId)) continue;
+    const [[usedInSj]] = await conn.query(
+      `SELECT 1 FROM tsj_maklon_dtl WHERE sjmd_dtf_maklon_hasil_id = ? LIMIT 1`,
+      [oldId],
+    );
+    if (!usedInSj) {
+      await conn.query(`DELETE FROM tdtf_maklon_hasil WHERE id = ?`, [oldId]);
+    }
+  }
+  return keepIds;
+};
+
+/**
  * Replikasi simpandata() — FULL REPLACE. DELETE semua baris
  * cab+tanggal ini, lalu INSERT ulang baris-baris yang terisi.
  * Dibungkus transaction supaya atomik (bukan delete-lalu-gagal-insert
@@ -452,6 +548,7 @@ const save = async (cab, tanggal, rows, userKode, userCab) => {
       const [[existing]] = await conn.query(
         `SELECT id, lhk_nomor FROM tdtf_maklon
          WHERE cab = ? AND tanggal = ? AND mkl_nomor = ? AND kode_polos = ?
+         AND lini = 'DTF'
          LIMIT 1`,
         [cab, tanggal, r.Kode, r.KodePolos],
       );
@@ -507,83 +604,12 @@ const save = async (cab, tanggal, rows, userKode, userCab) => {
         dtfMaklonId = ins.insertId;
       }
 
-      // ⬅ sinkronisasi item hasil (tdtf_maklon_hasil) — bisa banyak per baris
-      const filledHasil = (r.HasilRows || []).filter((h) => h.KodeHasil);
-      const [oldHasil] = await conn.query(
-        `SELECT id FROM tdtf_maklon_hasil WHERE dmh_dtf_maklon_id = ?`,
-        [dtfMaklonId],
+      const keepIds = await sinkronHasilMaklon(
+        conn,
+        dtfMaklonId,
+        r.Kode,
+        r.HasilRows,
       );
-      const oldHasilIds = oldHasil.map((x) => x.id);
-      const keepIds = [];
-
-      for (const h of filledHasil) {
-        if (h.Id && oldHasilIds.includes(h.Id)) {
-          const [[cur]] = await conn.query(
-            `SELECT dh.dmh_kode_hasil, dh.dmh_qty_hasil, dh.dmh_bs_afval,
-              sd.sjmd_id,
-              EXISTS(SELECT 1 FROM tmaklon_terima_dtl t WHERE t.mtd_sjmd_id = sd.sjmd_id) AS diterima
-             FROM tdtf_maklon_hasil dh
-             LEFT JOIN tsj_maklon_dtl sd ON sd.sjmd_dtf_maklon_hasil_id = dh.id
-             WHERE dh.id = ? FOR UPDATE`,
-            [h.Id],
-          );
-
-          const kode = h.KodeHasil;
-          const qty = Number(h.QtyHasil) || 0;
-          const bs = Number(h.BsAfval) || 0;
-
-          if (cur.diterima) {
-            const berubah =
-              cur.dmh_kode_hasil !== kode ||
-              Number(cur.dmh_qty_hasil) !== qty ||
-              Number(cur.dmh_bs_afval) !== bs;
-            if (berubah) {
-              const err = new Error(
-                `Item hasil ${cur.dmh_kode_hasil} (${r.Kode}) sudah diterima gudang, tidak bisa diubah.`,
-              );
-              err.statusCode = 400;
-              throw err;
-            }
-          } else {
-            await conn.query(
-              `UPDATE tdtf_maklon_hasil SET dmh_kode_hasil=?, dmh_qty_hasil=?, dmh_bs_afval=? WHERE id=?`,
-              [kode, qty, bs, h.Id],
-            );
-            if (cur.sjmd_id) {
-              await conn.query(
-                `UPDATE tsj_maklon_dtl SET sjmd_kode_jadi=?, sjmd_qty_terima=?, sjmd_qty_bs=? WHERE sjmd_id=?`,
-                [kode, qty, bs, cur.sjmd_id],
-              );
-            }
-          }
-          keepIds.push(h.Id);
-        } else {
-          const qty = Number(h.QtyHasil) || 0;
-          const bs = Number(h.BsAfval) || 0;
-          if (qty <= 0 && bs <= 0) continue;
-          const [insHasil] = await conn.query(
-            `INSERT INTO tdtf_maklon_hasil (dmh_dtf_maklon_id, dmh_kode_hasil, dmh_qty_hasil, dmh_bs_afval)
-             VALUES (?, ?, ?, ?)`,
-            [dtfMaklonId, h.KodeHasil, qty, bs],
-          );
-          keepIds.push(insHasil.insertId);
-        }
-      }
-
-      // hapus item hasil lama yg sudah dihapus user, kecuali sudah dipakai SJ
-      for (const oldId of oldHasilIds) {
-        if (keepIds.includes(oldId)) continue;
-        const [[usedInSj]] = await conn.query(
-          `SELECT 1 FROM tsj_maklon_dtl WHERE sjmd_dtf_maklon_hasil_id = ? LIMIT 1`,
-          [oldId],
-        );
-        if (!usedInSj) {
-          await conn.query(`DELETE FROM tdtf_maklon_hasil WHERE id = ?`, [
-            oldId,
-          ]);
-        }
-      }
-
       if (!touchedHasilIdsByMkl[r.Kode]) touchedHasilIdsByMkl[r.Kode] = [];
       touchedHasilIdsByMkl[r.Kode].push(...keepIds);
     }
@@ -592,7 +618,7 @@ const save = async (cab, tanggal, rows, userKode, userCab) => {
     // user) — tapi JANGAN hapus baris yang sudah dipakai SJ Hasil Maklon.
     const currentKeys = maklonRows.map((r) => `${r.Kode}|${r.KodePolos}`);
     const [oldRows] = await conn.query(
-      `SELECT id, mkl_nomor, kode_polos FROM tdtf_maklon WHERE cab = ? AND tanggal = ?`,
+      `SELECT id, mkl_nomor, kode_polos FROM tdtf_maklon WHERE cab = ? AND tanggal = ? AND lini = 'DTF'`,
       [cab, tanggal],
     );
     for (const old of oldRows) {
@@ -670,5 +696,6 @@ module.exports = {
   lookupMaklon,
   validateKode,
   getMaklonAutofill,
+  sinkronHasilMaklon,
   save,
 };

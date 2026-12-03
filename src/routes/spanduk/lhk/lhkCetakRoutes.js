@@ -19,6 +19,12 @@ router.get(
   checkPermission(4, "view"),
   controller.getKain,
 );
+router.get(
+  "/maklon",
+  verifyToken,
+  checkPermission(4, "view"),
+  controller.getMaklon,
+);
 router.put(
   "/:nomor/approve",
   verifyToken,

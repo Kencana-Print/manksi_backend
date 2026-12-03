@@ -1,13 +1,18 @@
 const db = require("../../config/database");
 
 /**
- * Progress LHK DTF sebuah Maklon.
- * excludeCab+excludeTanggal: abaikan LHK pada cab+tanggal tsb (dipakai saat
- * mengedit LHK yang sedang dibuka, supaya tidak menghitung dirinya sendiri).
+ * Progress LHK sebuah Maklon.
+ * excludeCab+excludeTanggal: abaikan LHK DTF pada cab+tanggal tsb.
+ * excludeLhk: abaikan LHK Cetak dengan nomor tsb (saat mengedit LHK sendiri).
  */
 const getProgress = async (
   mklNomor,
-  { conn = db, excludeCab = null, excludeTanggal = null } = {},
+  {
+    conn = db,
+    excludeCab = null,
+    excludeTanggal = null,
+    excludeLhk = null,
+  } = {},
 ) => {
   const [[r]] = await conn.query(
     `SELECT IFNULL(SUM(j.mkldj_estimasi_qty), 0) AS rencana
@@ -22,11 +27,17 @@ const getProgress = async (
     [mklNomor],
   );
 
-  const excl =
-    excludeCab && excludeTanggal
-      ? "AND NOT (dm.cab = ? AND dm.tanggal = ?)"
-      : "";
-  const exclParams = excl ? [excludeCab, excludeTanggal] : [];
+  const syarat = [];
+  const exclParams = [];
+  if (excludeCab && excludeTanggal) {
+    syarat.push("NOT (dm.lini = 'DTF' AND dm.cab = ? AND dm.tanggal = ?)");
+    exclParams.push(excludeCab, excludeTanggal);
+  }
+  if (excludeLhk) {
+    syarat.push("NOT (dm.lini = 'CETAK' AND dm.lhk_nomor = ?)");
+    exclParams.push(excludeLhk);
+  }
+  const excl = syarat.length ? `AND ${syarat.join(" AND ")}` : "";
 
   const [[h]] = await conn.query(
     `SELECT IFNULL(SUM(dh.dmh_qty_hasil + dh.dmh_bs_afval), 0) AS hasil

@@ -62,6 +62,41 @@ const getLookupKaryawan = async (req, res) => {
   }
 };
 
+const getLookupMaklon = async (req, res) => {
+  try {
+    const data = await service.getLookupMaklon(
+      req.query.keyword,
+      req.query.page,
+      req.query.limit,
+      req.query.pabrik,
+      req.user,
+    );
+    res.status(200).json({ success: true, data });
+  } catch (error) {
+    kirimError(res, error, 400);
+  }
+};
+
+const getMaklonAutofill = async (req, res) => {
+  try {
+    const data = await service.getMaklonAutofill(
+      req.params.nomor,
+      req.query.pabrik,
+      req.query.lhk,
+      req.user,
+    );
+    res.status(200).json({ success: true, data });
+  } catch (error) {
+    kirimError(res, error, 400);
+  }
+};
+
+const dataSimpan = (hasil) => ({
+  Nomor: hasil.nomor,
+  Menunggu_Approval: hasil.menungguApproval,
+  Sj_Hasil_Maklon: hasil.sjHasilMaklon,
+});
+
 const create = async (req, res) => {
   try {
     const hasil = await service.createLhkCetak(req.body, req.user);
@@ -70,7 +105,7 @@ const create = async (req, res) => {
       message: hasil.menungguApproval
         ? "Berhasil disimpan. LHK menunggu approval SPV/Manager karena pemakaian kain melebihi kebutuhan"
         : "Berhasil disimpan",
-      data: { Nomor: hasil.nomor, Menunggu_Approval: hasil.menungguApproval },
+      data: dataSimpan(hasil),
     });
   } catch (error) {
     kirimError(res, error, 400);
@@ -89,7 +124,7 @@ const update = async (req, res) => {
       message: hasil.menungguApproval
         ? "Berhasil disimpan. LHK menunggu approval SPV/Manager karena pemakaian kain melebihi kebutuhan"
         : "Berhasil disimpan",
-      data: { Nomor: hasil.nomor, Menunggu_Approval: hasil.menungguApproval },
+      data: dataSimpan(hasil),
     });
   } catch (error) {
     kirimError(res, error, 400);
@@ -104,4 +139,6 @@ module.exports = {
   getLookupKaryawan,
   create,
   update,
+  getLookupMaklon,
+  getMaklonAutofill,
 };

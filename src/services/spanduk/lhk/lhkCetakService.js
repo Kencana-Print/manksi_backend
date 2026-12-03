@@ -131,6 +131,41 @@ const getKainLhkCetak = async (tglAwal, tglAkhir, user) => {
   return rows;
 };
 
+// Maklon yang diproses LHK Cetak pada periode: satu baris per item hasil
+const getMaklonLhkCetak = async (tglAwal, tglAkhir, user) => {
+  validasiPeriode(tglAwal, tglAkhir);
+  const cab = filterCabang(user, "h");
+
+  const query = `
+    SELECT dm.lhk_nomor AS Nomor,
+           dm.mkl_nomor AS Nomor_Maklon,
+           dm.kode_polos AS Kode_Polos,
+           bp.brg_nama AS Nama_Polos,
+           dm.qty_masuk AS Qty_Masuk,
+           dm.satuan AS Satuan,
+           dh.dmh_kode_hasil AS Kode_Hasil,
+           bh.brg_nama AS Nama_Hasil,
+           dh.dmh_qty_hasil AS Qty_Hasil,
+           dh.dmh_bs_afval AS Bs_Afval,
+           sh.sjm_nomor AS Nomor_Sj,
+           EXISTS(SELECT 1 FROM tmaklon_terima_dtl t
+                  WHERE t.mtd_sjmd_id = sd.sjmd_id) AS Diterima
+    FROM tdtf_maklon dm
+    JOIN ${T.hdr} h ON h.lch_nomor = dm.lhk_nomor
+    LEFT JOIN tgarmen_brg bp ON bp.brg_kode = dm.kode_polos
+    LEFT JOIN tdtf_maklon_hasil dh ON dh.dmh_dtf_maklon_id = dm.id
+    LEFT JOIN tgarmen_brg bh ON bh.brg_kode = dh.dmh_kode_hasil
+    LEFT JOIN tsj_maklon_dtl sd ON sd.sjmd_dtf_maklon_hasil_id = dh.id
+    LEFT JOIN tsj_maklon_hdr sh ON sh.sjm_nomor = sd.sjmd_sjm_nomor
+    WHERE dm.lini = 'CETAK'
+      AND h.lch_tanggal BETWEEN ? AND ?
+    ${cab.sql}
+    ORDER BY dm.lhk_nomor, dm.id, dh.id
+  `;
+  const [rows] = await db.query(query, [tglAwal, tglAkhir, ...cab.params]);
+  return rows;
+};
+
 // Hapus LHK: dtl_2 (rincian karyawan), dtl, lalu header, satu transaksi
 // berdasarkan nomor dari parameter (Delphi: tanpa transaksi)
 const deleteLhkCetak = async (nomor, user) => {
@@ -157,6 +192,15 @@ const deleteLhkCetak = async (nomor, user) => {
     }
     await pastikanLhkDiCabang(conn, no, user);
     await pastikanBelumDipakai(conn, no, user);
+    const [maklon] = await conn.query(
+      `SELECT 1 FROM tdtf_maklon WHERE lini = 'CETAK' AND lhk_nomor = ? LIMIT 1`,
+      [no],
+    );
+    if (maklon.length > 0) {
+      throw galat(
+        "LHK ini memuat Maklon dan SJ Hasil Maklon sudah dibuat, tidak bisa dihapus",
+      );
+    }
 
     await conn.query(`DELETE FROM ${T.kain} WHERE lck_lch_nomor = ?`, [no]);
     await conn.query(`DELETE FROM ${T.dtl2} WHERE lcd2_lch_nomor = ?`, [no]);
@@ -277,6 +321,7 @@ module.exports = {
   getBrowseLhkCetak,
   getDetailLhkCetak,
   getKainLhkCetak,
+  getMaklonLhkCetak,
   deleteLhkCetak,
   approveLhkCetak,
 };
