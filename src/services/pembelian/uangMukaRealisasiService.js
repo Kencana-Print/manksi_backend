@@ -571,13 +571,17 @@ const saveRealisasi = async (pumNomor, payload, user, opsi = {}) => {
       if (isAcc && ["BKK_P04", "INSENTIF", "PO_LAIN_LAIN"].includes(d.sumber)) {
         const [[src]] = await conn.query(
           `SELECT pumd_nomor_sumber, pumd_item_nourut, pumd_nama,
-                  pumd_satuan, pumd_nominal_sumber
+            pumd_satuan, pumd_qty, pumd_nominal_sumber
            FROM tpengajuan_uang_muka_dtl
            WHERE pumd_id = ? AND pumd_pum_nomor = ?`,
           [d.pumd_id, pumNomor],
         );
         if (!src) throw new Error("Baris pengajuan tidak ditemukan.");
         const nominal = Number(src.pumd_nominal_sumber) || 0;
+        // pumd_nominal_sumber = TOTAL baris. bond_nominal harus harga satuan,
+        // karena Penyelesaian menghitung total = qty x bond_nominal.
+        const qtyBaris = Number(src.pumd_qty) > 0 ? Number(src.pumd_qty) : 1;
+        const hargaSatuan = nominal / qtyBaris;
         let rekKode = "";
         let supKode = "";
         let supNama = "";
@@ -630,9 +634,9 @@ const saveRealisasi = async (pumNomor, payload, user, opsi = {}) => {
             nourut,
             src.pumd_nama || src.pumd_nomor_sumber,
             src.pumd_satuan || "",
-            Number(d.qty) || 1,
-            nominal,
-            Number(d.qty) || 1,
+            qtyBaris,
+            hargaSatuan,
+            qtyBaris,
             nominal,
             d.sumber,
             src.pumd_nomor_sumber,
