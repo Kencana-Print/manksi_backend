@@ -478,7 +478,8 @@ const getPrintData = async (nomor) => {
   const [rincian] = await db.query(
     `SELECT i.vdi_nota AS nota, d.pod_bhn_kode AS kode,
             IFNULL(b.Bhn_Name, '') AS nama, IFNULL(b.Bhn_satuan, '') AS satuan,
-            d.pod_Jumlah AS jumlah, i.vdi_nilai AS nilai
+            IF(i.vdi_jumlah > 0, i.vdi_jumlah, d.pod_Jumlah) AS jumlah,
+            i.vdi_nilai AS nilai
      FROM tvoucher_dtl_item i
      INNER JOIN tpo_dtl d
         ON d.pod_po_Nomor = i.vdi_nota AND d.pod_nourut = i.vdi_pod_nourut
