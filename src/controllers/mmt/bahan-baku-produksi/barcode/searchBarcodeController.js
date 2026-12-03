@@ -6,7 +6,7 @@ const searchService = require('../../../../services/mmt/bahan-baku-produksi/barc
  */
 exports.quickCheck = async (req, res) => {
     try {
-        const { barcode } = req.query;
+        const { barcode, gdg_kode } = req.query;
 
         // 1. Validasi Input
         if (!barcode) {
@@ -17,7 +17,7 @@ exports.quickCheck = async (req, res) => {
         }
 
         // 2. Panggil Service untuk cari di Master Stok
-        const data = await searchService.findBarcodeDetail(barcode);
+        const data = await searchService.findBarcodeDetail(barcode, gdg_kode);
         
         // 3. Cek apakah data ditemukan
         if (!data) {
