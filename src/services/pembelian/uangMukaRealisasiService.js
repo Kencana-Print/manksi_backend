@@ -637,7 +637,7 @@ const saveRealisasi = async (pumNomor, payload, user, opsi = {}) => {
             qtyBaris,
             hargaSatuan,
             qtyBaris,
-            nominal,
+            hargaSatuan,
             d.sumber,
             src.pumd_nomor_sumber,
             src.pumd_item_nourut,
