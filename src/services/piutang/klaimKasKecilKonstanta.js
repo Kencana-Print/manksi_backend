@@ -17,7 +17,17 @@ const KAS_KLAIM = [
   { rek: "A-112422", cabang: "P01", sup: "S0000039", jenis: "ATM" }, // PAK RATNO
   { rek: "A-112423", cabang: "P01", sup: "S0000040", jenis: "ATM" }, // MAS ILHAM
   // Laci Finance: tujuan klaim BKK Penyelesaian PD. Tanpa supplier (dibayar lewat BBK).
-  { rek: "A-111118", cabang: "P01", sup: "", jenis: "PC" },
+  // sumber memuat induk A-111101: BKK Purchasing (NISRINA) tgl 2-18 Nov 2026 masih
+  // dikreditkan ke induk sebelum laci dipisah (guard induk berlaku sejak 18 Nov).
+  // jugaKasbon: BKK kasbon lama pada induk ikut bisa diklaim.
+  {
+    rek: "A-111118",
+    cabang: "P01",
+    sup: "",
+    jenis: "PC",
+    jugaKasbon: true,
+    sumber: ["A-111118", "A-111101"],
+  },
   // Laci Finance P04 (CACA): tujuan klaim BKK Penyelesaian PD cabang P04.
   {
     rek: "A-111123",
