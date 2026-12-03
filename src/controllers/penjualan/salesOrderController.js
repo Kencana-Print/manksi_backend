@@ -1,5 +1,10 @@
 const service = require("../../services/penjualan/salesOrderService");
 
+const isCmo3User = (user) => {
+  const v = String(user?.flags?.cmo3 ?? "");
+  return v === "1" || v.toUpperCase() === "Y";
+};
+
 const getBrowse = async (req, res) => {
   try {
     const canLihatCus = Number(req.user?.flags?.lihatCus) === 1;
@@ -47,7 +52,7 @@ const deleteOrder = async (req, res) => {
       });
     }
 
-    await service.deleteOrder(req.params.nomor, req.user);
+    await service.deleteOrder(req.params.nomor, req.user, isCmo3User(req.user));
     res.json({ success: true, message: "Sales Order berhasil dihapus." });
   } catch (error) {
     res.status(400).json({ success: false, message: error.message });
@@ -58,7 +63,7 @@ const toggleClose = async (req, res) => {
   try {
     const { nomor } = req.params;
     const { alasan, isClose } = req.body;
-    await service.toggleStatus(nomor, alasan, isClose);
+    await service.toggleStatus(nomor, alasan, isClose, isCmo3User(req.user));
     res.json({
       success: true,
       message: `Status berhasil diubah ke ${isClose ? "Closed" : "Open"}.`,
@@ -165,7 +170,11 @@ const getPembatalanDetail = async (req, res) => {
 const ajukanPembatalan = async (req, res) => {
   try {
     const userKode = req.user?.kode || req.user?.user_kode || "";
-    const result = await service.ajukanPembatalan(req.body, userKode);
+    const result = await service.ajukanPembatalan(
+      req.body,
+      userKode,
+      isCmo3User(req.user),
+    );
     res.json({
       success: true,
       data: result,
@@ -200,7 +209,12 @@ const ajukanGantiQtyKain = async (req, res) => {
         .json({ success: false, message: "Nomor wajib diisi." });
     }
     const userKode = req.user?.kode || req.user?.user_kode || "";
-    const result = await service.ajukanGantiQtyKain(nomor, alasan, userKode);
+    const result = await service.ajukanGantiQtyKain(
+      nomor,
+      alasan,
+      userKode,
+      isCmo3User(req.user),
+    );
     res.json({
       success: true,
       data: result,
@@ -249,7 +263,12 @@ const getRevisiDetail = async (req, res) => {
 
 const saveRevisi = async (req, res) => {
   try {
-    await service.saveRevisi(req.params.nomor, req.body, req.user);
+    await service.saveRevisi(
+      req.params.nomor,
+      req.body,
+      req.user,
+      isCmo3User(req.user),
+    );
     res.json({ success: true, message: "Revisi SO berhasil disimpan." });
   } catch (error) {
     res.status(400).json({ success: false, message: error.message });

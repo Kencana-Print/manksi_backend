@@ -872,12 +872,25 @@ const saveData = async (payload, user) => {
       ]);
     } else {
       const [existingRows] = await conn.query(
-        `SELECT so_acc_customer, so_cmo, so_harga, so_hargariil, so_hargafee,
+        `SELECT so_divisi, so_acc_customer, so_cmo, so_harga, so_hargariil, so_hargafee,
                 so_pen_nomor, so_pen_id
          FROM tsalesorder WHERE so_nomor = ?`,
         [nomor],
       );
       const existingData = existingRows[0] || {};
+
+      // Kunci divisi 3 (Kaosan): SO yang sudah di-approve CMO hanya bisa diubah CMO
+      const flagCmo3 = String(user?.flags?.cmo3 ?? "");
+      const isCmo3 = flagCmo3 === "1" || flagCmo3.toUpperCase() === "Y";
+      if (
+        !isCmo3 &&
+        String(existingData.so_divisi || "").charAt(0) === "3" &&
+        String(existingData.so_cmo || "").trim() !== ""
+      ) {
+        throw new Error(
+          "SO divisi Kaosan yang sudah di-approve CMO hanya bisa diubah oleh CMO.",
+        );
+      }
 
       // ← tempel di sini, tepat di bawah existingData
       penLama = {

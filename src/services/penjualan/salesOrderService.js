@@ -18,6 +18,41 @@ const resolveSoLocation = async (nomor) => {
   return rows[0]?.src || null;
 };
 
+// ============================================================
+// LOCK SO KAOSAN SETELAH APPROVE CMO
+// SO divisi 3 yang sudah di-approve CMO (so_cmo / spk_cmo terisi)
+// hanya boleh diubah oleh CMO divisi 3 (isCmo3). Berlaku juga untuk
+// SO lama di tspk. isCmo3 default false → gagal tertutup (diblok).
+// ============================================================
+const pastikanSoBolehDiubah = async (nomor, isCmo3 = false) => {
+  if (isCmo3 === true) return;
+
+  const loc = await resolveSoLocation(nomor);
+  if (!loc) return; // "tidak ditemukan" ditangani caller
+
+  const [rows] =
+    loc === "new"
+      ? await db.query(
+          `SELECT so_divisi AS divisi, so_cmo AS cmo FROM tsalesorder WHERE so_nomor = ?`,
+          [nomor],
+        )
+      : await db.query(
+          `SELECT spk_divisi AS divisi, spk_cmo AS cmo FROM tspk WHERE spk_nomor = ?`,
+          [nomor],
+        );
+  const r = rows[0];
+  if (!r) return;
+
+  if (
+    String(r.divisi || "").charAt(0) === "3" &&
+    String(r.cmo || "").trim() !== ""
+  ) {
+    throw new Error(
+      "SO divisi Kaosan yang sudah di-approve CMO hanya bisa diubah oleh CMO.",
+    );
+  }
+};
+
 const isValidDateStr = (s) => {
   if (typeof s !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
   const d = new Date(s);
@@ -144,6 +179,7 @@ const getBrowseList = async (filters) => {
         y.spk_cmo_tanggal AS TglApproveCmo,
         y.spk_tanggal AS Tanggal, y.spk_dateline AS Dateline,
         y.spk_statuskerja AS Kepentingan, v.divisi AS Divisi,
+        IF(LEFT(y.spk_divisi, 1) = '3' AND IFNULL(y.spk_cmo, '') <> '', 1, 0) AS KunciCmo,
         y.spk_cus_kode AS KodeCustomer, ${custNameCol}
         y.spk_nama AS Nama, y.spk_ukuran AS Ukuran,
         y.spk_cab AS Cab, TRIM(y.spk_workshop) AS Workshop,
@@ -352,9 +388,10 @@ const getSizes = async (nomor) => {
 };
 
 // --- DELETE SALES ORDER ---
-const deleteOrder = async (nomor, userDetails) => {
+const deleteOrder = async (nomor, userDetails, isCmo3 = false) => {
   const loc = await resolveSoLocation(nomor);
   if (!loc) throw new Error("Data tidak ditemukan.");
+  await pastikanSoBolehDiubah(nomor, isCmo3);
 
   const table = loc === "new" ? "tsalesorder" : "tspk";
   const prefix = loc === "new" ? "so_" : "spk_";
@@ -414,9 +451,10 @@ const deleteOrder = async (nomor, userDetails) => {
 };
 
 // --- TOGGLE CLOSE ---
-const toggleStatus = async (nomor, alasan, isClose) => {
+const toggleStatus = async (nomor, alasan, isClose, isCmo3 = false) => {
   const loc = await resolveSoLocation(nomor);
   if (!loc) throw new Error("Data tidak ditemukan.");
+  await pastikanSoBolehDiubah(nomor, isCmo3);
   const statusBit = isClose ? 1 : 0;
 
   if (loc === "new") {
@@ -752,7 +790,7 @@ const getMaxNomorBatal = async (spkNomor, conn) => {
 };
 
 // AJUKAN PEMBATALAN — sesuai Delphi simpandata() cabang APV=false ✅
-const ajukanPembatalan = async (payload, userKode) => {
+const ajukanPembatalan = async (payload, userKode, isCmo3 = false) => {
   const {
     spkNomor,
     tanggal,
@@ -781,6 +819,7 @@ const ajukanPembatalan = async (payload, userKode) => {
   } = payload;
 
   if (!spkNomor) throw new Error("Nomor SPK/SO wajib diisi.");
+  await pastikanSoBolehDiubah(spkNomor, isCmo3);
   const y = (v) => (v ? "Y" : "N");
 
   const conn = await db.getConnection();
@@ -887,11 +926,12 @@ const getGantiQtyKainStatus = async (nomor) => {
 
 // AJUKAN GANTI QTY/KAIN — sesuai Delphi btnSimpanClick cabang
 // "Pengajuan Ganti Qty dan Jeni Kain" ✅
-const ajukanGantiQtyKain = async (nomor, alasan, userKode) => {
+const ajukanGantiQtyKain = async (nomor, alasan, userKode, isCmo3 = false) => {
   if (!alasan?.trim()) throw new Error("Alasan harus diisi.");
 
   const loc = await resolveSoLocation(nomor);
   if (!loc) throw new Error("Data SPK/SO tidak ditemukan.");
+  await pastikanSoBolehDiubah(nomor, isCmo3);
 
   const [header] =
     loc === "new"
@@ -1222,7 +1262,7 @@ const requestRevisiPin = async (
 
 // --- SIMPAN REVISI SO — update tsalesorder/tspk (mana yang jadi
 // lokasi fisik SO ini) DAN sinkron ke SPK PPIC turunannya ---
-const saveRevisi = async (nomor, payload, user) => {
+const saveRevisi = async (nomor, payload, user, isCmo3 = false) => {
   const {
     nomorPo,
     tglPo,
@@ -1240,6 +1280,7 @@ const saveRevisi = async (nomor, payload, user) => {
 
   const loc = await resolveSoLocation(nomor);
   if (!loc) throw new Error("Data SO tidak ditemukan.");
+  await pastikanSoBolehDiubah(nomor, isCmo3);
 
   const [[ppic]] = await db.query(
     `SELECT spk_nomor FROM tspk WHERE spk_so_ref = ? AND spk_is_so = 0 LIMIT 1`,
@@ -1483,6 +1524,7 @@ module.exports = {
   getPendingDesigns,
   updateDesignStatus,
   resolveSoLocation,
+  pastikanSoBolehDiubah,
   getPembatalanDetail,
   ajukanPembatalan,
   getGantiQtyKainStatus,

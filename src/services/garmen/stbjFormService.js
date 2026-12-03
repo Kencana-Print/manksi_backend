@@ -39,6 +39,71 @@ const pastikanSemuaSpk = async (q, daftar) => {
 };
 
 // ─────────────────────────────────────────────────────────
+// LOCK BACKDATE STBJ WH003
+// Tanggal STBJ tidak boleh sebelum tanggal pengkolian (tpacking) terbaru
+// di STBJ itu, dan tidak boleh melewati hari ini.
+// Baris tanpa packing (+SPK / +SPG) tidak ikut dicek.
+// ─────────────────────────────────────────────────────────
+const hariIniJakarta = () =>
+  new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Jakarta" });
+
+// 'YYYY-MM-DD HH:mm:ss' -> 'DD-MM-YYYY HH:mm'
+const fmtTglWaktu = (s) => {
+  const m = /^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2})/.exec(s || "");
+  return m ? `${m[3]}-${m[2]}-${m[1]} ${m[4]}:${m[5]}` : s || "";
+};
+
+const validasiTanggalBackdate = async (
+  conn,
+  { tanggal, isNew, nomor, packings },
+) => {
+  const tgl = String(tanggal).slice(0, 10);
+  const unik = [
+    ...new Set(packings.map((p) => String(p || "").trim()).filter(Boolean)),
+  ];
+  if (!unik.length) return;
+
+  let tanggalBerubah = true;
+  let dicek = unik;
+
+  if (!isNew) {
+    const [[lama]] = await conn.query(
+      `SELECT DATE_FORMAT(stbj_tanggal, '%Y-%m-%d') AS tgl
+       FROM tstbj_hdr WHERE stbj_nomor = ?`,
+      [nomor],
+    );
+    const [packingLama] = await conn.query(
+      `SELECT DISTINCT stbjd_packing AS p
+       FROM tstbj_dtl
+       WHERE stbjd_stbj_nomor = ? AND stbjd_packing <> ''`,
+      [nomor],
+    );
+    const setLama = new Set(packingLama.map((r) => r.p));
+    tanggalBerubah = !lama || lama.tgl !== tgl;
+    // Tanggal tidak diubah: hanya packing baru yang dicek batas bawahnya
+    if (!tanggalBerubah) dicek = unik.filter((p) => !setLama.has(p));
+  }
+
+  if (tanggalBerubah && tgl > hariIniJakarta()) {
+    throw new Error("Tanggal STBJ tidak boleh melebihi hari ini.");
+  }
+  if (!dicek.length) return;
+
+  const [[acuan]] = await conn.query(
+    `SELECT DATE_FORMAT(MAX(created_at), '%Y-%m-%d') AS tgl,
+            DATE_FORMAT(MAX(created_at), '%Y-%m-%d %H:%i:%s') AS tgl_waktu
+     FROM retail.tpacking
+     WHERE pack_nomor IN (?)`,
+    [dicek],
+  );
+  if (acuan?.tgl && tgl < acuan.tgl) {
+    throw new Error(
+      `Tanggal STBJ (${tgl.split("-").reverse().join("-")}) tidak boleh sebelum tanggal pengkolian ${fmtTglWaktu(acuan.tgl_waktu)}.`,
+    );
+  }
+};
+
+// ─────────────────────────────────────────────────────────
 // GET BY NOMOR (untuk form edit)
 // Sesuai Delphi loaddataall
 // ─────────────────────────────────────────────────────────
@@ -377,9 +442,11 @@ const getSpgDetail = async (spgNomor, excludeNomor = "") => {
 const getPackingAvailable = async () => {
   const [rows] = await db.query(
     `SELECT DISTINCT y.nomor, y.spk, y.spk_nama, y.spk_ukuran, y.spk_jumlah,
-            y.size, y.qtyorder, y.jml
+            y.size, y.qtyorder, y.jml,
+            DATE_FORMAT(y.tgl_packing, '%Y-%m-%d %H:%i:%s') AS tgl_packing
      FROM (
        SELECT h.pack_nomor nomor, h.pack_spk_nomor spk,
+              h.created_at tgl_packing,
               s.spk_nama, s.spk_ukuran, s.spk_jumlah,
               k.spkd_ukuran size, k.spkd_qtyorder qtyorder,
               IFNULL((
@@ -431,7 +498,8 @@ const getPackingDetail = async (packNomor, excludeNomor = "") => {
     `SELECT h.pack_nomor nomor, h.pack_spk_nomor spk,
             s.spk_nama, s.spk_ukuran, s.spk_jumlah,
             k.spkd_ukuran size, k.spkd_qtyorder qtyorder,
-            IFNULL(SUM(d.packd_qty), 0) jml
+            IFNULL(SUM(d.packd_qty), 0) jml,
+            DATE_FORMAT(MAX(h.created_at), '%Y-%m-%d %H:%i:%s') AS tgl_packing
      FROM retail.tpacking h
      LEFT JOIN tspk s ON s.spk_nomor = h.pack_spk_nomor
      LEFT JOIN tspk_dc k ON k.spkd_nomor = h.pack_spk_nomor
@@ -464,6 +532,7 @@ const getPackingDetail = async (packNomor, excludeNomor = "") => {
     );
     result.push({
       Packing: r.nomor,
+      TglPacking: r.tgl_packing || "",
       SpkNomor: r.spk,
       NamaSpk: r.spk_nama,
       Ukuran: r.spk_ukuran,
@@ -602,6 +671,15 @@ const save = async (data, userKode, isNew, perangkat = "") => {
           );
         }
       }
+    }
+
+    if (GudangKode === "WH003") {
+      await validasiTanggalBackdate(conn, {
+        tanggal: Tanggal,
+        isNew,
+        nomor: data.Nomor,
+        packings: validDetail.map((r) => r.Packing),
+      });
     }
 
     let nomor = isNew ? await generateNomor(Tanggal, conn) : data.Nomor;
@@ -753,16 +831,26 @@ const getDataCetak = async (nomor) => {
   if (!hdr) throw new Error("Data tidak ditemukan.");
 
   const [dtl] = await db.query(
-    `SELECT d.stbjd_packing, d.stbjd_spk_nomor,
-            IFNULL(s.spk_nama, i.spgi_nama) AS spk_nama,
-            s.spk_ukuran, s.spk_jumlah, d.stbjd_size,
-            IFNULL(z.spks_qty, 0) AS qtyorder,
-            d.stbjd_jumlah, d.stbjd_koli, d.stbjd_keterangan
+    `SELECT
+       d.stbjd_packing     AS Packing,
+       DATE_FORMAT(pk.created_at, '%Y-%m-%d %H:%i:%s') AS TglPacking,
+       d.stbjd_spk_nomor   AS SpkNomor,
+       IFNULL(s.spk_nama, i.spgi_nama) AS NamaSpk,
+       s.spk_ukuran        AS Ukuran,
+       s.spk_jumlah        AS TotalOrder,
+       d.stbjd_size        AS Size,
+       IFNULL(z.spks_qty, 0) AS QtyOrder,
+       d.stbjd_jumlah      AS Jumlah,
+       d.stbjd_koli        AS Koli,
+       d.stbjd_keterangan  AS Keterangan
      FROM tstbj_dtl d
+     LEFT JOIN retail.tpacking pk
+       ON pk.pack_nomor = d.stbjd_packing AND d.stbjd_packing <> ''
      LEFT JOIN tspk s ON s.spk_nomor = d.stbjd_spk_nomor
-     LEFT JOIN tspk_gudangitem i ON i.spgi_spk = d.stbjd_spk_nomor
      LEFT JOIN tspk_size z
-       ON z.spks_nomor = d.stbjd_spk_nomor AND z.spks_size = d.stbjd_size
+       ON z.spks_nomor = d.stbjd_spk_nomor
+       AND z.spks_size = d.stbjd_size
+     LEFT JOIN tspk_gudangitem i ON i.spgi_spk = d.stbjd_spk_nomor
      WHERE d.stbjd_stbj_nomor = ?
      ORDER BY d.stbjd_spk_nomor, d.stbjd_size`,
     [nomor],
@@ -802,7 +890,7 @@ const searchPacking = async (q = "") => {
   const [rows] = await db.query(
     `SELECT DISTINCT h.pack_nomor AS Nomor, h.pack_spk_nomor AS SpkNomor,
             s.spk_nama AS NamaSpk,
-            DATE_FORMAT(h.pack_tanggal, '%d-%m-%Y') AS Tanggal
+            DATE_FORMAT(h.created_at, '%d-%m-%Y %H:%i') AS Tanggal
      FROM retail.tpacking h
      LEFT JOIN tspk s ON s.spk_nomor = h.pack_spk_nomor
      WHERE h.pack_nostbj IS NULL
