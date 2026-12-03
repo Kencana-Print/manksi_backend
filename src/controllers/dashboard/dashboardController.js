@@ -1330,6 +1330,43 @@ const getPpicOutstandingSpk = async (req, res) => {
   }
 };
 
+const getPoKomitmenKirimSummary = async (req, res) => {
+  try {
+    const { hari } = req.query;
+    const data = await service.getPoKomitmenKirimSummary(req.user, { hari });
+    res.status(200).json({
+      success: true,
+      data: data ?? {
+        jmlPo: 0,
+        jmlBaris: 0,
+        belumDatang: 0,
+        parsial: 0,
+        terlambat: 0,
+      },
+    });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+const getPoKomitmenKirimList = async (req, res) => {
+  try {
+    const { hari } = req.query;
+    const limit = Math.min(Math.max(parseInt(req.query.limit) || 20, 1), 200);
+    const offset = Math.max(parseInt(req.query.offset) || 0, 0);
+    const data = await service.getPoKomitmenKirimList(req.user, {
+      hari,
+      limit,
+      offset,
+    });
+    res
+      .status(200)
+      .json({ success: true, data: data ?? { items: [], total: 0 } });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
 module.exports = {
   getSpkUrgent,
   getSaldoKas,
@@ -1432,4 +1469,6 @@ module.exports = {
   setStatusOutstandingBeli,
   setProgressOutstandingBeli,
   getPpicOutstandingSpk,
+  getPoKomitmenKirimSummary,
+  getPoKomitmenKirimList,
 };
