@@ -277,10 +277,6 @@ const saveData = async (payload, user) => {
     const isEdit = !!nomor;
     const { jenis, tanggal, noMinta, spk, mka, keterangan, cabMinta } = payload;
     const tglTrs = new Date(tanggal);
-    const dateModified = new Date()
-      .toISOString()
-      .slice(0, 19)
-      .replace("T", " ");
     const userCabang = user.cabang;
     let pinInfo = { status: "MINTA", urut: 0 };
 
@@ -328,40 +324,30 @@ const saveData = async (payload, user) => {
     if (isEdit) {
       await conn.query(
         `UPDATE tgarmenrealisasi_hdr SET 
-         re_tanggal=?, re_minta=?, re_keterangan=?, re_spk_nomor=?, date_modified=?, user_modified=?
+          re_tanggal=?, re_minta=?, re_keterangan=?, re_spk_nomor=?, date_modified=NOW(), user_modified=?
          WHERE re_nomor=?`,
-        [
-          tanggal,
-          noMinta,
-          keterangan || "",
-          spk || "",
-          dateModified,
-          user.kode,
-          nomor,
-        ],
+        [tanggal, noMinta, keterangan || "", spk || "", user.kode, nomor],
       );
     } else {
       nomor = await generateNomor(jenis, tanggal, conn);
 
-      const autoApprove =
-        jenis === "SPAREPART" && userCabang === cabMinta ? new Date() : null;
+      const autoApprove = jenis === "SPAREPART" && userCabang === cabMinta;
 
       await conn.query(
         `INSERT INTO tgarmenrealisasi_hdr 
          (re_jenis, re_nomor, re_tanggal, re_apv, re_minta, re_keterangan, re_spk_nomor, re_mka, re_cab, re_bagian, date_create, user_create)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         VALUES (?, ?, ?, IF(?, NOW(), NULL), ?, ?, ?, ?, ?, ?, NOW(), ?)`,
         [
           jenis,
           nomor,
           tanggal,
-          autoApprove,
+          autoApprove ? 1 : 0,
           noMinta,
           keterangan || "",
           spk || "",
           mka || "",
           userCabang,
           user.bagian,
-          dateModified,
           user.kode,
         ],
       );
