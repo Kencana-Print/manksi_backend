@@ -707,7 +707,9 @@ const updateLhkAfdruk = async (nomor, body, user) => {
     await cekTutupBuku(data.tanggal);
 
     await pastikanLhkDiCabang(conn, no, user);
-    await pastikanBelumDipakai(conn, no, user);
+    const catat = await pastikanBelumDipakai(conn, no, user, {
+      ubah: true,
+    });
     await pastikanPabrik(conn, data.pabrik);
     await validasiSumberBaris(conn, data.baris, user);
     await pastikanRantaiLhk(conn, {
@@ -761,6 +763,7 @@ const updateLhkAfdruk = async (nomor, body, user) => {
       petaBahan,
       bolehPotongStok(data.tanggal, lhkLama),
     );
+    await catat.selesai();
 
     await conn.commit();
     return no;

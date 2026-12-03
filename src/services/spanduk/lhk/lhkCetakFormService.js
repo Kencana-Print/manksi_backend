@@ -23,6 +23,10 @@ const {
   pastikanPabrik,
 } = require("./lhkCetakShared");
 const { pastikanRantaiLhk } = require("./lhkGerbangRantai");
+const dtfService = require("../../garmen/lhkSoDtfFormService");
+const sjHasilMakloonService = require("../../garmen/sjHasilMakloonService");
+const { recomputeStatus } = require("../../garmen/maklonStatusService");
+const { getProgress } = require("../../garmen/maklonProgressService");
 
 const PREFIX_NOMOR = "LHK-C";
 const NOMOR_LOCK = "lhk_cetak_nomor";
@@ -59,6 +63,23 @@ const meter = (v, label) => {
   }
   return n;
 };
+
+// Angka tidak negatif dengan batas desimal; positif=true berarti harus > 0
+const desimal = (v, label, maks, positif = false) => {
+  const s = teks(v);
+  if (s === "") {
+    if (positif) throw galat(`${label} harus lebih dari 0`);
+    return 0;
+  }
+  if (!new RegExp(`^\\d+(\\.\\d{1,${maks}})?$`).test(s)) {
+    throw galat(`${label} harus angka tidak negatif, maksimal ${maks} desimal`);
+  }
+  const n = Number(s);
+  if (positif && n <= 0) throw galat(`${label} harus lebih dari 0`);
+  if (n > 999999999999) throw galat(`${label} terlalu besar`);
+  return n;
+};
+const bulat3 = (n) => Math.round(n * 1000) / 1000;
 
 // Lokasi dikunci ke cabang user (kecuali superadmin)
 const pastikanLokasiUser = (pabrik, user) => {
@@ -185,7 +206,7 @@ const cekDobelSesi = async (q, tanggal, sesi, niks, nomorSendiri) => {
 // Body: { Tanggal, Kode_Pabrik, Sesi, Kar_Borongan, Kar_Harian,
 //         Detail: [{ Nomor_SPK, Qty_Cetak, Jml_Plangkan }],
 //         Karyawan: [{ Nik }] },
-//         Kain: [{ Kode_Bahan, Qty_Meter }]
+//         Kain: [{ Nomor_SPK, Kode_Bahan, Qty_Meter }] (kain menempel per SPK/MAP)
 // Jam kerja dan lembur TIDAK diterima dari client; dihitung server dari absensi.
 const siapkanData = (body = {}) => {
   const tanggal = parseTanggal(body.Tanggal);
@@ -207,8 +228,9 @@ const siapkanData = (body = {}) => {
   const karHarian = bilangan(body.Kar_Harian, "Karyawan harian");
 
   const detail = Array.isArray(body.Detail) ? body.Detail : [];
-  if (detail.length === 0) {
-    throw galat("Minimal satu baris SPK/MAP harus diisi");
+  const daftarMaklon = Array.isArray(body.Maklon) ? body.Maklon : [];
+  if (detail.length === 0 && daftarMaklon.length === 0) {
+    throw galat("Minimal satu baris SPK/MAP atau Maklon harus diisi");
   }
   const sudahSpk = new Set();
   const baris = detail.map((d, i) => {
@@ -254,6 +276,9 @@ const siapkanData = (body = {}) => {
     return { nik };
   });
 
+  // Kain menempel per SPK/MAP. Klien lama tanpa Nomor_SPK diterima hanya
+  // bila LHK memuat tepat satu baris SPK/MAP.
+  const petaSpkBaris = new Map(baris.map((b) => [norm(b.spk), b.spk]));
   const daftarKain = Array.isArray(body.Kain) ? body.Kain : [];
   const sudahKain = new Set();
   const kain = daftarKain.map((k, i) => {
@@ -262,11 +287,82 @@ const siapkanData = (body = {}) => {
     if (!kode.startsWith("SB")) {
       throw galat(`Kain ${n}: kode bahan tidak valid`);
     }
-    if (sudahKain.has(kode)) {
-      throw galat(`Kain ${n}: bahan ${kode} muncul lebih dari sekali`);
+    let spkKain = teks(k?.Nomor_SPK);
+    if (!spkKain && baris.length === 1) {
+      spkKain = baris[0].spk;
     }
-    sudahKain.add(kode);
-    return { kode, qty: meter(k.Qty_Meter, `Kain ${n}: qty`) };
+    if (!spkKain) {
+      throw galat(`Kain ${n}: nomor SPK/MAP wajib diisi`);
+    }
+    const spk = petaSpkBaris.get(norm(spkKain));
+    if (!spk) {
+      throw galat(`Kain ${n}: SPK/MAP ${spkKain} tidak ada di baris LHK`);
+    }
+    const kunciKain = `${spk}|${kode}`;
+    if (sudahKain.has(kunciKain)) {
+      throw galat(`Kain ${n}: bahan ${kode} sudah ada untuk SPK/MAP ${spk}`);
+    }
+    sudahKain.add(kunciKain);
+    return { spk, kode, qty: meter(k.Qty_Meter, `Kain ${n}: qty`) };
+  });
+
+  const sudahMkl = new Set();
+  const maklon = daftarMaklon.map((m, i) => {
+    const n = i + 1;
+    const mkl = teks(m?.Nomor_Maklon);
+    if (!mkl) throw galat(`Maklon ${n}: nomor Maklon wajib diisi`);
+    if (mkl.length > 20)
+      throw galat(`Maklon ${n}: nomor Maklon maksimal 20 karakter`);
+    const polos = teks(m?.Kode_Polos);
+    if (!polos) throw galat(`Maklon ${n}: bahan polos wajib diisi`);
+    if (polos.length > 20)
+      throw galat(`Maklon ${n}: kode polos maksimal 20 karakter`);
+    const kunci = `${norm(mkl)}|${norm(polos)}`;
+    if (sudahMkl.has(kunci)) {
+      throw galat(`Maklon ${n}: ${mkl} / ${polos} sudah ada di baris lain`);
+    }
+    sudahMkl.add(kunci);
+
+    const hasilRaw = Array.isArray(m?.Hasil) ? m.Hasil : [];
+    if (hasilRaw.length === 0) {
+      throw galat(`Maklon ${n}: minimal satu item hasil harus diisi`);
+    }
+    const hasil = hasilRaw.map((h, j) => {
+      const kode = teks(h?.Kode_Hasil);
+      if (!kode)
+        throw galat(`Maklon ${n} hasil ${j + 1}: item hasil wajib diisi`);
+      if (kode.length > 30)
+        throw galat(`Maklon ${n} hasil ${j + 1}: kode maksimal 30 karakter`);
+      const qty = desimal(
+        h?.Qty_Hasil,
+        `Maklon ${n} hasil ${j + 1}: qty hasil`,
+        2,
+      );
+      const bs = desimal(
+        h?.Bs_Afval,
+        `Maklon ${n} hasil ${j + 1}: BS/afval`,
+        2,
+      );
+      if (qty <= 0 && bs <= 0) {
+        throw galat(
+          `Maklon ${n} hasil ${j + 1}: qty hasil atau BS/afval harus diisi`,
+        );
+      }
+      const id = h?.Id ? Number(h.Id) : null;
+      if (id !== null && !Number.isInteger(id)) {
+        throw galat(`Maklon ${n} hasil ${j + 1}: id tidak valid`);
+      }
+      return { id, kode, qty, bs };
+    });
+
+    return {
+      mkl,
+      polos,
+      qtyMasuk: desimal(m?.Qty_Masuk, `Maklon ${n}: qty masuk`, 3, true),
+      satuan: teks(m?.Satuan).slice(0, 10),
+      ket: teks(m?.Keterangan).slice(0, 200),
+      hasil,
+    };
   });
 
   return {
@@ -278,10 +374,14 @@ const siapkanData = (body = {}) => {
     baris,
     karyawan,
     kain,
+    maklon,
   };
 };
 
 const validasiSumberBaris = async (q, baris, user) => {
+  if (baris.length === 0) {
+    return new Map();
+  }
   const peta = await ambilInfoSpk(
     q,
     baris.map((b) => b.spk),
@@ -340,6 +440,17 @@ const validasiKain = async (q, kain, nomorLhk) => {
   const salah = kain.find((k) => !ada.has(k.kode));
   if (salah) {
     throw galat(`Bahan ${salah.kode} bukan bahan Spanduk yang aktif`);
+  }
+};
+
+// LHK baru: tiap SPK/MAP di LHK wajib punya minimal satu baris kain
+const pastikanKainPerSpk = (data) => {
+  const adaKain = new Set(data.kain.map((k) => norm(k.spk)));
+  const tanpaKain = data.baris.find((b) => !adaKain.has(norm(b.spk)));
+  if (tanpaKain) {
+    throw galat(
+      `SPK/MAP ${tanpaKain.spk}: minimal satu baris kain harus diisi`,
+    );
   }
 };
 
@@ -413,12 +524,14 @@ const simpanDetail = async (
   }
   await conn.query(`DELETE FROM ${T.dtl} WHERE lcd_lch_nomor = ?`, [nomor]);
 
-  await conn.query(
-    `INSERT INTO ${T.dtl}
-       (lcd_lch_nomor, lcd_spk_nomor, lcd_qty_cetak, lcd_qty_plangkan)
-     VALUES ?`,
-    [data.baris.map((b) => [nomor, b.spk, b.qtyCetak, b.plangkan])],
-  );
+  if (data.baris.length > 0) {
+    await conn.query(
+      `INSERT INTO ${T.dtl}
+         (lcd_lch_nomor, lcd_spk_nomor, lcd_qty_cetak, lcd_qty_plangkan)
+       VALUES ?`,
+      [data.baris.map((b) => [nomor, b.spk, b.qtyCetak, b.plangkan])],
+    );
+  }
 
   if (tulisKaryawan && data.karyawan.length > 0) {
     await conn.query(
@@ -447,9 +560,10 @@ const simpanDetail = async (
     await conn.query(`DELETE FROM ${T.kain} WHERE lck_lch_nomor = ?`, [nomor]);
     if (data.kain.length > 0) {
       await conn.query(
-        `INSERT INTO ${T.kain} (lck_lch_nomor, lck_brg_kode, lck_qty_meter)
+        `INSERT INTO ${T.kain}
+           (lck_lch_nomor, lck_spk_nomor, lck_brg_kode, lck_qty_meter)
          VALUES ?`,
-        [data.kain.map((k) => [nomor, k.kode, k.qty])],
+        [data.kain.map((k) => [nomor, k.spk, k.kode, k.qty])],
       );
     }
   }
@@ -469,6 +583,271 @@ const buatNomor = async (conn, tanggalStr) => {
     throw galat("Nomor LHK bulan ini sudah mencapai batas (9999)");
   }
   return `${prefix}${String(next).padStart(4, "0")}`;
+};
+
+// Maklon yang dipanggil harus bertujuan ke lokasi LHK, sudah dikirim, dan qty masuk
+// tidak melebihi sisa polos terkirim per bahan. Header Maklon dikunci agar dua LHK
+// yang menyimpan bersamaan tidak sama-sama lolos.
+const validasiMaklon = async (conn, data, nomorLhk) => {
+  if (data.maklon.length === 0) {
+    return;
+  }
+  const daftarMkl = [...new Set(data.maklon.map((m) => m.mkl))].sort();
+  const [hdr] = await conn.query(
+    `SELECT mkl_nomor, mkl_cab_tujuan, mkl_status
+     FROM tmaklon_hdr WHERE mkl_nomor IN (?) ORDER BY mkl_nomor FOR UPDATE`,
+    [daftarMkl],
+  );
+  const petaHdr = new Map(hdr.map((h) => [norm(h.mkl_nomor), h]));
+
+  let sudahAda = new Set();
+  if (nomorLhk) {
+    const [lama] = await conn.query(
+      `SELECT mkl_nomor, kode_polos FROM tdtf_maklon
+       WHERE lini = 'CETAK' AND lhk_nomor = ?`,
+      [nomorLhk],
+    );
+    sudahAda = new Set(
+      lama.map((l) => `${norm(l.mkl_nomor)}|${norm(l.kode_polos)}`),
+    );
+  }
+
+  for (const m of data.maklon) {
+    const h = petaHdr.get(norm(m.mkl));
+    if (!h) {
+      throw galat(`Maklon ${m.mkl} tidak ditemukan`);
+    }
+    if (norm(h.mkl_cab_tujuan) !== norm(data.pabrik)) {
+      throw galat(
+        `Maklon ${m.mkl} bertujuan ke ${h.mkl_cab_tujuan}, bukan lokasi LHK (${data.pabrik})`,
+      );
+    }
+    if (h.mkl_status === "DRAFT") {
+      throw galat(`Maklon ${m.mkl} belum dikirim (status DRAFT)`);
+    }
+
+    const [[d]] = await conn.query(
+      `SELECT mkld_qty_sudah_kirim AS kirim FROM tmaklon_dtl
+       WHERE mkld_mkl_nomor = ? AND mkld_kode_polos = ? LIMIT 1`,
+      [m.mkl, m.polos],
+    );
+    if (!d) {
+      throw galat(`Bahan polos ${m.polos} tidak ada di Maklon ${m.mkl}`);
+    }
+    const [[lain]] = await conn.query(
+      `SELECT IFNULL(SUM(qty_masuk), 0) AS masuk FROM tdtf_maklon
+       WHERE mkl_nomor = ? AND kode_polos = ?
+         AND NOT (lini = 'CETAK' AND lhk_nomor = ?)`,
+      [m.mkl, m.polos, nomorLhk],
+    );
+    const sisa = bulat3(Number(d.kirim) - Number(lain.masuk));
+    if (m.qtyMasuk > sisa + 0.0001) {
+      throw galat(
+        `Maklon ${m.mkl} / ${m.polos}: qty masuk ${m.qtyMasuk} melebihi sisa polos terkirim (${sisa})`,
+      );
+    }
+
+    const samaDenganPolos = m.hasil.find((h) => norm(h.kode) === norm(m.polos));
+    if (samaDenganPolos) {
+      throw galat(
+        `Maklon ${m.mkl}: item hasil ${samaDenganPolos.kode} tidak boleh sama dengan bahan polos`,
+      );
+    }
+
+    if (!sudahAda.has(`${norm(m.mkl)}|${norm(m.polos)}`)) {
+      const prog = await getProgress(m.mkl, { conn, excludeLhk: nomorLhk });
+      if (prog.selesai) {
+        throw galat(
+          `Maklon ${m.mkl} sudah terpenuhi sesuai rencana (${prog.hasil}/${prog.rencana})`,
+        );
+      }
+    }
+  }
+
+  const kodeHasil = [
+    ...new Set(data.maklon.flatMap((m) => m.hasil.map((h) => h.kode))),
+  ];
+  const [ada] = await conn.query(
+    `SELECT brg_kode FROM tgarmen_brg WHERE brg_kode IN (?)`,
+    [kodeHasil],
+  );
+  const adaSet = new Set(ada.map((r) => norm(r.brg_kode)));
+  const salah = kodeHasil.find((k) => !adaSet.has(norm(k)));
+  if (salah) {
+    throw galat(`Item hasil ${salah} tidak ada di master barang`);
+  }
+};
+
+// Stok polos keluar dari lokasi LHK sebesar qty masuk (referensi = nomor LHK).
+// Ditulis ulang tiap simpan; polos free-text tidak punya stok.
+const terapkanStokPolos = async (conn, nomor, data) => {
+  await conn.query(
+    `DELETE FROM tmasterstok_acc
+     WHERE mst_noreferensi = ? AND mst_ket = 'MAKLON POLOS'`,
+    [nomor],
+  );
+  const perKode = new Map();
+  for (const m of data.maklon) {
+    const [[d]] = await conn.query(
+      `SELECT mkld_is_freetext AS ft FROM tmaklon_dtl
+       WHERE mkld_mkl_nomor = ? AND mkld_kode_polos = ? LIMIT 1`,
+      [m.mkl, m.polos],
+    );
+    if (!d || Number(d.ft) === 1) {
+      continue;
+    }
+    perKode.set(m.polos, bulat3((perKode.get(m.polos) || 0) + m.qtyMasuk));
+  }
+  for (const [kode, qty] of perKode) {
+    await conn.query(
+      `INSERT INTO tmasterstok_acc
+         (mst_brg_kode, mst_stok_out, mst_noreferensi, mst_tanggal, mst_cab, mst_ket)
+       VALUES (?, ?, ?, ?, ?, 'MAKLON POLOS')`,
+      [kode, qty, nomor, data.tanggal, data.pabrik],
+    );
+  }
+};
+
+// Simpan baris Maklon LHK ini ke tdtf_maklon (lini CETAK) + item hasil, buat SJ Hasil
+// Maklon otomatis (satu SJ per nomor Maklon), potong stok polos, hitung ulang status.
+const simpanMaklon = async (conn, nomor, data, user) => {
+  const userKode = user?.kode ?? null;
+  const [lama] = await conn.query(
+    `SELECT id, mkl_nomor, kode_polos FROM tdtf_maklon
+     WHERE lini = 'CETAK' AND lhk_nomor = ? FOR UPDATE`,
+    [nomor],
+  );
+  const kunciBaru = new Set(
+    data.maklon.map((m) => `${norm(m.mkl)}|${norm(m.polos)}`),
+  );
+  const mklTersentuh = new Set(data.maklon.map((m) => m.mkl));
+
+  for (const l of lama) {
+    if (kunciBaru.has(`${norm(l.mkl_nomor)}|${norm(l.kode_polos)}`)) {
+      continue;
+    }
+    const [sj] = await conn.query(
+      `SELECT 1 FROM tsj_maklon_dtl WHERE sjmd_dtf_maklon_id = ? LIMIT 1`,
+      [l.id],
+    );
+    if (sj.length > 0) {
+      throw galat(
+        `Maklon ${l.mkl_nomor} (${l.kode_polos}) tidak bisa dihapus dari LHK: SJ Hasil Maklon sudah dibuat`,
+      );
+    }
+    await conn.query(
+      `DELETE FROM tdtf_maklon_hasil WHERE dmh_dtf_maklon_id = ?`,
+      [l.id],
+    );
+    await conn.query(`DELETE FROM tdtf_maklon WHERE id = ?`, [l.id]);
+    mklTersentuh.add(l.mkl_nomor);
+  }
+
+  const hasilPerMkl = new Map();
+  for (const m of data.maklon) {
+    const ada = lama.find(
+      (l) =>
+        norm(l.mkl_nomor) === norm(m.mkl) &&
+        norm(l.kode_polos) === norm(m.polos),
+    );
+    let id;
+    if (ada) {
+      id = ada.id;
+      await conn.query(
+        `UPDATE tdtf_maklon
+         SET tanggal = ?, cab = ?, qty_masuk = ?, satuan = ?, keterangan = ?
+         WHERE id = ?`,
+        [data.tanggal, data.pabrik, m.qtyMasuk, m.satuan, m.ket, id],
+      );
+    } else {
+      const [ins] = await conn.query(
+        `INSERT INTO tdtf_maklon
+           (lhk_nomor, lini, tanggal, cab, mkl_nomor, kode_polos, qty_masuk,
+            satuan, keterangan, user_create, date_create)
+         VALUES (?, 'CETAK', ?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
+        [
+          nomor,
+          data.tanggal,
+          data.pabrik,
+          m.mkl,
+          m.polos,
+          m.qtyMasuk,
+          m.satuan,
+          m.ket,
+          userKode,
+        ],
+      );
+      id = ins.insertId;
+    }
+    const keepIds = await dtfService.sinkronHasilMaklon(
+      conn,
+      id,
+      m.mkl,
+      m.hasil.map((h) => ({
+        Id: h.id,
+        KodeHasil: h.kode,
+        QtyHasil: h.qty,
+        BsAfval: h.bs,
+      })),
+    );
+    hasilPerMkl.set(m.mkl, [...(hasilPerMkl.get(m.mkl) || []), ...keepIds]);
+  }
+
+  const sjList = [];
+  for (const [mkl, ids] of hasilPerMkl) {
+    const r = await sjHasilMakloonService.generateSjForIds(
+      conn,
+      mkl,
+      ids,
+      data.tanggal,
+      userKode,
+    );
+    if (r) {
+      sjList.push({ Nomor_Maklon: mkl, Nomor_Sj: r.nomor });
+    }
+  }
+
+  await terapkanStokPolos(conn, nomor, data);
+  for (const mkl of mklTersentuh) {
+    await recomputeStatus(conn, mkl);
+  }
+  return sjList;
+};
+
+// --- Lookup Maklon: hanya yang bertujuan ke lokasi LHK ---
+const getLookupMaklon = async (search, page, limit, pabrik, user) => {
+  const kode = teks(pabrik);
+  if (!kode) {
+    throw galat("Lokasi wajib dipilih");
+  }
+  pastikanLokasiUser(kode, user);
+  return dtfService.lookupMaklon(search, page, limit, kode);
+};
+
+const getMaklonAutofill = async (mklNomor, pabrik, nomorLhk, user) => {
+  const kode = teks(pabrik);
+  if (!kode) {
+    throw galat("Lokasi wajib dipilih");
+  }
+  pastikanLokasiUser(kode, user);
+  const [[hdr]] = await db.query(
+    `SELECT mkl_cab_tujuan FROM tmaklon_hdr WHERE mkl_nomor = ?`,
+    [teks(mklNomor)],
+  );
+  if (!hdr) {
+    throw galat("Maklon tidak ditemukan", "notFound");
+  }
+  if (norm(hdr.mkl_cab_tujuan) !== norm(kode)) {
+    throw galat(
+      `Maklon ini bertujuan ke ${hdr.mkl_cab_tujuan}, bukan lokasi ${kode}`,
+    );
+  }
+  return dtfService.getMaklonAutofill(
+    teks(mklNomor),
+    null,
+    null,
+    teks(nomorLhk) || null,
+  );
 };
 
 // --- LOAD ---
@@ -544,16 +923,47 @@ const getLhkCetakById = async (nomor, user) => {
   );
 
   const [kain] = await db.query(
-    `SELECT k.lck_brg_kode AS Kode_Bahan,
+    `SELECT k.lck_spk_nomor AS Nomor_SPK,
+            k.lck_brg_kode AS Kode_Bahan,
             b.Bhn_Name AS Nama_Bahan,
             b.bhn_lebar AS Lebar,
             k.lck_qty_meter AS Qty_Meter
      FROM ${T.kain} k
      LEFT JOIN ${T.bahan} b ON b.Bhn_kode = k.lck_brg_kode
      WHERE k.lck_lch_nomor = ?
-     ORDER BY b.Bhn_Name, k.lck_brg_kode`,
+     ORDER BY k.lck_spk_nomor, b.Bhn_Name, k.lck_brg_kode`,
     [no],
   );
+
+  const [maklonRows] = await db.query(
+    `SELECT dm.id AS Id, dm.mkl_nomor AS Nomor_Maklon, dm.kode_polos AS Kode_Polos,
+            bp.brg_nama AS Nama_Polos, dm.qty_masuk AS Qty_Masuk,
+            dm.satuan AS Satuan, dm.keterangan AS Keterangan
+     FROM tdtf_maklon dm
+     LEFT JOIN tgarmen_brg bp ON bp.brg_kode = dm.kode_polos
+     WHERE dm.lini = 'CETAK' AND dm.lhk_nomor = ?
+     ORDER BY dm.id`,
+    [no],
+  );
+  let hasilRows = [];
+  if (maklonRows.length > 0) {
+    const [hr] = await db.query(
+      `SELECT dh.id AS Id, dh.dmh_dtf_maklon_id AS DtfId,
+              dh.dmh_kode_hasil AS Kode_Hasil, b.brg_nama AS Nama_Hasil,
+              dh.dmh_qty_hasil AS Qty_Hasil, dh.dmh_bs_afval AS Bs_Afval,
+              sh.sjm_nomor AS Nomor_Sj,
+              EXISTS(SELECT 1 FROM tmaklon_terima_dtl t
+                     WHERE t.mtd_sjmd_id = sd.sjmd_id) AS Diterima
+       FROM tdtf_maklon_hasil dh
+       LEFT JOIN tgarmen_brg b ON b.brg_kode = dh.dmh_kode_hasil
+       LEFT JOIN tsj_maklon_dtl sd ON sd.sjmd_dtf_maklon_hasil_id = dh.id
+       LEFT JOIN tsj_maklon_hdr sh ON sh.sjm_nomor = sd.sjmd_sjm_nomor
+       WHERE dh.dmh_dtf_maklon_id IN (?)
+       ORDER BY dh.id`,
+      [maklonRows.map((m) => m.Id)],
+    );
+    hasilRows = hr;
+  }
 
   return {
     ...hdr[0],
@@ -569,10 +979,30 @@ const getLhkCetakById = async (nomor, user) => {
       Plangkan_Otomatis: plg.get(d.Nomor_SPK)?.otomatis === true,
     })),
     Kain: kain.map((k) => ({
+      Nomor_SPK: String(k.Nomor_SPK || ""),
       Kode_Bahan: String(k.Kode_Bahan),
       Nama_Bahan: k.Nama_Bahan,
       Lebar: k.Lebar,
       Qty_Meter: Number(k.Qty_Meter),
+    })),
+    Maklon: maklonRows.map((m) => ({
+      Nomor_Maklon: m.Nomor_Maklon,
+      Kode_Polos: m.Kode_Polos,
+      Nama_Polos: m.Nama_Polos,
+      Qty_Masuk: Number(m.Qty_Masuk),
+      Satuan: m.Satuan,
+      Keterangan: m.Keterangan,
+      Hasil: hasilRows
+        .filter((h) => h.DtfId === m.Id)
+        .map((h) => ({
+          Id: h.Id,
+          Kode_Hasil: h.Kode_Hasil,
+          Nama_Hasil: h.Nama_Hasil,
+          Qty_Hasil: Number(h.Qty_Hasil),
+          Bs_Afval: Number(h.Bs_Afval),
+          Nomor_Sj: h.Nomor_Sj,
+          Diterima: Number(h.Diterima) === 1,
+        })),
     })),
     Karyawan: karyawan.map((k) => ({
       Nik: String(k.Nik),
@@ -712,9 +1142,7 @@ const getLookupKaryawan = async (pabrik, sesiParam, tanggalParam, user) => {
 // --- CREATE ---
 const createLhkCetak = async (body, user) => {
   const data = siapkanData(body);
-  if (data.kain.length === 0) {
-    throw galat("Minimal satu baris kain harus diisi");
-  }
+  pastikanKainPerSpk(data);
   pastikanLokasiUser(data.pabrik, user);
   if (!SESI_VALID.includes(data.sesi)) {
     throw galat("Sesi wajib dipilih (PAGI atau SIANG)");
@@ -734,13 +1162,16 @@ const createLhkCetak = async (body, user) => {
 
     await conn.beginTransaction();
     await pastikanPabrik(conn, data.pabrik);
+    await validasiMaklon(conn, data, "");
     const peta = await validasiSumberBaris(conn, data.baris, user);
     await terapkanPlangkan(conn, data, "");
     await validasiKain(conn, data.kain, "");
-    await pastikanRantaiLhk(conn, {
-      kodeLini: "CETAK",
-      daftarSpk: data.baris.map((b) => b.spk),
-    });
+    if (data.baris.length > 0) {
+      await pastikanRantaiLhk(conn, {
+        kodeLini: "CETAK",
+        daftarSpk: data.baris.map((b) => b.spk),
+      });
+    }
     const sekarang = await sekarangServer(conn);
     cekTanggalInput(data.tanggal, sekarang.tgl);
     const mundur = data.tanggal < sekarang.tgl;
@@ -790,9 +1221,14 @@ const createLhkCetak = async (body, user) => {
       throw e;
     }
     await simpanDetail(conn, nomor, data);
+    const sjHasilMaklon = await simpanMaklon(conn, nomor, data, user);
 
     await conn.commit();
-    return { nomor, menungguApproval: statusApv === APV.MENUNGGU };
+    return {
+      nomor,
+      menungguApproval: statusApv === APV.MENUNGGU,
+      sjHasilMaklon,
+    };
   } catch (e) {
     await conn.rollback().catch(() => {});
     throw e;
@@ -832,19 +1268,23 @@ const updateLhkCetak = async (nomor, body, user) => {
     await cekTutupBuku(data.tanggal);
 
     await pastikanLhkDiCabang(conn, no, user);
-    await pastikanBelumDipakai(conn, no, user);
-    await pastikanPabrik(conn, data.pabrik);
+    const catat = await pastikanBelumDipakai(conn, no, user, {
+      ubah: true,
+    });
+    await validasiMaklon(conn, data, no);
     const peta = await validasiSumberBaris(conn, data.baris, user);
     await terapkanPlangkan(conn, data, no);
     await validasiKain(conn, data.kain, no);
-    await pastikanRantaiLhk(conn, {
-      kodeLini: "CETAK",
-      daftarSpk: data.baris.map((b) => b.spk),
-      nomorLhk: no,
-    });
+    if (data.baris.length > 0) {
+      await pastikanRantaiLhk(conn, {
+        kodeLini: "CETAK",
+        daftarSpk: data.baris.map((b) => b.spk),
+        nomorLhk: no,
+      });
+    }
     const legacy = lama[0].sesi === "";
-    if (!legacy && data.kain.length === 0) {
-      throw galat("Minimal satu baris kain harus diisi");
+    if (!legacy) {
+      pastikanKainPerSpk(data);
     }
     let jamInput = lama[0].jam;
     if (!legacy) {
@@ -928,9 +1368,15 @@ const updateLhkCetak = async (nomor, body, user) => {
       !legacy,
       !legacy || data.kain.length > 0,
     );
+    const sjHasilMaklon = await simpanMaklon(conn, no, data, user);
+    await catat.selesai();
 
     await conn.commit();
-    return { nomor: no, menungguApproval: statusApv === APV.MENUNGGU };
+    return {
+      nomor: no,
+      menungguApproval: statusApv === APV.MENUNGGU,
+      sjHasilMaklon,
+    };
   } catch (e) {
     await conn.rollback().catch(() => {});
     throw e;
@@ -947,4 +1393,6 @@ module.exports = {
   getLookupKaryawan,
   createLhkCetak,
   updateLhkCetak,
+  getLookupMaklon,
+  getMaklonAutofill,
 };

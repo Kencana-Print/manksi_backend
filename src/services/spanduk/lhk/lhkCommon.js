@@ -141,6 +141,8 @@ const buatPembantuLhk = ({
   kolomNomorDtl,
   kolomSpkDtl,
   tabelPemakai = [],
+  // Opsional: (q, nomor) => objek snapshot untuk log ubah. Default: header + detail utama.
+  ambilSnapshot = null,
   sqlCabSpk = "spk_cab",
   sqlCabMemo = "mspk_cab", // mspk_cab2 belum dipakai: lihat catatan di PRD
 }) => {
@@ -192,10 +194,83 @@ const buatPembantuLhk = ({
     }
   };
 
-  // Guard: LHK sudah dipakai modul lain, dan kunci rantai LHK
-  // (lini berikutnya sudah ada untuk SPK/MAP di LHK ini). Superadmin
-  // dibebaskan dari kunci rantai.
-  const pastikanBelumDipakai = async (q, nomor, user) => {
+  // Snapshot isi LHK untuk log ubah: header + detail utama. Tabel anak lain
+  // (karyawan, kain, bahan) tidak ikut tersimpan.
+  const ambilSnapshotLhk = async (q, nomor) => {
+    let hdr = [];
+    if (T.hdr) {
+      [hdr] = await q.query(
+        `SELECT * FROM ${T.hdr} WHERE ${kolomNomorHdr} = ?`,
+        [nomor],
+      );
+    }
+    const [dtl] = await q.query(
+      `SELECT * FROM ${T.dtl} WHERE ${kolomNomorDtl} = ?`,
+      [nomor],
+    );
+    return { hdr, dtl };
+  };
+
+  // Ubah LHK tidak dikunci. Bila LHK sudah punya turunan (LHK lini berikutnya,
+  // pemakai non-LHK, atau modul di tabelPemakai), isi sebelum/sesudah dicatat ke
+  // tlhk_log_ubah. Panggil sebelum menyimpan; panggil selesai() setelah
+  // menyimpan dan sebelum commit (satu transaksi dengan simpan).
+  const mulaiCatatUbahLhk = async (q, nomor, user) => {
+    const { cariTurunanRantai } = require("./lhkKunciRantai");
+    const { kodeLini, temuan } = await cariTurunanRantai(q, {
+      tabelDtl: T.dtl,
+      kolomNomorDtl,
+      nomor,
+    });
+    const turunan = [...temuan];
+    for (const { tabel, kolom, label } of tabelPemakai) {
+      const [rows] = await q.query(
+        `SELECT 1 FROM ${tabel} WHERE ${kolom} = ? LIMIT 1`,
+        [nomor],
+      );
+      if (rows.length > 0) {
+        turunan.push(`dipakai di ${label ?? tabel}`);
+      }
+    }
+    if (turunan.length === 0) {
+      return { selesai: async () => {} };
+    }
+
+    const ambil = ambilSnapshot ?? ambilSnapshotLhk;
+    const sebelum = await ambil(q, nomor);
+    return {
+      selesai: async () => {
+        const sesudah = await ambil(q, nomor);
+        await q.query(
+          `INSERT INTO tlhk_log_ubah
+             (lgu_jenis, lgu_nomor, lgu_user, lgu_turunan, lgu_sebelum, lgu_sesudah)
+           VALUES (?, ?, ?, ?, ?, ?)`,
+          [
+            kodeLini ?? T.dtl,
+            nomor,
+            user?.kode ?? null,
+            turunan.join("; "),
+            JSON.stringify(sebelum),
+            JSON.stringify(sesudah),
+          ],
+        );
+      },
+    };
+  };
+
+  // Guard HAPUS: LHK sudah dipakai modul lain, dan kunci rantai LHK (lini
+  // berikutnya sudah ada untuk SPK/MAP di LHK ini). Superadmin dibebaskan dari
+  // kunci rantai. Dengan { ubah: true} tidak ada yang diblokir: fungsi
+  // mengembalikan pencatat log (mulaiCatatUbahLhk) untuk dipakai form ubah.
+  const pastikanBelumDipakai = async (
+    q,
+    nomor,
+    user,
+    { ubah = false } = {},
+  ) => {
+    if (ubah) {
+      return mulaiCatatUbahLhk(q, nomor, user);
+    }
     for (const { tabel, kolom, label } of tabelPemakai) {
       const [rows] = await q.query(
         `SELECT 1 FROM ${tabel} WHERE ${kolom} = ? LIMIT 1`,
@@ -203,7 +278,7 @@ const buatPembantuLhk = ({
       );
       if (rows.length > 0) {
         throw galat(
-          `LHK ${nomor} sudah dipakai di ${label ?? tabel}, tidak bisa diubah/dihapus`,
+          `LHK ${nomor} sudah dipakai di ${label ?? tabel}, tidak bisa dihapus`,
         );
       }
     }

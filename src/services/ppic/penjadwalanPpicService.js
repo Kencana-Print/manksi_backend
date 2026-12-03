@@ -27,12 +27,19 @@ const purgeMapJadiSo = async (pjwNomor = null) => {
 // Baris tab SO yang asalnya MAP dan MAP-nya sudah jadi SO: Rencana masih qty MAP.
 // Sekali saja, saat berubah jadi SO: nomor SO ditulis ke pjwd_so_nomor (sekaligus
 // penanda "sudah di-rebase" supaya tidak terulang) dan Rencana diganti Kurang SO.
-// Baris yang sudah punya pecahan Kesepakatan dilewati agar kerja PPIC tidak hilang.
+// Baris yang sudah punya pecahan Kesepakatan atau Realisasi manual dilewati agar
+// kerja PPIC tidak hilang.
+// Bila SO tersebut sudah punya baris sendiri di periode ini (UNIQUE uq_pjwd_so),
+// baris MAP-nya dihapus (digabung ke baris SO yang sudah ada), supaya SO yang sama
+// tidak tampil dua kali dan Realisasi/Kesepakatannya tidak terhitung dobel.
 const rebaseRencanaMapJadiSo = async (pjwNomor) => {
   try {
     const [rows] = await db.query(
       `SELECT d.pjwd_id, s.so_nomor,
-              GREATEST(s.so_jumlah - IFNULL(s.so_jumlah_kirim, 0), 0) AS kurang
+              GREATEST(s.so_jumlah - IFNULL(s.so_jumlah_kirim, 0), 0) AS kurang,
+              d.pjwd_qty_kesepakatan, d.pjwd_tgl_kesepakatan,
+              d.pjwd_ket_rencana, d.pjwd_ket_kesepakatan,
+              d.pjwd_status_permintaan, d.pjwd_realisasi_manual
        FROM tpenjadwalan_ppic_dtl d
        INNER JOIN tpenjadwalan_ppic_hdr h ON h.pjw_nomor = d.pjwd_pjw_nomor
        INNER JOIN tsalesorder s
@@ -50,22 +57,67 @@ const rebaseRencanaMapJadiSo = async (pjwNomor) => {
     );
 
     for (const r of rows) {
-      // SO yang sama sudah punya baris di periode ini: lewati (UNIQUE uq_pjwd_so)
       const [[ada]] = await db.query(
-        `SELECT COUNT(*) AS n FROM tpenjadwalan_ppic_dtl
-         WHERE pjwd_pjw_nomor = ? AND pjwd_so_nomor = ?`,
+        `SELECT pjwd_id, pjwd_qty_kesepakatan, pjwd_status_permintaan,
+                (SELECT COUNT(*) FROM tpenjadwalan_ppic_kesepakatan k
+                  WHERE k.pjwk_pjwd_id = pjwd_id) AS n_kes
+         FROM tpenjadwalan_ppic_dtl
+         WHERE pjwd_pjw_nomor = ? AND pjwd_so_nomor = ?
+         LIMIT 1`,
         [pjwNomor, r.so_nomor],
       );
-      if (Number(ada.n) > 0) continue;
 
-      await db.query(
-        `UPDATE tpenjadwalan_ppic_dtl
-         SET pjwd_so_nomor = ?, pjwd_rencana = ?,
-             pjwd_status_permintaan =
-               IF(pjwd_status_permintaan = 'NECESSARY', 'NECESSARY', 'CLOSE')
-         WHERE pjwd_id = ?`,
-        [r.so_nomor, Number(r.kurang) || 0, r.pjwd_id],
-      );
+      if (!ada) {
+        await db.query(
+          `UPDATE tpenjadwalan_ppic_dtl
+           SET pjwd_so_nomor = ?, pjwd_rencana = ?,
+               pjwd_status_permintaan =
+                 IF(pjwd_status_permintaan = 'NECESSARY', 'NECESSARY', 'CLOSE')
+           WHERE pjwd_id = ?`,
+          [r.so_nomor, Number(r.kurang) || 0, r.pjwd_id],
+        );
+        continue;
+      }
+
+      // SO sudah punya baris: gabung, jangan hapus kalau ada Realisasi manual
+      if (Number(r.pjwd_realisasi_manual) > 0) continue;
+
+      // Pindahkan Kesepakatan baris MAP bila baris SO belum punya dan tanpa pecahan
+      if (
+        r.pjwd_qty_kesepakatan != null &&
+        ada.pjwd_qty_kesepakatan == null &&
+        Number(ada.n_kes) === 0
+      ) {
+        await db.query(
+          `UPDATE tpenjadwalan_ppic_dtl
+           SET pjwd_qty_kesepakatan = ?, pjwd_tgl_kesepakatan = ?
+           WHERE pjwd_id = ?`,
+          [r.pjwd_qty_kesepakatan, r.pjwd_tgl_kesepakatan, ada.pjwd_id],
+        );
+      }
+      // Status NECESSARY tidak boleh hilang
+      if (r.pjwd_status_permintaan === "NECESSARY") {
+        await db.query(
+          `UPDATE tpenjadwalan_ppic_dtl
+           SET pjwd_status_permintaan = 'NECESSARY' WHERE pjwd_id = ?`,
+          [ada.pjwd_id],
+        );
+      }
+      // Catatan di baris MAP dipindah ke baris SO bila catatan baris SO kosong
+      if (r.pjwd_ket_rencana || r.pjwd_ket_kesepakatan) {
+        await db.query(
+          `UPDATE tpenjadwalan_ppic_dtl
+           SET pjwd_ket_rencana =
+                 IF(IFNULL(pjwd_ket_rencana, '') = '', ?, pjwd_ket_rencana),
+               pjwd_ket_kesepakatan =
+                 IF(IFNULL(pjwd_ket_kesepakatan, '') = '', ?, pjwd_ket_kesepakatan)
+           WHERE pjwd_id = ?`,
+          [r.pjwd_ket_rencana || "", r.pjwd_ket_kesepakatan || "", ada.pjwd_id],
+        );
+      }
+      await db.query(`DELETE FROM tpenjadwalan_ppic_dtl WHERE pjwd_id = ?`, [
+        r.pjwd_id,
+      ]);
     }
   } catch (e) {
     console.error("Gagal rebase Rencana baris MAP yang sudah jadi SO:", e);

@@ -101,7 +101,7 @@ const getData = async ({ tanggal, sembunyiNol = false }) => {
       konstruksi: b.konstruksi || "-",
       lebar: Number(b.lebar),
       panjang: Number(b.panjang),
-      satuan: "METER",
+      satuan: "YARD",
       supplier_kode: sup?.sup_kode || "-",
       supplier_nama: sup?.sup_nama || "-",
       stok: perGudang,

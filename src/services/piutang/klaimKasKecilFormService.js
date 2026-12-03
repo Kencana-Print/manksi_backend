@@ -428,98 +428,10 @@ const cariBkkEligibleSatu = async (
     .map((r) => ({ ...r, nominal: Number(r.nominal) }));
 };
 
-// BBK ATM hasil Penyelesaian PD (klaim laci Finance, jenis PC).
-// Nomor BBK disimpan di finance.tkasbon.bon_jur_no_atm (dipisah koma, satu BBK per ATM).
-// Satu BBK = satu baris klaim, diklaim utuh; nominal = kredit header (nourut 0).
-const cariBbkAtmPd = async (
-  { kas, search = "", daftarBkk = null },
-  conn = db,
-) => {
-  const [pd] = await conn.query(
-    `SELECT pum_bon_nomor FROM tpengajuan_uang_muka_hdr
-     WHERE pum_jenis = 'PD' AND pum_status = 'REALISASI'
-       AND pum_bon_nomor IS NOT NULL AND pum_bon_nomor <> ''`,
-  );
-  if (!pd.length) return [];
-
-  const [bons] = await db.query(
-    `SELECT bon_nomor, bon_jur_no_atm FROM finance.tkasbon
-     WHERE bon_nomor IN (?) AND bon_cabang = ?
-       AND bon_jur_no_atm IS NOT NULL AND bon_jur_no_atm <> ''`,
-    [pd.map((r) => r.pum_bon_nomor), kas.cabang],
-  );
-  const bonPerBbk = new Map();
-  for (const b of bons) {
-    for (const no of String(b.bon_jur_no_atm)
-      .split(",")
-      .map((s) => s.trim())
-      .filter(Boolean))
-      bonPerBbk.set(no, b.bon_nomor);
-  }
-  let kandidat = [...bonPerBbk.keys()];
-  if (daftarBkk) kandidat = kandidat.filter((no) => daftarBkk.includes(no));
-  if (!kandidat.length) return [];
-
-  const [rows] = await db.query(
-    `SELECT j.jur_no AS bkk,
-       DATE_FORMAT(j.jur_tanggal,'%Y-%m-%d') AS tanggal,
-       j.jur_penerima AS penerima,
-       j.jur_keterangan AS keterangan,
-       k.nominal AS nominal
-     FROM finance.tjurnal j
-     INNER JOIN (
-       SELECT jurd_jur_no, SUM(jurd_kredit) AS nominal
-       FROM finance.tjurnalitem
-       WHERE jurd_nourut = 0 AND jurd_jur_no IN (?)
-       GROUP BY jurd_jur_no
-     ) k ON k.jurd_jur_no = j.jur_no
-     WHERE j.jur_no IN (?)
-       AND j.jur_tipetransaksi = 'BBK'
-       AND j.jur_cabang = ?
-       AND j.jur_tanggal >= ?
-       AND k.nominal > 0
-       AND NOT EXISTS (
-         SELECT 1 FROM finance.tpengajuan_transfer_dtl d
-         WHERE d.ptd_trs = j.jur_no AND d.ptd_batal = ''
-       )
-     ORDER BY j.jur_tanggal, j.jur_no`,
-    [kandidat, kandidat, kas.cabang, TANGGAL_MULAI_KLAIM],
-  );
-  if (!rows.length) return [];
-
-  const [terkunci] = await conn.query(
-    `SELECT kkd_jur_no FROM tklaim_kaskecil_dtl WHERE kkd_jur_no IN (?)`,
-    [rows.map((r) => r.bkk)],
-  );
-  const dikunci = new Set(terkunci.map((r) => r.kkd_jur_no));
-
-  const kata = String(search || "")
-    .trim()
-    .toLowerCase();
-  return rows
-    .filter((r) => !dikunci.has(r.bkk))
-    .map((r) => ({
-      bon: bonPerBbk.get(r.bkk) || "",
-      bkk: r.bkk,
-      tanggal: r.tanggal,
-      penerima: r.penerima,
-      keterangan: r.keterangan,
-      nominal: Number(r.nominal),
-    }))
-    .filter(
-      (r) =>
-        !kata ||
-        [r.bkk, r.penerima, r.keterangan, r.bon].some((v) =>
-          String(v || "")
-            .toLowerCase()
-            .includes(kata),
-        ),
-    );
-};
-
 // Kandidat klaim per jenis kas:
-//   PC (A-111118 / A-111123): Penyelesaian PD (BKK Kas + BBK ATM), plus BKK
-//                             kasbon biasa bila jugaKasbon
+//   PC (A-111118 / A-111123): BKK Penyelesaian PD (satu BKK per penyelesaian, kredit laci
+//                             pemilik PD; bagian ATM sudah dipindah ke laci lewat BBK
+//                             transfer), plus BKK kasbon biasa bila jugaKasbon
 //   KAS_KECIL                : BKK kasbon
 //   PC dan KAS_KECIL         : ditambah BKK manual (tanpa kasbon)
 //   ATM                      : sudah langsung dari jurnal, termasuk BKK tanpa kasbon
@@ -536,7 +448,6 @@ const cariBkkEligible = async (args, conn = db) => {
         ),
       );
     }
-    hasil.push(await cariBbkAtmPd(args, conn));
   }
   if (kas.jenis !== "ATM") {
     hasil.push(

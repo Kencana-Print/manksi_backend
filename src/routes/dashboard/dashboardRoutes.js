@@ -248,6 +248,16 @@ router.get(
   verifyToken,
   controller.getPpicOutstandingSpk,
 );
+router.get(
+  "/po-komitmen-kirim-summary",
+  verifyToken,
+  controller.getPoKomitmenKirimSummary,
+);
+router.get(
+  "/po-komitmen-kirim-list",
+  verifyToken,
+  controller.getPoKomitmenKirimList,
+);
 router.get("/barang-jadi-metric", verifyToken, controller.getBarangJadiMetric);
 router.get(
   "/stok-barang-jadi-list",

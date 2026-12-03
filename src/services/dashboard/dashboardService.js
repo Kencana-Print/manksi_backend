@@ -187,23 +187,15 @@ const SUPER_VIEWER_BAGIAN = ["EDP", "DIREKSI", "OWNER", "IT", "AUDIT"];
 const isSuperViewer = (user) =>
   SUPER_VIEWER_BAGIAN.includes((user.bagian || "").toUpperCase().trim());
 
-// Akses dashboard Gudang Bahan: default PEMBELIAN/GUDANG/PPIC + super
-// viewer. NANDA (FINANCE) dapat pengecualian khusus atas permintaan —
-// bukan bagian, jadi tidak membuka akses untuk FINANCE lain.
-const GUDANG_BAHAN_USER_EXCEPTION = ["NANDA"];
+// Bagian yang boleh membuka tab Gudang Garmen dan Gudang Bahan.
+// Harus sama dengan showPoBpb dan showGudangBahan di DashboardView.vue
+const GUDANG_BAGIAN = ["PEMBELIAN", "GUDANG", "PPIC", "FINANCE"];
 const isGudangBahanViewer = (user) => {
   const bagian = (user.bagian || "").toUpperCase();
-  const kode = (user.kode || "").toUpperCase();
-  const allowed = ["PEMBELIAN", "GUDANG", "PPIC"];
-  return (
-    allowed.includes(bagian) ||
-    isOpsViewer(user) ||
-    GUDANG_BAHAN_USER_EXCEPTION.includes(kode)
-  );
+  return GUDANG_BAGIAN.includes(bagian) || isOpsViewer(user);
 };
 
-// Dashboard Pembelian (Outstanding Beli): tim Pembelian/Gudang/PPIC + bagian FINANCE.
-// Sengaja terpisah dari isGudangBahanViewer supaya widget gudang bahan tidak ikut terbuka untuk FINANCE.
+// Dashboard Pembelian (Outstanding Beli): tim Gudang/Pembelian/PPIC + FINANCE dan super viewer.
 const isPembelianViewer = (user) =>
   isGudangBahanViewer(user) ||
   ["FINANCE", "EDP", "IT", "DIREKSI", "AUDIT"].includes(
@@ -678,7 +670,7 @@ const getSoAktifTrend = async (user) => {
 const getPoBahanSisa = async (user) => {
   const bagian = (user.bagian || "").toUpperCase();
   // Hanya untuk bagian yang relevan
-  const allowed = ["PEMBELIAN", "GUDANG", "PPIC"];
+  const allowed = GUDANG_BAGIAN;
   if (!allowed.includes(bagian) && !isSuperViewer(user)) return null;
 
   const sql = `
@@ -713,7 +705,7 @@ const getPoBahanSisa = async (user) => {
 // ── PO Bahan vs BPB summary (bulan berjalan) ──
 const getPoBahanVsBpbSummary = async (user) => {
   const bagian = (user.bagian || "").toUpperCase();
-  const allowed = ["PEMBELIAN", "GUDANG", "PPIC"];
+  const allowed = GUDANG_BAGIAN;
   if (!allowed.includes(bagian) && !isSuperViewer(user)) return null;
 
   const sql = `
@@ -1351,6 +1343,10 @@ const toLocalDateStr = (d) => {
 // selama sudah terbayar, tetap terhitung sebagai pembayaran.
 const KREDIT_SAMPAI = "9999-12-31";
 
+// Sisa piutang per invoice di bawah batas ini (termasuk negatif / lebih bayar)
+// dianggap 0: tidak ditampilkan dan tidak ikut dihitung di Target Collection.
+const MIN_SISA_PIUTANG = 5000;
+
 const PILIH_NORMAL_FILTER = `
   AND NOT EXISTS (
     SELECT 1 FROM tinv_flag tf2 WHERE tf2.invf_taknormal = p.nota
@@ -1377,25 +1373,29 @@ const getSisaPiutangPerSales = async (cutoff, tglSebelum = null) => {
     params.push(tglSebelum);
   }
   const [rows] = await db.query(
-    `SELECT inv.sal_kode,
-            SUM(p.debet - IFNULL(kr.kredit, 0)) AS Sisa
-     FROM piutang_debet p
-     INNER JOIN (${INV_SALES_SUBQUERY}) inv ON inv.nota = p.nota
-     LEFT JOIN (
-        SELECT IFNULL(tfm.invf_normal, kd.nota) AS nota,
-               SUM(kd.kredit) AS kredit
-        FROM piutang_kredit_detail kd
-        INNER JOIN piutang_kredit_header kh ON kh.nomor = kd.nomor
-        LEFT JOIN tinv_flag tfm ON tfm.invf_taknormal = kd.nota
-        WHERE kh.tanggal <= ?
-        GROUP BY IFNULL(tfm.invf_normal, kd.nota)
-     ) kr ON kr.nota = p.nota
-     WHERE inv.sal_kode IS NOT NULL
-       AND p.is_writeoff = 0
-       AND (p.flag = 0 OR EXISTS (SELECT 1 FROM tinv_flag tf WHERE tf.invf_normal = p.nota))
-       ${PILIH_NORMAL_FILTER}
-       ${tglFilter}
-     GROUP BY inv.sal_kode`,
+    `SELECT t.sal_kode,
+            SUM(IF(t.sisa >= ${MIN_SISA_PIUTANG}, t.sisa, 0)) AS Sisa
+     FROM (
+       SELECT inv.sal_kode,
+              p.debet - IFNULL(kr.kredit, 0) AS sisa
+       FROM piutang_debet p
+       INNER JOIN (${INV_SALES_SUBQUERY}) inv ON inv.nota = p.nota
+       LEFT JOIN (
+          SELECT IFNULL(tfm.invf_normal, kd.nota) AS nota,
+                 SUM(kd.kredit) AS kredit
+          FROM piutang_kredit_detail kd
+          INNER JOIN piutang_kredit_header kh ON kh.nomor = kd.nomor
+          LEFT JOIN tinv_flag tfm ON tfm.invf_taknormal = kd.nota
+          WHERE kh.tanggal <= ?
+          GROUP BY IFNULL(tfm.invf_normal, kd.nota)
+       ) kr ON kr.nota = p.nota
+       WHERE inv.sal_kode IS NOT NULL
+         AND p.is_writeoff = 0
+         AND (p.flag = 0 OR EXISTS (SELECT 1 FROM tinv_flag tf WHERE tf.invf_normal = p.nota))
+         ${PILIH_NORMAL_FILTER}
+         ${tglFilter}
+     ) t
+     GROUP BY t.sal_kode`,
     params,
   );
   const map = new Map();
@@ -1762,7 +1762,7 @@ const getTargetCollectionDetail = async (user, salKode, bulan, tahun) => {
       akhirBulanLalu,
       "p.tanggal < ?",
       [tglAwalTarget],
-      "HAVING Sisa <> 0",
+      `HAVING Sisa >= ${MIN_SISA_PIUTANG}`,
     ),
   ]);
 
@@ -1778,8 +1778,10 @@ const getTargetCollectionDetail = async (user, salKode, bulan, tahun) => {
       cusKode: r.CusKode,
       cusNama: r.CusNama,
       debet: Number(r.Debet) || 0,
-      sisa: Number(r.Sisa) || 0,
-      terbayar: (Number(r.Debet) || 0) - (Number(r.Sisa) || 0),
+      sisa: (Number(r.Sisa) || 0) >= MIN_SISA_PIUTANG ? Number(r.Sisa) : 0,
+      terbayar:
+        (Number(r.Debet) || 0) -
+        ((Number(r.Sisa) || 0) >= MIN_SISA_PIUTANG ? Number(r.Sisa) : 0),
       sisaKini: Number(r.SisaKini) || 0,
       sudahDitandai: Number(r.SudahDitandai) === 1,
     })),
@@ -2169,6 +2171,32 @@ const batalPotensi = async (nomor, alasan, user) => {
   _cache.delete(POTENSI_CACHE_KEY);
 };
 
+// Periode bulanan dari query (bulan 1-12 + tahun). null = semua (all time).
+const parsePeriodePotensi = ({ bulan, tahun } = {}) => {
+  const b = Number(bulan);
+  const t = Number(tahun);
+  if (
+    !Number.isInteger(b) ||
+    !Number.isInteger(t) ||
+    b < 1 ||
+    b > 12 ||
+    t < 2000 ||
+    t > 2100
+  ) {
+    return null;
+  }
+  const mm = String(b).padStart(2, "0");
+  const lastDay = String(new Date(Date.UTC(t, b, 0)).getUTCDate()).padStart(
+    2,
+    "0",
+  );
+  return {
+    key: `${t}-${mm}`,
+    startDate: `${t}-${mm}-01`,
+    endDate: `${t}-${mm}-${lastDay}`,
+  };
+};
+
 // Resolve rantai: Penawaran → MAP (kalau sudah dikonversi) → MAP revisi
 // terbaru (sampai 5 level). Dipakai di getPotensiList & getPotensiSummary
 // supaya keduanya selalu konsisten nunjukin representasi TERKINI.
@@ -2214,6 +2242,8 @@ const loadPotensiResolved = () =>
     const [rows] = await db.query(`
       SELECT
         p.pot_nomor, p.pot_status, p.date_create, p.user_create,
+        DATE_FORMAT(p.date_create, '%Y-%m') AS BlnTandai,
+        DATE_FORMAT(p.date_modified, '%Y-%m') AS BlnBatal,
         p.pot_pen_nomor, p.pot_mspk_nomor,
         p.pot_harga AS HargaAsli,
         s.sal_nama, c.cus_nama,
@@ -2292,10 +2322,12 @@ const loadPotensiResolved = () =>
     });
   });
 
-// SEMUA data — tanpa filter sal_kode
-const getPotensiSummary = async (user) => {
+// SEMUA data — tanpa filter sal_kode. Tanpa bulan/tahun = all time.
+// Dengan bulan/tahun: potensi dihitung per bulan DITANDAI; batal per bulan DIBATALKAN.
+const getPotensiSummary = async (user, { bulan, tahun } = {}) => {
   if (!canViewPotensi(user)) return null;
 
+  const periode = parsePeriodePotensi({ bulan, tahun });
   const rows = await loadPotensiResolved();
   let jmlItem = 0;
   let totalPotensi = 0;
@@ -2304,8 +2336,12 @@ const getPotensiSummary = async (user) => {
 
   for (const r of rows) {
     if (r.pot_status === "BATAL") {
+      if (periode && r.BlnBatal !== periode.key) continue;
       totalBatal += r.HargaAsli;
-    } else if (r.IsRealisasi) {
+      continue;
+    }
+    if (periode && r.BlnTandai !== periode.key) continue;
+    if (r.IsRealisasi) {
       totalRealisasi += r.pot_harga;
     } else {
       jmlItem += 1;
@@ -2315,12 +2351,21 @@ const getPotensiSummary = async (user) => {
   return { jmlItem, totalPotensi, totalRealisasi, totalBatal };
 };
 
-const getPotensiList = async (user, { limit = 20, offset = 0 } = {}) => {
+const getPotensiList = async (
+  user,
+  { limit = 20, offset = 0, bulan, tahun } = {},
+) => {
   if (!canViewPotensi(user)) return { items: [], total: 0 };
 
+  const periode = parsePeriodePotensi({ bulan, tahun });
   const rows = await loadPotensiResolved();
   const aktif = rows
-    .filter((r) => r.pot_status !== "BATAL" && !r.IsRealisasi)
+    .filter(
+      (r) =>
+        r.pot_status !== "BATAL" &&
+        !r.IsRealisasi &&
+        (!periode || r.BlnTandai === periode.key),
+    )
     .sort((a, b) => new Date(b.date_create) - new Date(a.date_create));
 
   const items = aktif
@@ -2344,9 +2389,16 @@ const getPotensiList = async (user, { limit = 20, offset = 0 } = {}) => {
 
 const getPotensiBatalList = async (
   user,
-  { startDate, endDate, limit = 20, offset = 0 } = {},
+  { startDate, endDate, bulan, tahun, limit = 20, offset = 0 } = {},
 ) => {
   if (!canViewPotensi(user)) return { items: [], total: 0 };
+
+  // bulan/tahun menimpa startDate/endDate (filter berdasarkan tanggal batal)
+  const periode = parsePeriodePotensi({ bulan, tahun });
+  if (periode) {
+    startDate = periode.startDate;
+    endDate = periode.endDate;
+  }
 
   const params = [];
   let dateFilter = "";
@@ -4948,7 +5000,7 @@ const getApprovalPendingCount = async (userKode) => {
 // ── Pipeline SPK → Produksi (funnel), filter by spk_dateline ──
 const getPipelineSpkProduksi = async (user, startDate, endDate) => {
   const bagian = (user.bagian || "").toUpperCase();
-  const allowed = ["PEMBELIAN", "GUDANG", "PPIC"];
+  const allowed = GUDANG_BAGIAN;
   if (!allowed.includes(bagian) && !isSuperViewer(user)) return null;
 
   let whereExtra = "";
@@ -5123,9 +5175,7 @@ const bahanKurangBaseQuery = `
 
 const bahanKurangAllowed = (user) => {
   const bagian = (user.bagian || "").toUpperCase();
-  return (
-    ["PEMBELIAN", "GUDANG", "PPIC"].includes(bagian) || isSuperViewer(user)
-  );
+  return GUDANG_BAGIAN.includes(bagian) || isSuperViewer(user);
 };
 
 const loadBahanKurang = () =>
@@ -5218,7 +5268,7 @@ const getSpkBelumMkbListPaged = async (user, limit = 20, offset = 0) => {
 //   pojh_status_rec = 1 DAN semua detail sudah settled      → Closed
 const getPoJasaVsBpjSummary = async (user) => {
   const bagian = (user.bagian || "").toUpperCase();
-  const allowed = ["PEMBELIAN", "GUDANG", "PPIC"];
+  const allowed = GUDANG_BAGIAN;
   if (!allowed.includes(bagian) && !isSuperViewer(user)) return null;
 
   const sql = `
@@ -5254,7 +5304,7 @@ const loadOutstandingPoMitra = () => {
 
 const getOutstandingPoMitraSummary = async (user) => {
   const bagian = (user.bagian || "").toUpperCase();
-  const allowed = ["PEMBELIAN", "GUDANG", "PPIC"];
+  const allowed = GUDANG_BAGIAN;
   if (!allowed.includes(bagian) && !isSuperViewer(user)) return null;
 
   const rows = await loadOutstandingPoMitra();
@@ -5265,7 +5315,7 @@ const getOutstandingPoMitraSummary = async (user) => {
 
 const getOutstandingPoMitraList = async (user, limit = 20, offset = 0) => {
   const bagian = (user.bagian || "").toUpperCase();
-  const allowed = ["PEMBELIAN", "GUDANG", "PPIC"];
+  const allowed = GUDANG_BAGIAN;
   if (!allowed.includes(bagian) && !isSuperViewer(user)) return [];
 
   const rows = await loadOutstandingPoMitra();
@@ -5292,7 +5342,7 @@ const loadEfisiensiBabaran = () => {
 
 const getEfisiensiBabaranSummary = async (user) => {
   const bagian = (user.bagian || "").toUpperCase();
-  const allowed = ["PEMBELIAN", "GUDANG", "PPIC"];
+  const allowed = GUDANG_BAGIAN;
   if (!allowed.includes(bagian) && !isSuperViewer(user)) return null;
 
   const rows = await loadEfisiensiBabaran();
@@ -5307,7 +5357,7 @@ const getEfisiensiBabaranSummary = async (user) => {
 
 const getEfisiensiBabaranList = async (user, limit = 20, offset = 0) => {
   const bagian = (user.bagian || "").toUpperCase();
-  const allowed = ["PEMBELIAN", "GUDANG", "PPIC"];
+  const allowed = GUDANG_BAGIAN;
   if (!allowed.includes(bagian) && !isSuperViewer(user)) return [];
 
   const rows = await loadEfisiensiBabaran();
@@ -5475,7 +5525,7 @@ const getMutasiBarangJadiList = async (user, limit = 20, offset = 0) => {
 // ── Pipeline Penyelesaian SPK (SPK Aktif -> STBJ -> Kirim -> Full Invoice) ──
 const getPipelinePenyelesaianSpk = async (user, startDate, endDate) => {
   const bagian = (user.bagian || "").toUpperCase();
-  const allowed = ["PEMBELIAN", "GUDANG", "PPIC"];
+  const allowed = GUDANG_BAGIAN;
   if (!allowed.includes(bagian) && !isSuperViewer(user)) return null;
 
   const dStart =
@@ -5554,7 +5604,7 @@ const CAB_PIPELINE = ["P01", "P02", "P04", "P05", "MT1"];
 
 const getPipelinePerCabang = async (user, startDate, endDate) => {
   const bagian = (user.bagian || "").toUpperCase();
-  const allowed = ["PEMBELIAN", "GUDANG", "PPIC"];
+  const allowed = GUDANG_BAGIAN;
   if (!allowed.includes(bagian) && !isSuperViewer(user)) return null;
 
   const params = [startDate, endDate];
@@ -5643,7 +5693,7 @@ const getPipelinePerCabang = async (user, startDate, endDate) => {
 // ── SPK vs STBJ (summary + list SPK belum STBJ) ──
 const getSpkVsStbjSummary = async (user, startDate, endDate) => {
   const bagian = (user.bagian || "").toUpperCase();
-  const allowed = ["PEMBELIAN", "GUDANG", "PPIC"];
+  const allowed = GUDANG_BAGIAN;
   if (!allowed.includes(bagian) && !isSuperViewer(user)) return null;
 
   const dStart =
@@ -5691,7 +5741,7 @@ const getSpkVsStbjList = async (
   endDate,
 ) => {
   const bagian = (user.bagian || "").toUpperCase();
-  const allowed = ["PEMBELIAN", "GUDANG", "PPIC"];
+  const allowed = GUDANG_BAGIAN;
   if (!allowed.includes(bagian) && !isSuperViewer(user)) return [];
 
   const dStart =
@@ -5734,7 +5784,7 @@ const getSpkVsStbjList = async (
 // ── SPK vs SJ (summary + list SPK belum/sebagian kirim) ──
 const getSpkVsSjSummary = async (user, startDate, endDate) => {
   const bagian = (user.bagian || "").toUpperCase();
-  const allowed = ["PEMBELIAN", "GUDANG", "PPIC"];
+  const allowed = GUDANG_BAGIAN;
   if (!allowed.includes(bagian) && !isSuperViewer(user)) return null;
 
   const dStart =
@@ -5786,7 +5836,7 @@ const getSpkVsSjList = async (
   endDate,
 ) => {
   const bagian = (user.bagian || "").toUpperCase();
-  const allowed = ["PEMBELIAN", "GUDANG", "PPIC"];
+  const allowed = GUDANG_BAGIAN;
   if (!allowed.includes(bagian) && !isSuperViewer(user)) return [];
 
   const dStart =
@@ -7180,6 +7230,128 @@ const getOutstandingBeliList = async (
   return { tab: key, total: rows.length, items };
 };
 
+// ── Pembelian: PO Bahan mendekati komitmen kirim (Penjadwalan PPIC) ──
+// PO belum datang (po_close 0) / parsial (po_close 2). Baris PO dicocokkan lewat
+// pod_spk_nomor (SO atau MAP) ke Komitmen Kirim periode Open; patokan = tanggal
+// Kesepakatan paling awal. hari = null berarti tanpa batas (semua).
+const parseHariPoKk = (hari) => {
+  const n = Number(hari);
+  return hari !== undefined &&
+    hari !== "" &&
+    Number.isInteger(n) &&
+    n >= 0 &&
+    n <= 365
+    ? n
+    : null;
+};
+
+const loadPoKomitmenKirim = (hari) =>
+  memo(`pokk:${hari ?? "all"}`, CACHE_TTL, async () => {
+    const [rows] = await db.query(
+      `SELECT
+         h.po_nomor AS Nomor,
+         DATE_FORMAT(h.po_tanggal, '%d-%m-%Y') AS TglPo,
+         s.sup_nama AS Supplier,
+         d.pod_nourut AS Nourut,
+         COALESCE(b.bhn_name, d.pod_bhn_kode) AS Bahan,
+         d.pod_jumlah AS Qty,
+         IFNULL((SELECT SUM(a.bpbd2_jumlah) FROM tbpb_dtl2 a
+                  WHERE a.bpbd2_po_nomor = d.pod_po_nomor
+                    AND a.bpbd2_nourut = d.pod_nourut), 0) AS Terima,
+         d.pod_bhn_satuan AS Satuan,
+         d.pod_spk_nomor AS Ref,
+         COALESCE(sp.spk_nama, so.so_nama, m.mspk_nama, '') AS NamaRef,
+         DATE_FORMAT(k.Tgl, '%d-%m-%Y') AS TglKomitmen,
+         k.Periode AS Periode,
+         DATEDIFF(k.Tgl, CURDATE()) AS SisaHari
+       FROM tpo_hdr h
+       INNER JOIN tpo_dtl d
+         ON d.pod_po_nomor = h.po_nomor AND d.pod_status = 0 AND d.pod_bhn_kode <> ''
+       INNER JOIN (
+         SELECT x.Ref, MIN(x.Tgl) AS Tgl,
+                SUBSTRING_INDEX(GROUP_CONCAT(x.Periode ORDER BY x.Tgl), ',', 1) AS Periode
+         FROM (
+           SELECT CONVERT(d2.pjwd_so_nomor USING latin1) AS Ref,
+                  d2.pjwd_tgl_kesepakatan AS Tgl, d2.pjwd_pjw_nomor AS Periode
+           FROM tpenjadwalan_ppic_dtl d2
+           INNER JOIN tpenjadwalan_ppic_hdr h2 ON h2.pjw_nomor = d2.pjwd_pjw_nomor
+           WHERE h2.pjw_close = 'N'
+             AND d2.pjwd_so_nomor IS NOT NULL
+             AND d2.pjwd_tgl_kesepakatan IS NOT NULL
+           UNION ALL
+           SELECT CONVERT(d2.pjwd_map_nomor USING latin1),
+                  d2.pjwd_tgl_kesepakatan, d2.pjwd_pjw_nomor
+           FROM tpenjadwalan_ppic_dtl d2
+           INNER JOIN tpenjadwalan_ppic_hdr h2 ON h2.pjw_nomor = d2.pjwd_pjw_nomor
+           WHERE h2.pjw_close = 'N'
+             AND d2.pjwd_map_nomor IS NOT NULL
+             AND d2.pjwd_tgl_kesepakatan IS NOT NULL
+         ) x
+         GROUP BY x.Ref
+       ) k ON k.Ref = d.pod_spk_nomor
+       LEFT JOIN tsupplier s ON s.sup_kode = COALESCE(NULLIF(h.po_sup_kode, ''), d.pod_sup_kode)
+       LEFT JOIN tbahan b ON b.bhn_kode = d.pod_bhn_kode
+       LEFT JOIN tspk sp ON sp.spk_nomor = d.pod_spk_nomor AND sp.spk_aktif = 'Y'
+       LEFT JOIN tsalesorder so ON so.so_nomor = d.pod_spk_nomor AND so.so_aktif = 'Y'
+       LEFT JOIN tmemospk m ON m.mspk_nomor = d.pod_spk_nomor
+       WHERE h.po_jenis <> 1
+         AND h.po_close IN (0, 2)
+         AND IFNULL(d.pod_spk_nomor, '') <> ''
+         ${hari === null ? "" : "AND DATEDIFF(k.Tgl, CURDATE()) <= ?"}
+       ORDER BY k.Tgl ASC, h.po_nomor ASC, d.pod_nourut ASC`,
+      hari === null ? [] : [hari],
+    );
+    // Status dan sisa dihitung per baris PO; baris yang sudah terima penuh dibuang
+    return rows
+      .map((r) => {
+        const qty = Number(r.Qty) || 0;
+        const terima = Number(r.Terima) || 0;
+        return {
+          ...r,
+          Qty: qty,
+          Terima: terima,
+          Sisa: Math.round((qty - terima) * 100) / 100,
+          Status: terima > 0 ? "PARSIAL" : "BELUM DATANG",
+          SisaHari: Number(r.SisaHari),
+        };
+      })
+      .filter((r) => r.Sisa > 0);
+  });
+
+const getPoKomitmenKirimSummary = async (user, { hari } = {}) => {
+  if (!isPembelianViewer(user)) return null;
+  const rows = await loadPoKomitmenKirim(parseHariPoKk(hari));
+  const po = new Set();
+  const telat = new Set();
+  let belum = 0;
+  let parsial = 0;
+  for (const r of rows) {
+    po.add(r.Nomor);
+    if (r.Status === "BELUM DATANG") belum++;
+    else parsial++;
+    if (r.SisaHari < 0) telat.add(r.Nomor);
+  }
+  return {
+    jmlPo: po.size,
+    jmlBaris: rows.length,
+    belumDatang: belum,
+    parsial,
+    terlambat: telat.size,
+  };
+};
+
+const getPoKomitmenKirimList = async (
+  user,
+  { hari, limit = 20, offset = 0 } = {},
+) => {
+  if (!isPembelianViewer(user)) return null;
+  const rows = await loadPoKomitmenKirim(parseHariPoKk(hari));
+  return {
+    total: rows.length,
+    items: rows.slice(Number(offset), Number(offset) + Number(limit)),
+  };
+};
+
 // ── Dashboard PPIC: SPK tahun berjalan yang masih outstanding sewing ──
 // Divisi: CORPORATE = 4, KAOSAN = 3. Konstanta kapasitas baku dari Excel PPIC.
 const PPIC_JENIS = {
@@ -7407,6 +7579,8 @@ module.exports = {
   getPiutangByCustomer,
   getOutstandingBeliSummary,
   getOutstandingBeliList,
+  getPoKomitmenKirimSummary,
+  getPoKomitmenKirimList,
   setCatatanOutstandingBeli,
   setEstimasiOutstandingBeli,
   setStatusOutstandingBeli,
@@ -7426,7 +7600,7 @@ const scopeUser = (u) => {
     u.divisi ?? "",
     u.cabang ?? "",
     u.cabangGarmen ?? "",
-    kode === "ADMIN" || GUDANG_BAHAN_USER_EXCEPTION.includes(kode) ? kode : "",
+    kode === "ADMIN" ? kode : "",
   ].join("|");
 };
 

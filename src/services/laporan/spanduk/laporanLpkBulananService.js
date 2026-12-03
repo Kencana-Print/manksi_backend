@@ -140,6 +140,24 @@ const queryPemakaian = async (awal, akhir, fmt) => {
   return rows;
 };
 
+// Kain yang dicatat di LHK Cetak per SPK; melengkapi kolom Kain bila belum
+// ada Realisasi/Pemakaian Bahan pada periode itu
+const queryKainCetak = async (awal, akhir, fmt) => {
+  const [rows] = await db.query(
+    `SELECT DATE_FORMAT(h.lch_tanggal, '${fmt}') AS periode,
+            k.lck_spk_nomor AS spk,
+            GROUP_CONCAT(DISTINCT k.lck_brg_kode) AS kode_bahan
+     FROM tlhk_cetak_kain k
+     JOIN tlhk_cetak_hdr h ON h.lch_nomor = k.lck_lch_nomor
+     WHERE h.lch_tanggal >= ? AND h.lch_tanggal < DATE_ADD(?, INTERVAL 1 DAY)
+       AND k.lck_spk_nomor <> ''
+       AND k.lck_brg_kode LIKE ?
+     GROUP BY periode, spk`,
+    [awal, akhir, KODE_KAIN],
+  );
+  return rows;
+};
+
 // ── Master pendukung ────────────────────────────────────────────────────────
 
 const querySpk = (daftar) =>
@@ -233,7 +251,7 @@ const getData = async ({ tglAwal, tglAkhir, grain = "bulan" }) => {
     throw galat("Tanggal awal tidak boleh melebihi tanggal akhir.");
   const fmt = FORMAT_PERIODE[cekGrain(grain)];
 
-  const [permintaan, realisasi, retur, cetak, toleransi, pemakaian] =
+  const [permintaan, realisasi, retur, cetak, toleransi, pemakaian, kainCetak] =
     await Promise.all([
       queryPermintaan(awal, akhir, fmt),
       queryRealisasi(awal, akhir, fmt),
@@ -241,6 +259,7 @@ const getData = async ({ tglAwal, tglAkhir, grain = "bulan" }) => {
       queryCetak(awal, akhir, fmt),
       queryToleransi(),
       queryPemakaian(awal, akhir, fmt),
+      queryKainCetak(awal, akhir, fmt),
     ]);
 
   // Retur tanpa nomor SPK tidak bisa dipetakan ke baris laporan.
@@ -259,7 +278,7 @@ const getData = async ({ tglAwal, tglAkhir, grain = "bulan" }) => {
       .split(",")
       .filter(Boolean);
   const kodeBahan = new Set();
-  [...realisasi, ...pemakaian].forEach((r) =>
+  [...realisasi, ...pemakaian, ...kainCetak].forEach((r) =>
     pecahKode(r.kode_bahan).forEach((k) => kodeBahan.add(k)),
   );
 
@@ -332,6 +351,13 @@ const getData = async ({ tglAwal, tglAkhir, grain = "bulan" }) => {
     const [periode, spk] = k.split("|");
     ambilBaris(periode, spk);
   }
+  // Hanya melengkapi baris yang sudah ada (tidak membuat baris baru)
+  kainCetak.forEach((r) => {
+    const b = baris.get(kunci(r.periode, r.spk));
+    if (b) {
+      b.kodeBahan = [...new Set([...b.kodeBahan, ...pecahKode(r.kode_bahan)])];
+    }
+  });
 
   const rows = [...baris.values()]
     .sort(

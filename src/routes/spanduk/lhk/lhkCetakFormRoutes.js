@@ -31,6 +31,18 @@ router.get(
   controller.getLookupKain,
 );
 router.get(
+  "/lookups/maklon",
+  verifyToken,
+  checkPermission(4, "view"),
+  controller.getLookupMaklon,
+);
+router.get(
+  "/maklon/:nomor/autofill",
+  verifyToken,
+  checkPermission(4, "view"),
+  controller.getMaklonAutofill,
+);
+router.get(
   "/:nomor",
   verifyToken,
   checkPermission(4, "view"),

@@ -25,6 +25,19 @@ const TIPE = "P";
 // Mutasi Produksi dicabut: tidak ada modul yang merujuk LHK Design
 const TABEL_PEMAKAI_LHK = [];
 
+// Snapshot log ubah: header LHK Design tipe ini + komponennya
+const ambilSnapshotDesign = async (q, nomor) => {
+  const [hdr] = await q.query(
+    `SELECT * FROM ${T.hdr} WHERE ld_spk = ? AND ld_tipe = ?`,
+    [nomor, TIPE],
+  );
+  const [komponen] = await q.query(
+    `SELECT * FROM ${T.komponen} WHERE ldk_spk = ? AND ldk_tipe = ?`,
+    [nomor, TIPE],
+  );
+  return { hdr, komponen };
+};
+
 const {
   filterCabang,
   pastikanLhkDiCabang,
@@ -37,6 +50,7 @@ const {
   kolomNomorDtl: "ld_spk",
   kolomSpkDtl: "ld_spk",
   tabelPemakai: TABEL_PEMAKAI_LHK,
+  ambilSnapshot: ambilSnapshotDesign,
 });
 
 module.exports = {
