@@ -303,9 +303,9 @@ const getSpkInfo = async (nomorInput) => {
          AND b.brg_aktif = 'Y'
          AND b.brg_nama LIKE '%LABEL%'
          AND b.brg_nama LIKE ?
-         AND b.brg_nama LIKE ?
+       ORDER BY b.brg_kode
        LIMIT 1`,
-      [`%- ${sz.size}%`, `%${spk.divisi}%`],
+      [`%- ${sz.size} ${spk.divisi}%`],
     );
 
     if (labelRows.length) {
