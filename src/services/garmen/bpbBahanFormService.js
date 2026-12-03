@@ -291,7 +291,6 @@ const getDetail = async (nomor) => {
       ...d,
       lot: (lotByUrut.get(Number(d.nourut_bpb)) || []).join(", "),
       yardmeter,
-      ...(yardmeter ? { jumlahmeter: Number(d.jumlah) } : {}),
       terima,
       kurang: Number(d.totalpo) - terima,
     };
@@ -352,19 +351,11 @@ const getDetail = async (nomor) => {
     [nomor],
   );
 
-  // Spanduk PO yard: jumlah barcode sudah meter, label satuan mengikuti stok (MTR)
-  const kodeYardMeter = new Set(
-    mappedItems.filter((i) => i.yardmeter).map((i) => i.kode),
-  );
-  const barcodesLabel = barcodes.map((b) =>
-    kodeYardMeter.has(b.kode) ? { ...b, satuan: "MTR" } : b,
-  );
-
   return {
     header,
     items: mappedItems,
     poItems,
-    barcodes: barcodesLabel,
+    barcodes,
     qcLots,
     dariQc: qcLots.length > 0,
     statusNgedit,
@@ -628,7 +619,7 @@ const saveData = async (payload, userKode) => {
         }
         if (info.yard && info.campur) {
           throw new Error(
-            `Kode ${item.kode} punya lebih dari satu harga/satuan di PO ${header.bpb_po_nomor}; konversi yard ke meter belum mendukung kasus ini.`,
+            `Kode ${item.kode} punya lebih dari satu harga/satuan di PO ${header.bpb_po_nomor}; kasus ini belum didukung.`,
           );
         }
       }
@@ -729,14 +720,12 @@ const saveData = async (payload, userKode) => {
     let totalBpb = 0;
 
     for (const item of validItemsToInsert) {
-      // Spanduk PO YARD: yard = input user (sumber kebenaran). Meter (stok) dan
-      // harga per meter dihitung server, kiriman klien untuk keduanya diabaikan.
+      // Spanduk PO YARD: disimpan apa adanya dalam yard (stok, harga, barcode),
+      // tanpa konversi. Yard = input user; kiriman klien untuk stok diabaikan.
       const poInfo = adalahSpanduk ? infoPo.get(item.kode) : null;
       const yardMeter = !!poInfo && poInfo.yard;
       const yardTerima = yardMeter ? bulat2(item.jumlahyard) : 0;
-      const jumlahSimpan = yardMeter
-        ? bulat2(yardTerima * YARD_TO_METER)
-        : Number(item.jumlah || 0);
+      const jumlahSimpan = yardMeter ? yardTerima : Number(item.jumlah || 0);
 
       // Kalkulasi sinkronisasi PO (Sesuai tpo, tbpb Delphi di simpandata)
       totalPoSisa += Number(item.totalpo || 0);
@@ -757,7 +746,7 @@ const saveData = async (payload, userKode) => {
           ? bulat2(Number(item.jumlah || 0) / YARD_TO_METER)
           : item.jumlahyard || 0;
       const hargaSimpan = yardMeter
-        ? bulat2(poInfo.harga / YARD_TO_METER)
+        ? poInfo.harga
         : baru
           ? baru.harga
           : item.harga || 0;
@@ -1554,14 +1543,12 @@ const tarikDariQc = async (value) => {
       .filter((d) => kodeTetap.has(d.kode))
       .map((d) => {
         const jumlah = bulat2(usulan.qtyPerKode.get(d.kode) || 0);
-        // Spanduk PO yard: qty QC = yard; stok (jumlah) = meter
-        const meter = bulat2(jumlah * YARD_TO_METER);
         return {
           ...d,
           ...(hasil.get(d.kode) || {}),
           ...(spk.get(d.kode) || {}),
           ...(d.yardmeter
-            ? { jumlah: meter, jumlahmeter: meter, jumlahyard: jumlah }
+            ? { jumlah, jumlahyard: jumlah }
             : { jumlah, ...hitungYard(d.satuan, jumlah) }),
         };
       }),

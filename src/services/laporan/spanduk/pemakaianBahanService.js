@@ -4,6 +4,7 @@ const db = require("../../../config/database");
 const { validasiPeriode } = require("../../spanduk/lhk/lhkCommon");
 
 const GUDANG_UTAMA = "WH006"; // gudang bahan baku P2, selalu tampil dan pertama
+const FAKTOR_YARD = 0.9; // meter ÷ 0.9 = yard (sama dengan Butuh Yard SPK)
 
 const dua = (v) => Math.round((Number(v) || 0) * 100) / 100;
 
@@ -110,9 +111,10 @@ async function getPemakaianBahan(tglAwal, tglAkhir) {
       Nama_Bahan: r.Nama_Bahan || "",
       Nama_Supplier: sup.nama,
       Konstruksi: r.Konstruksi || "",
-      Satuan: "METER",
+      Satuan: "YARD",
       Lebar: r.Lebar,
       Qty_Meter: dua(r.Qty_Meter),
+      Qty_Yard: dua((Number(r.Qty_Meter) || 0) / FAKTOR_YARD),
       Gudang: g,
     };
   });

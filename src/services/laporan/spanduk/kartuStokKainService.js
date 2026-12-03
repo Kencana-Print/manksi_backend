@@ -75,7 +75,7 @@ const getBrowse = async ({ tglAwal, tglAkhir, gudang = "" }) => {
       konstruksi: r.konstruksi || "-",
       panjang: Number(r.panjang),
       lebar: Number(r.lebar),
-      satuan: "METER",
+      satuan: "YARD",
       stock_awal: awal,
       jml_in: masuk,
       jml_out: keluar,
