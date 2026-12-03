@@ -1362,45 +1362,87 @@ const INV_SALES_SUBQUERY = `
   GROUP BY d.invd_inv_nomor
 `;
 
-// Sisa piutang per sales, set-based (satu kali scan kredit).
-// cutoff     = kredit dihitung s.d. tanggal ini (inklusif)
-// tglSebelum = (opsional) hanya invoice dengan tanggal < tglSebelum
-const getSisaPiutangPerSales = async (cutoff, tglSebelum = null) => {
-  const params = [cutoff];
-  let tglFilter = "";
-  if (tglSebelum) {
-    tglFilter = "AND p.tanggal < ?";
-    params.push(tglSebelum);
+// Sisa efektif per invoice: lebih bayar dan sisa di bawah batas dianggap 0.
+const sisaEfektif = (debet, kredit) => {
+  const s = debet - kredit;
+  return s >= MIN_SISA_PIUTANG ? s : 0;
+};
+
+// SATU sumber hitung Target Collection (dipakai summary DAN detail).
+// Satu baris = satu invoice valid, lengkap dengan sales (SPK/SO, fallback
+// sales customer) dan kredit pada tiga cutoff.
+//   cutoffLalu = akhir bulan lalu (baseline piutang lama)
+//   cutoffKini = batas MTD (sisa lama saat ini)
+//   sal        = undefined: semua sales, null: tanpa sales, string: satu sales
+const getInvoiceTargetRows = async ({
+  cutoffLalu,
+  cutoffKini = KREDIT_SAMPAI,
+  sal,
+}) => {
+  const params = [cutoffLalu, cutoffKini];
+  let salCond = "";
+  if (sal === null) {
+    salCond = "AND IFNULL(inv.sal_kode, c.cus_sales) IS NULL";
+  } else if (sal !== undefined) {
+    salCond = "AND IFNULL(inv.sal_kode, c.cus_sales) = ?";
+    params.push(sal);
   }
+
   const [rows] = await db.query(
-    `SELECT t.sal_kode,
-            SUM(IF(t.sisa >= ${MIN_SISA_PIUTANG}, t.sisa, 0)) AS Sisa
-     FROM (
-       SELECT inv.sal_kode,
-              p.debet - IFNULL(kr.kredit, 0) AS sisa
-       FROM piutang_debet p
-       INNER JOIN (${INV_SALES_SUBQUERY}) inv ON inv.nota = p.nota
-       LEFT JOIN (
-          SELECT IFNULL(tfm.invf_normal, kd.nota) AS nota,
-                 SUM(kd.kredit) AS kredit
-          FROM piutang_kredit_detail kd
-          INNER JOIN piutang_kredit_header kh ON kh.nomor = kd.nomor
-          LEFT JOIN tinv_flag tfm ON tfm.invf_taknormal = kd.nota
-          WHERE kh.tanggal <= ?
-          GROUP BY IFNULL(tfm.invf_normal, kd.nota)
-       ) kr ON kr.nota = p.nota
-       WHERE inv.sal_kode IS NOT NULL
-         AND p.is_writeoff = 0
-         AND (p.flag = 0 OR EXISTS (SELECT 1 FROM tinv_flag tf WHERE tf.invf_normal = p.nota))
-         ${PILIH_NORMAL_FILTER}
-         ${tglFilter}
-     ) t
-     GROUP BY t.sal_kode`,
+    `SELECT p.nota,
+            tfm.taknormal AS nota_tampil,
+            DATE_FORMAT(p.tanggal, '%Y-%m-%d') AS tgl,
+            DATE_FORMAT(p.tanggal, '%Y-%m') AS bulan,
+            DATE_FORMAT(p.tanggal, '%d-%m-%Y') AS tgl_tampil,
+            DATE_FORMAT(p.tanggal_tempo, '%d-%m-%Y') AS tempo,
+            DATEDIFF(CURDATE(), p.tanggal_tempo) AS telat,
+            p.customer AS cus_kode,
+            IFNULL(c.cus_nama, '') AS cus_nama,
+            IFNULL(inv.sal_kode, c.cus_sales) AS sal_kode,
+            p.debet,
+            IFNULL(kr.kr_all, 0) AS kr_all,
+            IFNULL(kr.kr_lalu, 0) AS kr_lalu,
+            IFNULL(kr.kr_kini, 0) AS kr_kini
+     FROM piutang_debet p
+     LEFT JOIN (${INV_SALES_SUBQUERY}) inv ON inv.nota = p.nota
+     LEFT JOIN tcustomer c ON c.cus_kode = p.customer
+     LEFT JOIN (
+       SELECT invf_normal, MIN(invf_taknormal) AS taknormal
+       FROM tinv_flag GROUP BY invf_normal
+     ) tfm ON tfm.invf_normal = p.nota
+     LEFT JOIN (
+       SELECT IFNULL(tf.invf_normal, kd.nota) AS nota,
+              SUM(kd.kredit) AS kr_all,
+              SUM(IF(kh.tanggal <= ?, kd.kredit, 0)) AS kr_lalu,
+              SUM(IF(kh.tanggal <= ?, kd.kredit, 0)) AS kr_kini
+       FROM piutang_kredit_detail kd
+       INNER JOIN piutang_kredit_header kh ON kh.nomor = kd.nomor
+       LEFT JOIN tinv_flag tf ON tf.invf_taknormal = kd.nota
+       GROUP BY IFNULL(tf.invf_normal, kd.nota)
+     ) kr ON kr.nota = p.nota
+     WHERE p.is_writeoff = 0
+       AND (p.flag = 0 OR EXISTS (SELECT 1 FROM tinv_flag tf3 WHERE tf3.invf_normal = p.nota))
+       ${PILIH_NORMAL_FILTER}
+       ${salCond}`,
     params,
   );
-  const map = new Map();
-  rows.forEach((r) => map.set(r.sal_kode, Number(r.Sisa) || 0));
-  return map;
+
+  return rows.map((r) => ({
+    nota: r.nota,
+    notaTampil: r.nota_tampil || r.nota,
+    tgl: r.tgl,
+    bulan: r.bulan,
+    tglTampil: r.tgl_tampil,
+    tempo: r.tempo,
+    telat: Number(r.telat) || 0,
+    cusKode: r.cus_kode,
+    cusNama: r.cus_nama,
+    salKode: r.sal_kode,
+    debet: Number(r.debet) || 0,
+    krAll: Number(r.kr_all) || 0,
+    krLalu: Number(r.kr_lalu) || 0,
+    krKini: Number(r.kr_kini) || 0,
+  }));
 };
 
 const getTargetCollectionSales = async (user, bulan, tahun) => {
@@ -1434,102 +1476,69 @@ const getTargetCollectionSales = async (user, bulan, tahun) => {
     rangeStartThn -= 1;
   }
   const rangeStart = `${rangeStartThn}-${String(rangeStartBln).padStart(2, "0")}-01`;
-  const rangeEndDate = new Date(targetThn, targetBln, 0);
-  const rangeEnd = toLocalDateStr(rangeEndDate);
+  const rangeEnd = toLocalDateStr(new Date(targetThn, targetBln, 0));
   const targetBulanKey = `${targetThn}-${String(targetBln).padStart(2, "0")}`;
+  const tglAwalTarget = `${targetBulanKey}-01`;
+  const akhirBulanLalu = toLocalDateStr(new Date(thn, bln - 1, 0));
 
-  const NOT_DIKIRIM_FILTER = `
-    AND p.nota NOT IN (SELECT x.inv_nomor FROM tinv_hdr x WHERE x.INV_Keterangan LIKE "%INV YG DIKIRIM%")
-  `;
-
-  const [targetRows] = await db.query(
-    `SELECT
-     inv.sal_kode,
-     DATE_FORMAT(p.tanggal, '%Y-%m') AS Bulan,
-     SUM(p.debet) AS Omzet
-   FROM piutang_debet p
-   INNER JOIN (${INV_SALES_SUBQUERY}) inv ON inv.nota = p.nota
-   WHERE inv.sal_kode IS NOT NULL
-     AND p.is_writeoff = 0
-     AND (p.flag = 0 OR EXISTS (SELECT 1 FROM tinv_flag tf WHERE tf.invf_normal = p.nota))
-     ${PILIH_NORMAL_FILTER}
-     AND p.tanggal >= ? AND p.tanggal <= ?
-   GROUP BY inv.sal_kode, Bulan`,
-    [rangeStart, rangeEnd],
-  );
-
-  const targetMtdBySales = {};
-  const targetYtdBySales = {};
-  for (const r of targetRows) {
-    const omzet = Number(r.Omzet) || 0;
-    targetYtdBySales[r.sal_kode] = (targetYtdBySales[r.sal_kode] || 0) + omzet;
-    if (r.Bulan === targetBulanKey) {
-      targetMtdBySales[r.sal_kode] =
-        (targetMtdBySales[r.sal_kode] || 0) + omzet;
-    }
-  }
-
-  // ⬅ DIUBAH: scope ke invoice yang TERBIT di bulan target saja
-  // (DATE_FORMAT(p.tanggal, '%Y-%m') = targetBulanKey) — sebelumnya
-  // tanpa filter tanggal sama sekali (all-time).
-  const [piutangRows] = await db.query(
-    `SELECT inv.sal_kode,
-            SUM(p.debet - IFNULL((
-              SELECT SUM(kd.kredit)
-              FROM piutang_kredit_detail kd
-              INNER JOIN piutang_kredit_header kh ON kh.nomor = kd.nomor
-              WHERE kd.nota = IFNULL(
-                (SELECT tf.invf_taknormal FROM tinv_flag tf WHERE tf.invf_normal = p.nota LIMIT 1),
-                p.nota
-              )
-              AND kh.tanggal <= ?
-            ), 0)) AS Sisa
-    FROM piutang_debet p
-    INNER JOIN (${INV_SALES_SUBQUERY}) inv ON inv.nota = p.nota
-    WHERE inv.sal_kode IS NOT NULL
-      AND p.is_writeoff = 0
-      AND (p.flag = 0 OR EXISTS (SELECT 1 FROM tinv_flag tf WHERE tf.invf_normal = p.nota))
-      ${PILIH_NORMAL_FILTER}
-      AND DATE_FORMAT(p.tanggal, '%Y-%m') = ?
-    GROUP BY inv.sal_kode`,
-    [KREDIT_SAMPAI, targetBulanKey],
-  );
-  const piutangBySales = {};
-  for (const r of piutangRows) piutangBySales[r.sal_kode] = Number(r.Sisa) || 0;
-
-  const mtdEndDate = new Date(thn, bln, 0);
+  const mtdEndCandidate = toLocalDateStr(new Date(thn, bln, 0));
   const todayStr = toLocalDateStr(now);
-  const mtdEndCandidate = toLocalDateStr(mtdEndDate);
   const mtdEnd = mtdEndCandidate < todayStr ? mtdEndCandidate : todayStr;
   const ytdStart = `${thn}-01-01`;
 
+  // Satu query per-invoice: sumber yang sama dengan drill-down detail.
+  const rows = await getInvoiceTargetRows({
+    cutoffLalu: akhirBulanLalu,
+    cutoffKini: mtdEnd,
+  });
+
+  const targetMtdBySales = {};
+  const targetYtdBySales = {};
+  const piutangBySales = {};
+  const realtimeBySales = {};
+  const lamaAwalBySales = {};
+  const lamaKiniBySales = {};
+  const tambah = (o, k, v) => {
+    o[k] = (o[k] || 0) + v;
+  };
+
+  for (const r of rows) {
+    if (!r.salKode) continue;
+    tambah(realtimeBySales, r.salKode, sisaEfektif(r.debet, r.krAll));
+
+    if (r.tgl >= rangeStart && r.tgl <= rangeEnd) {
+      tambah(targetYtdBySales, r.salKode, r.debet);
+      if (r.bulan === targetBulanKey) {
+        tambah(targetMtdBySales, r.salKode, r.debet);
+        tambah(piutangBySales, r.salKode, sisaEfektif(r.debet, r.krAll));
+      }
+    }
+
+    if (r.tgl < tglAwalTarget) {
+      tambah(lamaAwalBySales, r.salKode, sisaEfektif(r.debet, r.krLalu));
+      tambah(lamaKiniBySales, r.salKode, sisaEfektif(r.debet, r.krKini));
+    }
+  }
+
+  // Collection YTD: atribusi sales sama (SPK/SO, fallback sales customer)
   const [collectionYtdRows] = await db.query(
-    `SELECT inv.sal_kode, SUM(d.kredit) AS Bayar
+    `SELECT IFNULL(inv.sal_kode, c.cus_sales) AS sal_kode,
+            SUM(d.kredit) AS Bayar
      FROM piutang_kredit_detail d
      INNER JOIN piutang_kredit_header h ON h.nomor = d.nomor
      INNER JOIN piutang_debet p ON p.nota = d.nota
-     INNER JOIN (${INV_SALES_SUBQUERY}) inv ON inv.nota = d.nota
-     WHERE inv.sal_kode IS NOT NULL
+     LEFT JOIN (${INV_SALES_SUBQUERY}) inv ON inv.nota = d.nota
+     LEFT JOIN tcustomer c ON c.cus_kode = p.customer
+     WHERE IFNULL(inv.sal_kode, c.cus_sales) IS NOT NULL
        AND h.tanggal >= ? AND h.tanggal <= ?
-       ${NOT_DIKIRIM_FILTER}
-     GROUP BY inv.sal_kode`,
+       AND p.nota NOT IN (SELECT x.inv_nomor FROM tinv_hdr x WHERE x.INV_Keterangan LIKE "%INV YG DIKIRIM%")
+     GROUP BY IFNULL(inv.sal_kode, c.cus_sales)`,
     [ytdStart, mtdEnd],
   );
-
   const collectionYtdBySales = {};
   for (const r of collectionYtdRows) {
     collectionYtdBySales[r.sal_kode] = Number(r.Bayar) || 0;
   }
-
-  // ── Piutang lama (invoice SEBELUM bulan target) + piutang real-time ──
-  const tglAwalTarget = `${targetThn}-${String(targetBln).padStart(2, "0")}-01`;
-  const akhirBulanLalu = toLocalDateStr(new Date(thn, bln - 1, 0));
-
-  const [realtimeMap, lamaAwalMap, lamaKiniMap] = await Promise.all([
-    getSisaPiutangPerSales("9999-12-31"), // real-time, semua invoice, all time
-    getSisaPiutangPerSales(akhirBulanLalu, tglAwalTarget), // baseline target lama
-    getSisaPiutangPerSales(mtdEnd, tglAwalTarget), // sisa lama saat ini
-  ]);
 
   const [salesRows] = await db.query(
     `SELECT sal_kode, sal_nama FROM tsales WHERE sal_nama NOT IN (?)`,
@@ -1539,8 +1548,8 @@ const getTargetCollectionSales = async (user, bulan, tahun) => {
     ...Object.keys(targetYtdBySales),
     ...Object.keys(piutangBySales),
     ...Object.keys(collectionYtdBySales),
-    ...realtimeMap.keys(),
-    ...lamaAwalMap.keys(),
+    ...Object.keys(realtimeBySales),
+    ...Object.keys(lamaAwalBySales),
   ]);
 
   const items = salesRows
@@ -1552,9 +1561,9 @@ const getTargetCollectionSales = async (user, bulan, tahun) => {
       const collectionMtdOmzet = targetMtd - piutang;
       const collectionYtd = collectionYtdBySales[s.sal_kode] || 0;
 
-      const piutangRealtime = realtimeMap.get(s.sal_kode) || 0;
-      const targetPiutangLama = Math.max(lamaAwalMap.get(s.sal_kode) || 0, 0);
-      const sisaPiutangLama = Math.max(lamaKiniMap.get(s.sal_kode) || 0, 0);
+      const piutangRealtime = realtimeBySales[s.sal_kode] || 0;
+      const targetPiutangLama = lamaAwalBySales[s.sal_kode] || 0;
+      const sisaPiutangLama = lamaKiniBySales[s.sal_kode] || 0;
       const collectionLama = Math.max(targetPiutangLama - sisaPiutangLama, 0);
 
       const targetTotal = targetMtd + targetPiutangLama;
@@ -1635,12 +1644,10 @@ const getTargetCollectionSales = async (user, bulan, tahun) => {
   };
 };
 
-// ── Drill-down Target Collection per Sales — daftar invoice yang jadi
-// penyusun Target Bulan Ini (dan Piutang Saat Ini) untuk 1 sales
-// tertentu, buat crosscheck manual. Scope & atribusi PERSIS sama
-// dengan getTargetCollectionSales (invoice terbit di bulan M-2,
-// fallback sales dari cus_sales, exclude EXCLUDED_SALES) — supaya
-// SUM(rows.Debet) di sini selalu sama dengan targetMtd di summary.
+// Drill-down Target Collection per Sales. Memakai getInvoiceTargetRows yang
+// SAMA dengan summary, jadi:
+//   ringkasan.baru.debet = Target Omzet,   ringkasan.baru.sisa = Piutang Saat Ini
+//   ringkasan.lama.sisa  = Target Piutang Lama
 const getTargetCollectionDetail = async (user, salKode, bulan, tahun) => {
   const bagian = (user.bagian || "").toUpperCase();
   const allowed = [
@@ -1668,123 +1675,68 @@ const getTargetCollectionDetail = async (user, salKode, bulan, tahun) => {
   const tglAwalTarget = `${targetBulanKey}-01`;
   const akhirBulanLalu = toLocalDateStr(new Date(thn, bln - 1, 0));
 
-  const ATTR_SUBQUERY = `
-    SELECT p.nota,
-      IFNULL(inv.sal_kode, c.cus_sales) AS sal_kode
-    FROM piutang_debet p
-    LEFT JOIN (
-      SELECT d.invd_inv_nomor AS nota,
-             MAX(COALESCE(s.spk_sal_kode, so.so_sal_kode)) AS sal_kode
-      FROM tinv_dtl d
-      LEFT JOIN tspk s ON s.spk_nomor = d.invd_spk_nomor
-      LEFT JOIN tsalesorder so ON so.so_nomor = d.invd_spk_nomor
-      GROUP BY d.invd_inv_nomor
-    ) inv ON inv.nota = p.nota
-    LEFT JOIN tcustomer c ON c.cus_kode = p.customer
-  `;
+  const rows = await getInvoiceTargetRows({
+    cutoffLalu: akhirBulanLalu,
+    sal: salKode || null,
+  });
 
-  const salKodeFilter = salKode ? `attr.sal_kode = ?` : `attr.sal_kode IS NULL`;
-  const salParams = salKode ? [salKode] : [];
+  const urut = (a, b) =>
+    a.tgl === b.tgl ? a.nota.localeCompare(b.nota) : a.tgl < b.tgl ? -1 : 1;
 
-  // jenis: 'BARU' (invoice bulan target) / 'LAMA' (invoice sebelum bulan target)
-  // kreditCutoff: kredit dihitung s.d. tanggal ini
-  const queryInvoice = async (
+  const bentuk = (jenis, r, sisa) => ({
     jenis,
-    kreditCutoff,
-    tanggalCond,
-    tanggalParams,
-    having,
-  ) => {
-    const [rows] = await db.query(
-      `SELECT
-        '${jenis}' AS Jenis,
-        IFNULL((SELECT tf.invf_taknormal FROM tinv_flag tf WHERE tf.invf_normal = p.nota LIMIT 1), p.nota) AS Nota,
-        DATE_FORMAT(p.tanggal, '%d-%m-%Y') AS Tanggal,
-        p.customer AS CusKode,
-        IFNULL(c.cus_nama, '') AS CusNama,
-        IFNULL((
-          SELECT pd2.debet
-          FROM piutang_debet pd2
-          WHERE pd2.nota = (SELECT tf.invf_taknormal FROM tinv_flag tf WHERE tf.invf_normal = p.nota LIMIT 1)
-            AND pd2.is_writeoff = 0
-          LIMIT 1
-        ), p.debet) AS Debet,
-        (IFNULL((
-            SELECT pd2.debet
-            FROM piutang_debet pd2
-            WHERE pd2.nota = (SELECT tf.invf_taknormal FROM tinv_flag tf WHERE tf.invf_normal = p.nota LIMIT 1)
-              AND pd2.is_writeoff = 0
-            LIMIT 1
-          ), p.debet) - IFNULL((
-          SELECT SUM(kd.kredit)
-          FROM piutang_kredit_detail kd
-          INNER JOIN piutang_kredit_header kh ON kh.nomor = kd.nomor
-          WHERE kd.nota = IFNULL(
-            (SELECT tf.invf_taknormal FROM tinv_flag tf WHERE tf.invf_normal = p.nota LIMIT 1),
-            p.nota
-          )
-          AND kh.tanggal <= ?
-        ), 0)) AS Sisa,
-        p.tanggal AS TglSort,
-        p.nota AS NotaAsli,
-        DATE_FORMAT(p.tanggal_tempo, '%d-%m-%Y') AS Tempo,
-        DATEDIFF(CURDATE(), p.tanggal_tempo) AS Telat,
-        ${INKASO_SISA_CORR} AS SisaKini,
-        EXISTS (
-          SELECT 1 FROM tproyeksi_inkaso k
-          WHERE k.pik_nota = p.nota AND k.pik_status <> 'BATAL'
-        ) AS SudahDitandai
-      FROM piutang_debet p
-      INNER JOIN (${ATTR_SUBQUERY}) attr ON attr.nota = p.nota
-      LEFT JOIN tcustomer c ON c.cus_kode = p.customer
-      WHERE p.is_writeoff = 0
-        AND (p.flag = 0 OR EXISTS (SELECT 1 FROM tinv_flag tf WHERE tf.invf_normal = p.nota))
-        ${PILIH_NORMAL_FILTER}
-        AND ${tanggalCond}
-        AND ${salKodeFilter}
-      ${having}
-      ORDER BY p.tanggal, p.nota`,
-      [kreditCutoff, ...tanggalParams, ...salParams],
-    );
-    return rows;
-  };
+    nota: r.notaTampil,
+    notaAsli: r.nota,
+    tanggal: r.tglTampil,
+    tempo: r.tempo,
+    terlambatHari: r.telat,
+    cusKode: r.cusKode,
+    cusNama: r.cusNama,
+    debet: r.debet,
+    sisa,
+    terbayar: r.debet - sisa,
+    sisaKini: sisaEfektif(r.debet, r.krAll),
+    sudahDitandai: false,
+  });
 
-  const [rowsBaru, rowsLama] = await Promise.all([
-    queryInvoice(
-      "BARU",
-      KREDIT_SAMPAI,
-      "DATE_FORMAT(p.tanggal, '%Y-%m') = ?",
-      [targetBulanKey],
-      "",
-    ),
-    queryInvoice(
-      "LAMA",
-      akhirBulanLalu,
-      "p.tanggal < ?",
-      [tglAwalTarget],
-      `HAVING Sisa >= ${MIN_SISA_PIUTANG}`,
-    ),
-  ]);
+  const baru = rows
+    .filter((r) => r.bulan === targetBulanKey)
+    .sort(urut)
+    .map((r) => bentuk("BARU", r, sisaEfektif(r.debet, r.krAll)));
+
+  const lama = rows
+    .filter((r) => r.tgl < tglAwalTarget && sisaEfektif(r.debet, r.krLalu) > 0)
+    .sort(urut)
+    .map((r) => bentuk("LAMA", r, sisaEfektif(r.debet, r.krLalu)));
+
+  const items = [...baru, ...lama];
+
+  // Penanda inkaso: query kecil khusus invoice yang tampil
+  if (items.length) {
+    const [tandaRows] = await db.query(
+      `SELECT DISTINCT pik_nota FROM tproyeksi_inkaso
+       WHERE pik_status <> 'BATAL' AND pik_nota IN (?)`,
+      [items.map((i) => i.notaAsli)],
+    );
+    const ditandai = new Set(tandaRows.map((t) => t.pik_nota));
+    for (const i of items) i.sudahDitandai = ditandai.has(i.notaAsli);
+  }
+
+  const jumlah = (arr, f) => arr.reduce((s, x) => s + f(x), 0);
 
   return {
     targetBulanLabel: `${String(targetBln).padStart(2, "0")}/${targetThn}`,
-    items: [...rowsBaru, ...rowsLama].map((r) => ({
-      jenis: r.Jenis,
-      nota: r.Nota,
-      notaAsli: r.NotaAsli,
-      tanggal: r.Tanggal,
-      tempo: r.Tempo,
-      terlambatHari: Number(r.Telat) || 0,
-      cusKode: r.CusKode,
-      cusNama: r.CusNama,
-      debet: Number(r.Debet) || 0,
-      sisa: (Number(r.Sisa) || 0) >= MIN_SISA_PIUTANG ? Number(r.Sisa) : 0,
-      terbayar:
-        (Number(r.Debet) || 0) -
-        ((Number(r.Sisa) || 0) >= MIN_SISA_PIUTANG ? Number(r.Sisa) : 0),
-      sisaKini: Number(r.SisaKini) || 0,
-      sudahDitandai: Number(r.SudahDitandai) === 1,
-    })),
+    items,
+    ringkasan: {
+      baru: {
+        debet: jumlah(baru, (i) => i.debet),
+        sisa: jumlah(baru, (i) => i.sisa),
+      },
+      lama: {
+        debet: jumlah(lama, (i) => i.debet),
+        sisa: jumlah(lama, (i) => i.sisa),
+      },
+    },
   };
 };
 
