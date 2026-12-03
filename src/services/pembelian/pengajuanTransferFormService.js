@@ -171,8 +171,25 @@ const getPoExternalOptions = async (search = "") => {
   return rows;
 };
 
+// Petty cash Kaosan hanya boleh diajukan Finance bila sudah direkap Purchasing:
+// ada di baris rekap AKTIF bertipe PCK. Hasil: Set nomor petty cash (huruf besar).
+const pckSudahDirekap = async (conn, nomors = null) => {
+  const [rows] = await conn.query(
+    `SELECT DISTINCT d.rkbd_nota AS nota
+     FROM trekap_bayar_dtl d
+     INNER JOIN trekap_bayar_hdr h
+       ON h.rkb_nomor = d.rkbd_nomor AND h.rkb_status = 'AKTIF'
+     WHERE d.rkbd_tipe = 'PCK'${nomors ? " AND d.rkbd_nota IN (?)" : ""}`,
+    nomors ? [nomors] : [],
+  );
+  return new Set(rows.map((r) => String(r.nota).toUpperCase()));
+};
+
 // ── Petty Cash (F4) ───────────────────────────────────────────────────
 const getPettyCashOptions = async (search = "") => {
+  const direkap = await pckSudahDirekap(db);
+  if (!direkap.size) return [];
+
   const [rows] = await db.query(
     `
     SELECT h.pck_nomor AS nomor,
@@ -193,7 +210,9 @@ const getPettyCashOptions = async (search = "") => {
   `,
     [`%${search}%`, `%${search}%`],
   );
-  return rows.map((r) => ({ ...r, nominal: Number(r.nominal) }));
+  return rows
+    .filter((r) => direkap.has(String(r.nomor).toUpperCase()))
+    .map((r) => ({ ...r, nominal: Number(r.nominal) }));
 };
 
 // ── BKK (F1) — cari nomor BKK yang mau dipanggil ke Pengajuan Transfer.
@@ -389,6 +408,45 @@ const validasiPoLain = async (conn, detail) => {
         `Nominal melebihi sisa PO ${g.po} (supplier ${g.sup}). Sisa: ${sisa.toLocaleString("id-ID")}.`,
       );
     }
+  }
+};
+
+// Petty cash yang diketik manual di No. Transaksi juga harus sudah direkap.
+// Baris yang sudah tersimpan di pengajuan ini atau berasal dari sisa dokumen
+// lama dilewati, supaya mengubah dokumen lama tidak ikut terblokir.
+const validasiPckSudahDirekap = async (conn, detail, nomorPjt) => {
+  const baris = detail.filter(
+    (d) => d.nama && d.trs && !d.jurnal && !d.batal && !d.asalNomor,
+  );
+  if (!baris.length) return;
+
+  const daftar = [...new Set(baris.map((d) => String(d.trs).trim()))];
+  const [pck] = await conn.query(
+    `SELECT pck_nomor FROM retail.tpettycash_klaim_hdr WHERE pck_nomor IN (?)`,
+    [daftar],
+  );
+  if (!pck.length) return; // bukan petty cash
+  const kanonik = new Map(
+    pck.map((r) => [r.pck_nomor.toUpperCase(), r.pck_nomor]),
+  );
+
+  const [lama] = await conn.query(
+    `SELECT DISTINCT ptd_trs FROM finance.tpengajuan_transfer_dtl
+     WHERE ptd_nomor = ? AND ptd_trs IN (?)`,
+    [nomorPjt || "", [...kanonik.values()]],
+  );
+  const sudahDiSini = new Set(lama.map((r) => String(r.ptd_trs).toUpperCase()));
+  const direkap = await pckSudahDirekap(conn, [...kanonik.values()]);
+
+  for (const d of baris) {
+    const kunci = String(d.trs).trim().toUpperCase();
+    const nomor = kanonik.get(kunci);
+    if (!nomor || sudahDiSini.has(kunci)) continue;
+    if (!direkap.has(kunci))
+      throw new Error(
+        `Petty cash ${nomor} belum direkap Purchasing. Minta Purchasing memasukkannya lewat Rekap Pengajuan di Rekap Pembayaran.`,
+      );
+    d.trs = nomor;
   }
 };
 
@@ -1968,6 +2026,9 @@ const saveData = async (payload, user) => {
     if (!detail.some((d) => d.nama && d.diajukan !== false)) {
       throw new Error("Minimal satu baris harus diceklis untuk diajukan.");
     }
+
+    // Sebelum header/detail disentuh: tabel finance MyISAM, tidak bisa rollback
+    await validasiPckSudahDirekap(conn, detail, nomor);
 
     if (isEdit) {
       await conn.query(
