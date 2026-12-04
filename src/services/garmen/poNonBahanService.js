@@ -43,13 +43,11 @@ const getBrowse = async (startDate, endDate, jenis, cabang, user) => {
   const queryMaster = `
     SELECT 
       h.po_nomor AS Nomor, h.po_jenis AS Jenis, DATE_FORMAT(h.po_tanggal, '%Y-%m-%d') AS Tanggal, 
-      IFNULL((SELECT GROUP_CONCAT(DISTINCT x.pod_mb_nomor ORDER BY x.pod_mb_nomor SEPARATOR ', ')
-              FROM tgarmenpo_dtl x
-              IF(h.po_direksi = 1, 'DIREKSI',
-              IFNULL((SELECT GROUP_CONCAT(DISTINCT x.pod_mb_nomor ORDER BY x.pod_mb_nomor SEPARATOR ', ')
+      IF(h.po_direksi = 1, 'DIREKSI',
+        IFNULL((SELECT GROUP_CONCAT(DISTINCT x.pod_mb_nomor ORDER BY x.pod_mb_nomor SEPARATOR ', ')
                 FROM tgarmenpo_dtl x
                 WHERE x.pod_nomor = h.po_nomor AND x.pod_mb_nomor <> ''), h.po_mb_nomor)
-              ) AS NoMinta
+      ) AS NoMinta,
       ${selectSup}
       h.po_ket AS Keterangan, h.po_status AS Status, h.po_cab AS Cab, h.po_kecab AS KeCab, 
       IFNULL(h.user_create, "") AS Usr, IFNULL(h.user_modified, "") AS Modified,
