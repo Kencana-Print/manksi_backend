@@ -5,6 +5,22 @@ const { kondisiSpanduk } = require("../master/garmenBrgService");
 // Cabang tanpa Gudang Produksi, SPK, dan MKA (P02: satu permintaan untuk banyak SPK)
 const CABANG_TANPA_SPK = ["P02", "P03", "P05"];
 
+// Cabang tujuan yang valid untuk field "Minta Ke"
+const MINTA_KE_VALID = ["P01", "P02", "P03", "P04", "P05", "HO-"];
+
+const normalizeMintaKe = (value, cabang) => {
+  let val = String(value || "")
+    .trim()
+    .toUpperCase();
+  if (val === "HO") val = "HO-";
+  if (MINTA_KE_VALID.includes(val)) return val;
+
+  let fallback = String(cabang || "")
+    .trim()
+    .toUpperCase();
+  return fallback === "HO" ? "HO-" : fallback;
+};
+
 /**
  * Generate Nomor Permintaan sesuai logic Delphi
  */
@@ -258,6 +274,10 @@ const saveData = async (payload, user) => {
       ":" +
       String(now.getSeconds()).padStart(2, "0");
     const { jenis, tanggal, cabang, gudangPeminta, spk, keterangan } = payload;
+    const mintaKe = normalizeMintaKe(
+      payload.mintake ?? payload.min_mintake,
+      cabang,
+    );
 
     // Normalisasi Bagian User (Upper case)
     const bagianUser = user.bagian ? user.bagian.toUpperCase() : "";
@@ -347,11 +367,12 @@ const saveData = async (payload, user) => {
     if (isEdit) {
       await conn.query(
         `UPDATE tgarmenminta_hdr SET 
-          min_tanggal=?, min_cab=?, min_gp=?, min_spk_nomor=?, min_ket=?, date_modified=NOW(), user_modified=? 
+          min_tanggal=?, min_cab=?, min_mintake=?, min_gp=?, min_spk_nomor=?, min_ket=?, date_modified=NOW(), user_modified=?
          WHERE min_nomor=?`,
         [
           tanggal,
           cabang,
+          mintaKe,
           finalGudang,
           finalSPK,
           keterangan || "",
@@ -363,13 +384,14 @@ const saveData = async (payload, user) => {
       nomor = await generateNomor(jenis, tanggal, conn);
       await conn.query(
         `INSERT INTO tgarmenminta_hdr 
-          (min_jenis, min_nomor, min_tanggal, min_cab, min_gp, min_spk_nomor, min_bagian, min_ket, date_create, user_create, min_close)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, NOW(), ?, 0)`,
+          (min_jenis, min_nomor, min_tanggal, min_cab, min_mintake, min_gp, min_spk_nomor, min_bagian, min_ket, date_create, user_create, min_close)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), ?, 0)`,
         [
           jenis,
           nomor,
           tanggal,
           cabang,
+          mintaKe,
           finalGudang,
           finalSPK,
           bagianUser,
