@@ -104,6 +104,23 @@ const SQL_BPB_PON_SUDAH_VOUCHER = `
     WHERE b.bpb_po_nomor = h.po_nomor
   )`;
 
+// Nilai baris voucher PON yang dianggap sudah terpakai. Dasarnya Pengajuan
+// Transfer aktif atas voucher itu (ptd_trs = nomor voucher, ptd_batal = ''),
+// dibagi proporsional terhadap net voucher. Voucher yang belum punya baris
+// pengajuan aktif dihitung penuh supaya PO tidak bisa divoucherkan dobel.
+const sqlPonTerpakai = (v = "v") => `
+  IF(EXISTS (SELECT 1 FROM finance.tpengajuan_transfer_dtl t
+             WHERE t.ptd_trs = ${v}.voud_vou_nomor AND t.ptd_batal = ''),
+     LEAST(${v}.voud_total,
+       IFNULL(ROUND(${v}.voud_total * (
+         SELECT SUM(t.ptd_nominal) FROM finance.tpengajuan_transfer_dtl t
+         WHERE t.ptd_trs = ${v}.voud_vou_nomor AND t.ptd_batal = ''
+       ) / NULLIF((
+         SELECT ${sqlNominalVoucher("vh")} FROM tvoucher_hdr vh
+         WHERE vh.vou_nomor = ${v}.voud_vou_nomor
+       ), 0), 2), ${v}.voud_total)),
+     ${v}.voud_total)`;
+
 const getInfoPoNonBahan = async (
   po,
   sup,
@@ -128,7 +145,7 @@ const getInfoPoNonBahan = async (
   if (!tot) return null;
 
   const [[vou]] = await db.query(
-    `SELECT IFNULL(SUM(v.voud_total), 0) AS sudah
+    `SELECT IFNULL(SUM(${sqlPonTerpakai("v")}), 0) AS sudah
      FROM tvoucher_dtl v
      WHERE v.voud_nota = ? AND v.voud_type = 'PON' AND v.voud_vou_nomor <> ?`,
     [tot.nomor, excludeVou],
@@ -301,8 +318,9 @@ const getAlokasiDpBpg = async (bpbNomor) => {
   );
   if (!h || !h.po) return { po: "", total: 0, alokasi: 0 };
   const [[dp]] = await db.query(
-    `SELECT IFNULL(SUM(voud_total), 0) AS dp FROM tvoucher_dtl
-     WHERE voud_nota = ? AND voud_type = 'PON'`,
+    `SELECT IFNULL(SUM(${sqlPonTerpakai("v")}), 0) AS dp
+     FROM tvoucher_dtl v
+     WHERE v.voud_nota = ? AND v.voud_type = 'PON'`,
     [h.po],
   );
   if (!(Number(dp.dp) > 0)) return { po: h.po, total: 0, alokasi: 0 };
@@ -1162,7 +1180,7 @@ const searchNota = async (type, supKode, search = "") => {
                     CONCAT(CONVERT(h.po_jenis USING utf8mb4) COLLATE utf8mb4_general_ci, ' | ', IF(h.po_ppn > 0, 'PPN', 'Non PPN')) AS Info,
                     ${SQL_TOTAL_PON} AS Total,
                     IFNULL((
-                      SELECT SUM(v.voud_total) FROM tvoucher_dtl v
+                      SELECT SUM(${sqlPonTerpakai("v")}) FROM tvoucher_dtl v
                       WHERE v.voud_nota = h.po_nomor AND v.voud_type = 'PON'
                     ), 0)
                     + IFNULL((
@@ -1214,7 +1232,7 @@ const getNilaiSisa = async (nota, tipe = "") => {
   if (tipe === "PON") {
     const [[po]] = await db.query(
       `SELECT ${SQL_TOTAL_PON} AS total,
-              IFNULL((SELECT SUM(v.voud_total) FROM tvoucher_dtl v
+              IFNULL((SELECT SUM(${sqlPonTerpakai("v")}) FROM tvoucher_dtl v
                       WHERE v.voud_nota = h.po_nomor AND v.voud_type = 'PON'), 0)
               + IFNULL((SELECT SUM(bv.voud_total)
                         FROM tgarmenbpb_hdr b
@@ -2537,7 +2555,7 @@ const getSisaPoBatch = async (daftar) => {
     const [rows] = await db.query(
       // PON
       `SELECT h.po_nomor AS nomor, ${SQL_TOTAL_PON} AS total,
-              IFNULL((SELECT SUM(v.voud_total) FROM tvoucher_dtl v
+              IFNULL((SELECT SUM(${sqlPonTerpakai("v")}) FROM tvoucher_dtl v
                       WHERE v.voud_nota = h.po_nomor AND v.voud_type = 'PON'), 0)
               + IFNULL((SELECT SUM(bv.voud_total)
                         FROM tgarmenbpb_hdr b
