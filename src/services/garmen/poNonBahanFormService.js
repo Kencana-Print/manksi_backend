@@ -290,6 +290,7 @@ const getDetailForm = async (nomor, user) => {
     if (hdrRows.length === 0) throw new Error("Nomor tersebut belum ada.");
     const header = hdrRows[0];
     header.po_ppn = Number(header.po_ppn) || 0;
+    header.po_direksi = Number(header.po_direksi) || 0;
 
     // Cek Status Kunci Periode & PIN (cekClose Delphi)
     const zdtClose = await tutupBukuService.getTanggalTutupBuku();
@@ -346,6 +347,11 @@ const getDetailForm = async (nomor, user) => {
     const [dtlRows] = await conn.query(qDtl, [nomor]);
 
     for (const d of dtlRows) {
+      if (header.po_direksi) {
+        d.sudah = 0;
+        d.belum = 0;
+        continue;
+      }
       d.sudah = await getQtySudah(nomor, d.mbNomor, d.Kode, conn);
       d.belum = Number(d.minta || 0) - d.sudah;
     }
@@ -428,6 +434,7 @@ const saveData = async (payload, user) => {
       po_jenis,
       po_ppn,
       po_tujuan_turun,
+      po_direksi,
       detail,
     } = payload;
     detail = Array.isArray(detail) ? detail : [];
@@ -506,9 +513,10 @@ const saveData = async (payload, user) => {
     }
 
     let mbLama = new Set(); // permintaan yang sudah ada di PO ini (mode edit)
+    let direksi = Number(po_direksi) === 1;
     if (isEdit) {
       const [[cur]] = await conn.query(
-        `SELECT po_status, po_jenis, po_tanggal
+        `SELECT po_status, po_jenis, po_tanggal, po_direksi
          FROM tgarmenpo_hdr WHERE po_nomor = ? FOR UPDATE`,
         [po_nomor],
       );
@@ -526,6 +534,7 @@ const saveData = async (payload, user) => {
         );
       }
       po_jenis = cur.po_jenis;
+      direksi = Number(cur.po_direksi) === 1; // terkunci setelah simpan
 
       const [lama] = await conn.query(
         `SELECT DISTINCT pod_mb_nomor FROM tgarmenpo_dtl WHERE pod_nomor = ?`,
@@ -563,13 +572,20 @@ const saveData = async (payload, user) => {
       throw new Error("Jumlah kosong semua, belum bisa disimpan.");
 
     const kunci = new Set();
-    const perMb = new Map(); // nomor permintaan -> daftar kode
+    const perMb = new Map(); // nomor permintaan -> daftar kode (kosong untuk PO direksi)
     const hargaPerKode = new Map(); // kode sama dalam satu PO harus satu harga
     for (const d of baris) {
-      if (!d.mbNomor)
+      if (direksi) {
+        if (d.mbNomor)
+          throw new Error(
+            "PO permintaan direksi tidak boleh berisi baris dari permintaan pembelian.",
+          );
+        d.mbNomor = "";
+      } else if (!d.mbNomor) {
         throw new Error(
           `Barang ${d.Kode} tidak punya No. Permintaan. Panggil ulang permintaannya.`,
         );
+      }
       const hargaRaw = d.harga;
       if (
         hargaRaw === null ||
@@ -594,11 +610,15 @@ const saveData = async (payload, user) => {
       const k = `${d.mbNomor}|${d.Kode}`;
       if (kunci.has(k))
         throw new Error(
-          `Barang ${d.Kode} ganda untuk permintaan ${d.mbNomor}.`,
+          direksi
+            ? `Barang ${d.Kode} ganda di PO ini.`
+            : `Barang ${d.Kode} ganda untuk permintaan ${d.mbNomor}.`,
         );
       kunci.add(k);
-      if (!perMb.has(d.mbNomor)) perMb.set(d.mbNomor, []);
-      perMb.get(d.mbNomor).push(d.Kode);
+      if (!direksi) {
+        if (!perMb.has(d.mbNomor)) perMb.set(d.mbNomor, []);
+        perMb.get(d.mbNomor).push(d.Kode);
+      }
     }
 
     // 3b. Tiap permintaan: ada, sejenis dengan PO, barang berasal dari permintaan itu,
@@ -644,8 +664,24 @@ const saveData = async (payload, user) => {
       }
       po_kecab = kecab;
     }
+
+    // 3c. PO permintaan direksi: barang harus ada di master dan sejenis dengan PO;
+    // cabang tujuan mengikuti Tujuan Turun (Aset selalu P04)
+    if (direksi) {
+      const kodeUnik = [...new Set(baris.map((d) => d.Kode))];
+      const [brg] = await conn.query(
+        `SELECT brg_kode FROM tgarmen_brg WHERE brg_kode IN (?) AND brg_jenis = ?`,
+        [kodeUnik, po_jenis],
+      );
+      if (brg.length !== kodeUnik.length) {
+        throw new Error(
+          "Ada barang yang tidak dikenal atau beda jenis dengan PO.",
+        );
+      }
+      po_kecab = po_jenis === "ASET" ? KECAB_ASET : po_tujuan_turun;
+    }
     const mbList = [...perMb.keys()];
-    const po_mb_nomor = mbList[0]; // header menyimpan permintaan pertama (kompatibilitas)
+    const po_mb_nomor = mbList[0] || ""; // PO direksi: kosong
 
     // 4. Eksekusi Header Upsert
     if (isEdit) {
@@ -665,7 +701,7 @@ const saveData = async (payload, user) => {
       );
     } else {
       await conn.query(
-        `INSERT INTO tgarmenpo_hdr (po_jenis, po_nomor, po_tanggal, po_mb_nomor, po_cab, po_kecab, po_tujuan_turun, po_ppn, po_sup_kode, po_bagian, po_ket, date_create, user_create) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), ?)`,
+        `INSERT INTO tgarmenpo_hdr (po_jenis, po_nomor, po_tanggal, po_mb_nomor, po_cab, po_kecab, po_tujuan_turun, po_direksi, po_ppn, po_sup_kode, po_bagian, po_ket, date_create, user_create) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), ?)`,
         [
           po_jenis,
           po_nomor,
@@ -674,6 +710,7 @@ const saveData = async (payload, user) => {
           user.cabang || "HO-",
           po_kecab,
           po_tujuan_turun,
+          direksi ? 1 : 0,
           ppnHeader,
           po_sup_kode,
           user.bagian || "",
@@ -711,10 +748,12 @@ const saveData = async (payload, user) => {
     }
 
     // Update Status Permintaan & PIN
-    await conn.query(
-      `UPDATE tgarmenmintabeli_hdr SET mb_status=IF(mb_status="","PROSES",mb_status) WHERE mb_nomor IN (?)`,
-      [mbList],
-    );
+    if (mbList.length) {
+      await conn.query(
+        `UPDATE tgarmenmintabeli_hdr SET mb_status=IF(mb_status="","PROSES",mb_status) WHERE mb_nomor IN (?)`,
+        [mbList],
+      );
+    }
     // Permintaan yang dilepas dari PO ini dan tidak dipakai PO lain: kembalikan status
     for (const mbNomor of mbLama) {
       if (perMb.has(mbNomor)) continue;
