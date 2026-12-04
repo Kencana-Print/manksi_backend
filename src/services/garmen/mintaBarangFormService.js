@@ -8,6 +8,9 @@ const CABANG_TANPA_SPK = ["P02", "P03", "P05"];
 // Cabang tujuan yang valid untuk field "Minta Ke"
 const MINTA_KE_VALID = ["P01", "P02", "P03", "P04", "P05", "HO-"];
 
+// Cabang yang hanya boleh meminta ke cabangnya sendiri
+const MINTA_KE_TERKUNCI = ["P02"];
+
 const normalizeMintaKe = (value, cabang) => {
   let val = String(value || "")
     .trim()
@@ -278,6 +281,12 @@ const saveData = async (payload, user) => {
       payload.mintake ?? payload.min_mintake,
       cabang,
     );
+
+    if (!isEdit && MINTA_KE_TERKUNCI.includes(cabang) && mintaKe !== cabang) {
+      throw new Error(
+        `Cabang ${cabang} hanya boleh meminta ke cabangnya sendiri.`,
+      );
+    }
 
     // Normalisasi Bagian User (Upper case)
     const bagianUser = user.bagian ? user.bagian.toUpperCase() : "";
