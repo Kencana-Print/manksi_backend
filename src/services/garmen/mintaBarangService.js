@@ -29,6 +29,8 @@ const getBrowseData = async (startDate, endDate, cabang, jenis, user) => {
       SELECT 
         h.min_jenis AS Jenis, h.min_nomor AS Nomor, h.min_tanggal AS Tanggal, 
         DATE_FORMAT(h.date_create,"%H:%i:%s") AS Jam, h.min_cab AS Cab, 
+        h.min_mintake AS MintaKe,
+        CONCAT_WS(" - ", NULLIF(h.min_mintake, ""), NULLIF(tj.pab_nama, "")) AS GdgTujuan,
         IF(h.min_gp="", p.pab_nama, RIGHT(g.gdgp_nama, LENGTH(g.gdgp_nama)-6)) AS GdgPeminta,
         IFNULL(s.spk_divisi, m.mspk_divisi) AS kddiv,
         h.min_spk_nomor AS SPK, IFNULL(s.spk_nama, m.Mspk_nama) AS NamaSpk, 
@@ -50,6 +52,7 @@ const getBrowseData = async (startDate, endDate, cabang, jenis, user) => {
       LEFT JOIN tspk s ON s.spk_nomor = h.min_spk_nomor
       LEFT JOIN tmemospk m ON m.mspk_nomor = h.min_spk_nomor
       LEFT JOIN tpabrik p ON p.pab_kode = h.min_cab
+      LEFT JOIN tpabrik tj ON tj.pab_kode = h.min_mintake
       WHERE h.min_tanggal >= ? AND h.min_tanggal <= ? AND h.min_jenis = ?
       ${filterCabang} ${filterBagian}
     ) x 
