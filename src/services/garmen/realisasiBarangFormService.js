@@ -101,7 +101,7 @@ const getPermintaanDetail = async (
   `;
 
   const [dtlRows] = await db.query(qDtl, [
-    cabangStok, // Param 1: Cabang untuk stok
+    header.min_cab || cabangStok, // Param 1: stok cabang PEMINTA; pelaksana hanya merealisasi
     realisasiId_Abaikan, // Param 2: Abaikan dokumen ini di kalkulasi stok
     nomorMinta, // Param 3: re_minta
     realisasiId_Abaikan, // Param 4: Abaikan dokumen ini di kalkulasi Sudah Realisasi
@@ -310,15 +310,17 @@ const saveData = async (payload, user) => {
     if (!noMinta && jenis !== "SPAREPART") {
       throw new Error("Nomor permintaan wajib diisi.");
     }
+    let cabPeminta = "";
     if (noMinta) {
       const [mh] = await conn.query(
-        `SELECT min_jenis FROM tgarmenminta_hdr WHERE min_nomor = ?`,
+        `SELECT min_jenis, min_cab FROM tgarmenminta_hdr WHERE min_nomor = ?`,
         [noMinta],
       );
       if (mh.length === 0) throw new Error("Nomor permintaan tidak ditemukan.");
       if (mh[0].min_jenis !== jenis) {
         throw new Error("Jenis realisasi tidak sama dengan jenis permintaan.");
       }
+      cabPeminta = mh[0].min_cab || "";
     }
 
     if (isEdit) {
@@ -331,7 +333,10 @@ const saveData = async (payload, user) => {
     } else {
       nomor = await generateNomor(jenis, tanggal, conn);
 
-      const autoApprove = jenis === "SPAREPART" && userCabang === cabMinta;
+      // Cabang peminta diambil dari database, bukan dari payload klien.
+      const autoApprove =
+        jenis === "SPAREPART" &&
+        userCabang === (noMinta ? cabPeminta : cabMinta);
 
       await conn.query(
         `INSERT INTO tgarmenrealisasi_hdr 
@@ -346,7 +351,7 @@ const saveData = async (payload, user) => {
           keterangan || "",
           spk || "",
           mka || "",
-          userCabang,
+          cabPeminta || userCabang, // re_cab = cabang pemilik stok (peminta); trigger memotong stok di sini
           user.bagian,
           user.kode,
         ],

@@ -1,5 +1,6 @@
 const db = require("../../config/database");
 const tutupBukuService = require("../tutupBukuService");
+const { CABANG_LIHAT_SEMUA } = require("../master/garmenBrgService");
 
 /**
  * Mengambil Data Browse (Master dan Detail Realisasi)
@@ -9,8 +10,10 @@ const getBrowseData = async (startDate, endDate, cabang, jenis, user) => {
     throw new Error("Cabang tidak valid.");
   }
 
+  const lihatSemua = CABANG_LIHAT_SEMUA.includes(cabang);
+
   let filterCabang = "";
-  if (cabang && cabang !== "ALL") {
+  if (cabang && cabang !== "ALL" && !lihatSemua) {
     filterCabang = `AND h.re_cab = '${cabang}'`;
   }
 
@@ -47,7 +50,7 @@ const getBrowseData = async (startDate, endDate, cabang, jenis, user) => {
   `;
 
   let filterCabangMinta = "";
-  if (cabang && cabang !== "ALL") {
+  if (cabang && cabang !== "ALL" && !lihatSemua) {
     filterCabangMinta = `AND min_cab = '${cabang}'`;
   }
   let filterBagianMinta = "";
@@ -174,7 +177,8 @@ const deleteData = async (nomor, userCabang) => {
       userCabang &&
       data.re_cab !== userCabang &&
       userCabang !== "ALL" &&
-      !userCabang.startsWith("HO")
+      !userCabang.startsWith("HO") &&
+      !CABANG_LIHAT_SEMUA.includes(userCabang)
     ) {
       throw new Error("Bukan cabang Anda.");
     }
@@ -314,7 +318,12 @@ const hitungBelumRealisasi = async (cabang, user) => {
 
   let filterCabang = "";
   const cab = String(cabang || "");
-  if (cab && cab !== "ALL" && !cab.startsWith("HO")) {
+  if (
+    cab &&
+    cab !== "ALL" &&
+    !cab.startsWith("HO") &&
+    !CABANG_LIHAT_SEMUA.includes(cab)
+  ) {
     if (!/^[A-Za-z0-9-]{1,5}$/.test(cab))
       throw new Error("Cabang tidak valid.");
     filterCabang = "AND min_cab = ?";

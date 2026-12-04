@@ -1,7 +1,10 @@
 const db = require("../config/database");
 const { sqlTanpaInduk } = require("./postingGuardService");
 const { filterTipe } = require("./master/bahanService");
-const { kondisiSpanduk } = require("./master/garmenBrgService");
+const {
+  kondisiSpanduk,
+  bolehLihatSemua,
+} = require("./master/garmenBrgService");
 const { bolehLihatRekening } = require("./master/supplierService");
 
 const searchSpk = async (
@@ -1662,11 +1665,15 @@ const searchBarangGarmen = async (
       : `${alias}.mst_cab = ?`;
   const cabParams = isHo ? [] : [cabang];
 
-  const cabangJoin =
-    filterByCabang && jenis !== "ASET"
-      ? `INNER JOIN (SELECT DISTINCT s.mst_brg_kode FROM ${stockTable} s WHERE s.mst_aktif = "Y" AND ${cabCond("s")}) fc ON fc.mst_brg_kode = b.brg_kode`
-      : "";
-  const joinParams = filterByCabang && jenis !== "ASET" ? cabParams : [];
+  // P04 (semua jenis) dan P02 (SPAREPART, ATK/RTK) melihat semua barang,
+  // tidak dibatasi baris stok di cabangnya sendiri.
+  const lihatSemua = bolehLihatSemua(isHo ? "HO-" : cabang, jenis);
+  const pakaiFilterCabang = filterByCabang && jenis !== "ASET" && !lihatSemua;
+
+  const cabangJoin = pakaiFilterCabang
+    ? `INNER JOIN (SELECT DISTINCT s.mst_brg_kode FROM ${stockTable} s WHERE s.mst_aktif = "Y" AND ${cabCond("s")}) fc ON fc.mst_brg_kode = b.brg_kode`
+    : "";
+  const joinParams = pakaiFilterCabang ? cabParams : [];
 
   // 2. Siapkan kondisi dasar
   let whereClause = `WHERE b.brg_aktif = "Y" AND b.brg_jenis = ?`;
@@ -1675,7 +1682,7 @@ const searchBarangGarmen = async (
   const bypassSpanduk =
     jenis === "ASET" || String(bagian || "").toUpperCase() === "GUDANG";
   if (!bypassSpanduk) {
-    whereClause += kondisiSpanduk(isHo ? "HO-" : cabang);
+    whereClause += kondisiSpanduk(isHo ? "HO-" : cabang, "b", jenis);
   }
 
   // 3. Filter khusus Sparepart berdasarkan Bagian User

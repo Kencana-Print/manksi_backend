@@ -522,7 +522,7 @@ const getBarangByKode = async (
 
   // ASET terlihat di semua cabang, di luar aturan SPANDUK (sama dengan master)
   if (jenis !== "ASET") {
-    whereClause += kondisiSpanduk(isHo ? "HO-" : cabang);
+    whereClause += kondisiSpanduk(isHo ? "HO-" : cabang, "b", jenis);
   }
 
   // Replikasi filter sparepart dari searchBarangGarmen

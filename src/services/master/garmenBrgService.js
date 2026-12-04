@@ -4,10 +4,22 @@ const CABANG_BROWSE = ["HO-", "P01", "P02", "P04", "P05"];
 const CABANG_SPANDUK = ["P02"];
 const KTG_SPANDUK = "SPANDUK";
 
-// Aturan #128 (revisi 9 Nov): hanya P02 yang dibatasi ke SPANDUK, HO- melihat semua,
-// cabang lain (termasuk P05/MMT) tidak melihat SPANDUK, sama seperti garmen.
+// Aturan #128 (revisi 9 Nov), dilonggarkan 4 Des 2026:
+//  - P04: melihat semua barang (semua jenis, termasuk SPANDUK).
+//  - P02: melihat semua barang jenis SPAREPART; jenis lain tetap SPANDUK saja.
+//  - HO- melihat semua; cabang lain tidak melihat SPANDUK.
+// Parameter jenis opsional: pemanggil lama yang tidak mengirimnya berperilaku seperti dulu.
 // Dipakai browse master, lookup, dan form transaksi. Alias hanya dari pemanggil (konstan).
-const kondisiSpanduk = (cabang, alias = "b") => {
+const CABANG_LIHAT_SEMUA = ["P04"];
+const JENIS_BEBAS_SPANDUK = { P02: ["SPAREPART", "ATK/RTK"] };
+
+// P04: semua jenis. P02: hanya jenis di JENIS_BEBAS_SPANDUK.
+const bolehLihatSemua = (cabang, jenis = "") =>
+  CABANG_LIHAT_SEMUA.includes(cabang) ||
+  (JENIS_BEBAS_SPANDUK[cabang] || []).includes(jenis);
+
+const kondisiSpanduk = (cabang, alias = "b", jenis = "") => {
+  if (bolehLihatSemua(cabang, jenis)) return "";
   if (CABANG_SPANDUK.includes(cabang))
     return ` AND ${alias}.brg_ktg = '${KTG_SPANDUK}'`;
   if (cabang !== "HO-")
@@ -28,7 +40,7 @@ const getBrowse = async (jenis, cabang, bagian) => {
 
   // ASET terlihat di semua cabang browse, di luar aturan SPANDUK
   if (selectedJenis !== "ASET") {
-    whereClause += kondisiSpanduk(cabang);
+    whereClause += kondisiSpanduk(cabang, "b", selectedJenis);
   }
 
   if (selectedJenis === "ACCESORIES") {
@@ -524,6 +536,8 @@ const changeKode = async (kodeLama, kodeBaruInput, user) => {
 };
 
 module.exports = {
+  bolehLihatSemua,
+  CABANG_LIHAT_SEMUA,
   kondisiSpanduk,
   getBrowse,
   getById,

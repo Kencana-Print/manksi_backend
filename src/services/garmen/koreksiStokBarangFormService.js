@@ -84,7 +84,7 @@ const resolveKode = async (
   currentNomor,
   bagian,
 ) => {
-  const cekResult = await cekKor(jenis, kode, tanggal, cabang, currentNomor);
+  const cekResult = await cekKor(jenis, kode, tanggal, currentNomor);
   if (cekResult.duplicate) {
     throw new Error(
       `Sudah ada koreksi pada tgl tsb dengan No: ${cekResult.existingNomor}`,

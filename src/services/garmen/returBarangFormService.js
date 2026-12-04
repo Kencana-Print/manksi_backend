@@ -278,7 +278,8 @@ const saveData = async (payload, user, existingNomor = null) => {
   const cabUser = user.cabang;
   // Aset selalu P04, jenis lain mengikuti cabang user
   const cabDok = jenis === "ASET" ? KECAB_ASET : cabUser;
-  const syaratCabang = jenis === "ASET" ? "" : kondisiSpanduk(cabUser, "b");
+  const syaratCabang =
+    jenis === "ASET" ? "" : kondisiSpanduk(cabUser, "b", jenis);
 
   // Kode harus bertipe sama dengan jenis dokumen (stok ditentukan trigger dari jenis header)
   const kodeUnik = [...new Set(filledDetails.map((d) => d.kode))];
@@ -414,7 +415,7 @@ const searchRealisasiHeader = async (
     "h.re_jenis = ?",
     `EXISTS (SELECT 1 FROM tgarmenrealisasi_dtl x
                INNER JOIN tgarmen_brg b ON b.brg_kode = x.red_brg_kode
-               WHERE x.red_nomor = h.re_nomor ${kondisiSpanduk(cabang, "b")})`,
+               WHERE x.red_nomor = h.re_nomor ${kondisiSpanduk(cabang, "b", jenis)})`,
   ];
   const params = [jenis];
   if (keyword) {
@@ -461,7 +462,7 @@ const searchRealisasiDetail = async (
     LEFT JOIN tgarmen_brg b ON b.brg_kode = d.red_brg_kode
     LEFT JOIN tspk s ON s.spk_nomor = h.re_spk_nomor AND h.re_spk_nomor <> ''
     LEFT JOIN tmemospk m ON m.mspk_nomor = h.re_spk_nomor AND h.re_spk_nomor <> ''
-    WHERE h.re_jenis = ? AND h.re_nomor = ? ${kondisiSpanduk(cabang, "b")}
+    WHERE h.re_jenis = ? AND h.re_nomor = ? ${kondisiSpanduk(cabang, "b", jenis)}
   `;
   const [rows] = await db.query(q, [jenis, nomorRealisasi]);
 
@@ -499,7 +500,8 @@ const searchBarang = async (
     throw new Error("Bagian Anda tidak boleh memproses Retur Aset.");
   }
   const cabStok = jenis === "ASET" ? KECAB_ASET : cabang;
-  const syaratCabang = jenis === "ASET" ? "" : kondisiSpanduk(cabang, "b");
+  const syaratCabang =
+    jenis === "ASET" ? "" : kondisiSpanduk(cabang, "b", jenis);
 
   const where = ['b.brg_aktif = "Y"', "b.brg_jenis = ?"];
   const params = [jenis];

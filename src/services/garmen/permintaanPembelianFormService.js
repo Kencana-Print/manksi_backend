@@ -167,7 +167,9 @@ const saveData = async (data, userKode, bagian, cabang) => {
       const bypassSpanduk =
         data.header.mb_jenis === "ASET" ||
         String(bagian || "").toUpperCase() === "GUDANG";
-      const syaratCabang = bypassSpanduk ? "" : kondisiSpanduk(cabang, "b");
+      const syaratCabang = bypassSpanduk
+        ? ""
+        : kondisiSpanduk(cabang, "b", data.header.mb_jenis);
       const [kodeOk] = await conn.query(
         `SELECT b.brg_kode FROM tgarmen_brg b
          WHERE b.brg_jenis = ? AND b.brg_kode IN (?) ${syaratCabang}`,
@@ -388,7 +390,7 @@ const getBarangByKode = async (kode, jenis, cabang, bagian) => {
   const bypassSpanduk =
     jenis === "ASET" || String(bagian || "").toUpperCase() === "GUDANG";
   if (!bypassSpanduk) {
-    whereClause += kondisiSpanduk(cabang);
+    whereClause += kondisiSpanduk(cabang, "b", jenis);
   }
 
   const [rows] = await db.query(
