@@ -337,10 +337,6 @@ const pasangTautanVoucher = async (
 const getKlaimBbkOptions = (search = "", bbkNomor = "") =>
   getKlaimKasKecilOptions(search, "", bbkNomor, "BBK");
 
-// Voucher yang boleh dipanggil langsung ke BBK: semua yang belum dibayar,
-// bertanggal sebelum batas ini (sampai Oktober 2026).
-const BATAS_VOUCHER_BBK_SEBELUM = "2026-11-01";
-
 // Definisi "belum dibayar" sama dengan F2 Pengajuan Transfer: belum ada di
 // bayar_debet_detail. Voucher yang tautannya milik BBK yang sedang diedit
 // tetap muncul. Rekap dicari terpisah (hindari collation mismatch lintas tabel).
@@ -356,8 +352,7 @@ const getVoucherBbkOptions = async (search = "", bbkNomor = "") => {
             h.vou_status_realisasi AS statusReal
      FROM tvoucher_hdr h
      INNER JOIN tsupplier s ON s.sup_kode = h.vou_sup_kode
-     WHERE h.vou_tanggal < ?
-       AND NOT EXISTS (
+     WHERE NOT EXISTS (
          SELECT 1 FROM bayar_debet_detail b
          WHERE b.vou_nomor = h.vou_nomor
            AND (? = '' OR IFNULL(b.vou_link, '') <> ?)
@@ -366,7 +361,7 @@ const getVoucherBbkOptions = async (search = "", bbkNomor = "") => {
      HAVING nominal > 0.005
      ORDER BY h.vou_tanggal DESC, h.vou_nomor DESC
      LIMIT 200`,
-    [BATAS_VOUCHER_BBK_SEBELUM, sendiri, sendiri, kata, kata, kata],
+    [sendiri, sendiri, kata, kata, kata],
   );
   if (!rows.length) return [];
 
