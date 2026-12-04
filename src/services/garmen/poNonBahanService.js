@@ -49,7 +49,7 @@ const getBrowse = async (startDate, endDate, jenis, cabang, user) => {
               IFNULL((SELECT GROUP_CONCAT(DISTINCT x.pod_mb_nomor ORDER BY x.pod_mb_nomor SEPARATOR ', ')
                 FROM tgarmenpo_dtl x
                 WHERE x.pod_nomor = h.po_nomor AND x.pod_mb_nomor <> ''), h.po_mb_nomor)
-              ) AS NoMinta,
+              ) AS NoMinta
       ${selectSup}
       h.po_ket AS Keterangan, h.po_status AS Status, h.po_cab AS Cab, h.po_kecab AS KeCab, 
       IFNULL(h.user_create, "") AS Usr, IFNULL(h.user_modified, "") AS Modified,
