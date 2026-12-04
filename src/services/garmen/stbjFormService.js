@@ -869,8 +869,8 @@ const getDataCetak = async (nomor) => {
   }
   const detail = dtl.map((r) => ({
     ...r,
-    no_koli: urutPerSpk.has(r.stbjd_spk_nomor)
-      ? padatkanUrut(urutPerSpk.get(r.stbjd_spk_nomor))
+    no_koli: urutPerSpk.has(r.SpkNomor)
+      ? padatkanUrut(urutPerSpk.get(r.SpkNomor))
       : "",
   }));
 
