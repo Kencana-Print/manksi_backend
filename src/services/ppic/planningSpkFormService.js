@@ -688,4 +688,7 @@ module.exports = {
   getSewingReferensi,
   enrichSewing, // dipakai browse (planningSpkService) untuk tampilan sewing format baru
   getKelompokList,
+  getMpByBagian, // dipakai kapasitas Komitmen Kirim
+  SEWING_DEFAULT_HARI,
+  SEWING_DEFAULT_JAM,
 };

@@ -512,6 +512,141 @@ const resolveSourceForPeriod = async (pjwNomor) => {
   }
 };
 
+// ── Kapasitas produksi (SMV x Rencana vs jam kerja x hari x operator) ──
+// Hanya P04 dan periode Open. Data operator HRD baru valid sampai akhir
+// Desember 2026; periode setelah itu dikembalikan operator = null sampai
+// jumlah operator 2027 diisi.
+const KAPASITAS_CABANG = "P04";
+const KAPASITAS_BAGIAN = [
+  "JAHIT A",
+  "JAHIT B",
+  "JAHIT C",
+  "JAHIT G",
+  "JAHIT K",
+  "PREPARATION",
+];
+const OPERATOR_BERLAKU_SAMPAI = "2026-12-31";
+
+const getKapasitasInfo = async (hdr) => {
+  if (hdr.pjw_cab !== KAPASITAS_CABANG || hdr.pjw_close !== "N") return null;
+
+  const {
+    getMpByBagian,
+    SEWING_DEFAULT_HARI,
+    SEWING_DEFAULT_JAM,
+  } = require("./planningSpkFormService");
+
+  const [smvRows] = await db.query(
+    `SELECT smv_jo_kode AS jo, smv_menit AS menit
+     FROM tsmv_jenisorder WHERE smv_cab = ?`,
+    [KAPASITAS_CABANG],
+  );
+  const smv = {};
+  for (const r of smvRows) {
+    smv[String(r.jo).toUpperCase()] = r.menit === null ? null : Number(r.menit);
+  }
+
+  let operator = null;
+  let perBagian = {};
+  if (hdr.pjw_tgl1 <= OPERATOR_BERLAKU_SAMPAI) {
+    perBagian = await getMpByBagian(KAPASITAS_BAGIAN);
+    operator = Object.values(perBagian).reduce((s, n) => s + n, 0);
+  }
+
+  return {
+    hari: SEWING_DEFAULT_HARI,
+    jam: SEWING_DEFAULT_JAM,
+    operator,
+    perBagian,
+    smv,
+  };
+};
+
+// Ringkasan kapasitas per periode untuk Browse. Hanya P04 Open dan periode yang
+// operatornya sudah ada datanya. Gagal apa pun -> {} supaya Browse tidak ikut gagal.
+const getKapasitasBrowse = async (periode) => {
+  try {
+    const target = periode.filter(
+      (p) =>
+        p.Cabang === KAPASITAS_CABANG &&
+        p.Close === "N" &&
+        p.TglAwal <= OPERATOR_BERLAKU_SAMPAI,
+    );
+    if (!target.length) return {};
+
+    const {
+      getMpByBagian,
+      SEWING_DEFAULT_HARI,
+      SEWING_DEFAULT_JAM,
+    } = require("./planningSpkFormService");
+    const perBagian = await getMpByBagian(KAPASITAS_BAGIAN);
+    const operator = Object.values(perBagian).reduce((s, n) => s + n, 0);
+    if (!(operator > 0)) return {};
+
+    const [smvRows] = await db.query(
+      `SELECT smv_jo_kode AS jo, smv_menit AS menit
+       FROM tsmv_jenisorder WHERE smv_cab = ?`,
+      [KAPASITAS_CABANG],
+    );
+    const smv = {};
+    for (const r of smvRows) {
+      smv[String(r.jo).toUpperCase()] =
+        r.menit === null ? null : Number(r.menit);
+    }
+
+    const [rows] = await db.query(
+      `SELECT d.pjwd_pjw_nomor AS nomor,
+              UPPER(COALESCE(so.so_jo_kode, sp.spk_jo_kode, mp.MSpk_jo_kode)) AS jo,
+              SUM(d.pjwd_rencana) AS rencana
+       FROM tpenjadwalan_ppic_dtl d
+       LEFT JOIN tsalesorder sm
+         ON sm.so_memo = d.pjwd_map_nomor
+         AND sm.so_aktif = 'Y'
+         AND d.pjwd_so_nomor IS NULL
+         AND sm.so_nomor = (
+           SELECT MIN(x.so_nomor) FROM tsalesorder x
+           WHERE x.so_memo = d.pjwd_map_nomor AND x.so_aktif = 'Y')
+       LEFT JOIN tsalesorder so
+         ON so.so_nomor = COALESCE(d.pjwd_so_nomor, sm.so_nomor)
+       LEFT JOIN tspk sp
+         ON sp.spk_nomor = CONVERT(COALESCE(d.pjwd_so_nomor, sm.so_nomor) USING latin1)
+         AND sp.spk_is_so = 0
+         AND so.so_nomor IS NULL
+       LEFT JOIN tmemospk mp
+         ON mp.mspk_nomor = CONVERT(d.pjwd_map_nomor USING latin1)
+         AND sm.so_nomor IS NULL
+       WHERE d.pjwd_pjw_nomor IN (?)
+       GROUP BY d.pjwd_pjw_nomor, jo`,
+      [target.map((p) => p.Nomor)],
+    );
+
+    const kapasitasMenit =
+      operator * SEWING_DEFAULT_HARI * SEWING_DEFAULT_JAM * 60;
+    const hasil = {};
+    for (const p of target) hasil[p.Nomor] = { bebanMenit: 0, tanpaSmvPcs: 0 };
+    for (const r of rows) {
+      const pcs = Number(r.rencana) || 0;
+      const menit = r.jo ? smv[r.jo] : null;
+      if (menit === null || menit === undefined)
+        hasil[r.nomor].tanpaSmvPcs += pcs;
+      else hasil[r.nomor].bebanMenit += pcs * menit;
+    }
+    for (const nomor of Object.keys(hasil)) {
+      const { bebanMenit, tanpaSmvPcs } = hasil[nomor];
+      hasil[nomor] = {
+        kapasitasMenit,
+        bebanMenit,
+        persen: (bebanMenit / kapasitasMenit) * 100,
+        tanpaSmvPcs,
+      };
+    }
+    return hasil;
+  } catch (e) {
+    console.error("Gagal hitung kapasitas browse:", e);
+    return {};
+  }
+};
+
 // ── Load untuk mode edit ── (tidak berubah, tetap panggil getDetail dari service browse)
 const getFormDetail = async (nomor) => {
   const [hdrRows] = await db.query(
@@ -532,7 +667,8 @@ const getFormDetail = async (nomor) => {
 
   const penjadwalanPpicService = require("./penjadwalanPpicService");
   const detail = await penjadwalanPpicService.getDetail(nomor);
-  return { header: hdrRows[0], detail };
+  const kapasitas = await getKapasitasInfo(hdrRows[0]);
+  return { header: hdrRows[0], detail, kapasitas };
 };
 
 // ── Save — sekarang so_nomor boleh kosong asal pro_nomor ada ──
@@ -788,15 +924,18 @@ const getTotalRencana = async (pjwNomor, excludePjwdId = null, tipe = "SO") => {
   return Number(row.total) || 0;
 };
 
-// Kapasitas kirim mingguan per cabang. Cabang yang tidak terdaftar
-// pakai DEFAULT_CAPACITY.
+// Kapasitas kirim mingguan (pcs) per cabang. P04 tidak pakai batas pcs:
+// batasnya kapasitas menit (jam kerja x hari x operator) di getKapasitasInfo.
 const CABANG_CAPACITY = {
   P01: 75000,
-  P04: 15000,
 };
 const DEFAULT_CAPACITY = 15000;
 
-const getCapacity = (cabang) => CABANG_CAPACITY[cabang] || DEFAULT_CAPACITY;
+// null = tanpa peringatan pcs
+const getCapacity = (cabang) =>
+  cabang === KAPASITAS_CABANG
+    ? null
+    : CABANG_CAPACITY[cabang] || DEFAULT_CAPACITY;
 
 // ── ADD DETAIL ROW — satu baris SO/Pra Order/MAP ──
 const addDetailRow = async (pjwNomor, rowData, userKode, userBagian) => {
@@ -857,7 +996,8 @@ const addDetailRow = async (pjwNomor, rowData, userKode, userBagian) => {
 
   const totalSekarang = await getTotalRencana(pjwNomor, null, tipe);
   const totalSetelah = totalSekarang + rencanaVal;
-  const melebihiBatas = tipe === "SO" && totalSetelah > batasKapasitas;
+  const melebihiBatas =
+    tipe === "SO" && batasKapasitas !== null && totalSetelah > batasKapasitas;
   const permintaanKirimSafe = PermintaanKirim
     ? String(PermintaanKirim).substring(0, 10)
     : null;
@@ -945,7 +1085,7 @@ const updateDetailField = async (
       const rencanaBaru = Number(value) || 0;
       const totalLain = await getTotalRencana(row.pjwd_pjw_nomor, pjwdId, "SO");
       totalSetelah = totalLain + rencanaBaru;
-      melebihiBatas = totalSetelah > batasKapasitas;
+      melebihiBatas = batasKapasitas !== null && totalSetelah > batasKapasitas;
     }
   }
 
@@ -1772,4 +1912,5 @@ module.exports = {
   simpanKesepakatan,
   pushSoToKomitmenKirim,
   sinkronSoKePeriode,
+  getKapasitasBrowse,
 };

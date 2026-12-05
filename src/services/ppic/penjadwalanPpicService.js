@@ -150,7 +150,17 @@ const getBrowse = async (startDate, endDate, cabang = "") => {
      ORDER BY h.pjw_tgl1 ASC, h.pjw_cab ASC, h.pjw_nomor ASC`;
 
   const [rows] = await db.query(query, params);
-  return rows;
+
+  // require di dalam fungsi untuk menghindari circular import antar service
+  const { getKapasitasBrowse } = require("./penjadwalanPpicFormService");
+  const kap = await getKapasitasBrowse(rows);
+  return rows.map((r) => ({
+    ...r,
+    KapasitasMenit: kap[r.Nomor]?.kapasitasMenit ?? null,
+    TotalMenitOrder: kap[r.Nomor]?.bebanMenit ?? null,
+    KapasitasPersen: kap[r.Nomor]?.persen ?? null,
+    KapasitasTanpaSmv: kap[r.Nomor]?.tanpaSmvPcs ?? 0,
+  }));
 };
 
 // ── Detail (dipakai expand di Browse — read only, gabung data live SO) ──
@@ -243,6 +253,7 @@ const getDetail = async (nomor) => {
        DATE_FORMAT(d.pjwd_tgl_kesepakatan, '%Y-%m-%d') AS Kesepakatan,
        d.pjwd_qty_kesepakatan AS QtyKesepakatan,
        d.pjwd_ket_kesepakatan AS KetKesepakatan,
+       COALESCE(so.so_jo_kode, sp.spk_jo_kode, mp.MSpk_jo_kode) AS JenisOrder,
        pro.pro_status_ppic AS StatusPpicPraOrder
      FROM tpenjadwalan_ppic_dtl d
      INNER JOIN tpenjadwalan_ppic_hdr h ON h.pjw_nomor = d.pjwd_pjw_nomor
