@@ -60,5 +60,18 @@ router.get(
 );
 router.post("/row/:pjwdId/move", verifyToken, controller.moveDetailRow);
 router.put("/row/:pjwdId/kesepakatan", verifyToken, controller.saveKesepakatan);
+router.post("/kaosan/planning", verifyToken, controller.setPlanningKaosan);
+router.post("/kaosan/reschedule", verifyToken, controller.setRescheduleKaosan);
+router.get("/kaosan/riwayat/:nomor", verifyToken, controller.getRiwayatKaosan);
+router.post(
+  "/kaosan/konseling/catatan",
+  verifyToken,
+  controller.tambahCatatanKonselingKaosan,
+);
+router.get(
+  "/kaosan/konseling/catatan/:nomor",
+  verifyToken,
+  controller.getCatatanKonselingKaosan,
+);
 
 module.exports = router;

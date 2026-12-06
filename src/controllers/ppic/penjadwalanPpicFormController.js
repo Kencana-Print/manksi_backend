@@ -395,6 +395,67 @@ const saveKesepakatan = async (req, res) => {
   }
 };
 
+const setPlanningKaosan = async (req, res) => {
+  try {
+    const data = await penjadwalanPpicFormService.setPlanningKaosan(
+      req.body,
+      req.user.kode,
+      req.user.bagian,
+    );
+    res.status(200).json({ success: true, data });
+  } catch (error) {
+    res.status(400).json({ success: false, message: error.message });
+  }
+};
+
+const setRescheduleKaosan = async (req, res) => {
+  try {
+    const data = await penjadwalanPpicFormService.setRescheduleKaosan(
+      req.body,
+      req.user.kode,
+      req.user.bagian,
+    );
+    res.status(200).json({ success: true, data });
+  } catch (error) {
+    res.status(400).json({ success: false, message: error.message });
+  }
+};
+
+const getRiwayatKaosan = async (req, res) => {
+  try {
+    const data = await penjadwalanPpicFormService.getRiwayatKaosan(
+      req.params.nomor,
+    );
+    res.status(200).json({ success: true, data });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+const tambahCatatanKonselingKaosan = async (req, res) => {
+  try {
+    const data = await penjadwalanPpicFormService.tambahCatatanKonselingKaosan(
+      req.body,
+      req.user.kode,
+      req.user.bagian,
+    );
+    res.json({ success: true, data });
+  } catch (error) {
+    res.status(400).json({ success: false, message: error.message });
+  }
+};
+
+const getCatatanKonselingKaosan = async (req, res) => {
+  try {
+    const data = await penjadwalanPpicFormService.getCatatanKonselingKaosan(
+      req.params.nomor,
+    );
+    res.json({ success: true, data });
+  } catch (error) {
+    res.status(400).json({ success: false, message: error.message });
+  }
+};
+
 module.exports = {
   getCabang,
   getDivisi,
@@ -417,4 +478,9 @@ module.exports = {
   checkTargetPeriod,
   moveDetailRow,
   saveKesepakatan,
+  setPlanningKaosan,
+  setRescheduleKaosan,
+  getRiwayatKaosan,
+  tambahCatatanKonselingKaosan,
+  getCatatanKonselingKaosan,
 };

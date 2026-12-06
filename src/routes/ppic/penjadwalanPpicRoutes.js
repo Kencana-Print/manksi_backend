@@ -16,6 +16,12 @@ router.get(
   controller.getBrowse,
 );
 router.get(
+  "/kaosan",
+  verifyToken,
+  checkPermission(menuId, "view"),
+  controller.getKaosanBrowse,
+);
+router.get(
   "/riwayat-kirim",
   verifyToken,
   checkPermission(menuId, "view"),

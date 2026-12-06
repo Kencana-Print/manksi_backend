@@ -3,12 +3,28 @@ const penjadwalanPpicService = require("../../services/ppic/penjadwalanPpicServi
 
 const getBrowse = async (req, res) => {
   try {
-    const { startDate, endDate, cabang } = req.query;
+    const { startDate, endDate, cabang, divisi } = req.query;
     const data = await penjadwalanPpicService.getBrowse(
       startDate,
       endDate,
       cabang || "",
+      divisi || "",
     );
+    res.status(200).json({ success: true, data });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+const getKaosanBrowse = async (req, res) => {
+  try {
+    const { tab, sub, startDate, endDate } = req.query;
+    const data = await penjadwalanPpicService.getKaosanBrowse({
+      tab: tab || "DC",
+      sub: sub || "SEMUA",
+      startDate: startDate || null,
+      endDate: endDate || null,
+    });
     res.status(200).json({ success: true, data });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
@@ -118,6 +134,7 @@ const markSoNotified = async (req, res) => {
 
 module.exports = {
   getBrowse,
+  getKaosanBrowse,
   getDetail,
   toggleClose,
   deleteData,

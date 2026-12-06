@@ -1555,3 +1555,30 @@ const PORT = process.env.PORT || 3088;
 httpServer.listen(PORT, () => {
   console.log(`Server Manksi running on port ${PORT}`);
 });
+
+// ── Scheduler Komitmen Kirim Kaosan ──
+const cron = require("node-cron");
+const penjadwalanPpicFormService = require("./services/ppic/penjadwalanPpicFormService");
+
+cron.schedule(
+  "10 1 * * *",
+  async () => {
+    try {
+      console.log(
+        "[cron] Header Kaosan:",
+        await penjadwalanPpicFormService.jalankanHeaderKaosan(),
+      );
+    } catch (e) {
+      console.error("[cron] Header Kaosan gagal:", e);
+    }
+    try {
+      console.log(
+        "[cron] Snapshot Konseling:",
+        await penjadwalanPpicFormService.jalankanSnapshotKonselingKaosan(),
+      );
+    } catch (e) {
+      console.error("[cron] Snapshot Konseling gagal:", e);
+    }
+  },
+  { timezone: "Asia/Jakarta" },
+);

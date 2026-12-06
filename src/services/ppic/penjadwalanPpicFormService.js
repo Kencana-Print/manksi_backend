@@ -1,9 +1,9 @@
 const db = require("../../config/database");
 
 // ── Generate nomor: PJW.2026.00001 ── (tidak berubah)
-const generateNomor = async (tahun) => {
+const generateNomor = async (tahun, exec = db) => {
   const prefix = `KK.${tahun}.`;
-  const [[row]] = await db.query(
+  const [[row]] = await exec.query(
     `SELECT IFNULL(MAX(CAST(SUBSTRING(pjw_nomor, ?, 5) AS UNSIGNED)), 0) AS jumlah
      FROM tpenjadwalan_ppic_hdr WHERE pjw_nomor LIKE ?`,
     [prefix.length + 1, `${prefix}%`],
@@ -658,6 +658,10 @@ const getFormDetail = async (nomor) => {
   );
   if (!hdrRows.length) return null;
 
+  if (isHeaderKaosan(hdrRows[0].pjw_cab, hdrRows[0].pjw_divisi)) {
+    throw new Error(PESAN_KAOSAN);
+  }
+
   try {
     await resolveSourceForPeriod(nomor);
   } catch (e) {
@@ -684,6 +688,8 @@ const saveData = async (payload, userKode, userBagian) => {
   } = payload;
 
   if (!pjw_tgl1 || !pjw_tgl2) throw new Error("Periode wajib diisi.");
+  if (isHeaderKaosan(pjw_cab, pjw_divisi)) throw new Error(PESAN_KAOSAN);
+  if (pjw_nomor) await assertBukanHeaderKaosan(pjw_nomor);
   if (!detail.length)
     throw new Error("Minimal satu SO/Pra Order/MAP harus ditambahkan.");
 
@@ -869,6 +875,25 @@ const updateHeaderField = async (
   }
   assertFieldOwnership(field, HEADER_FIELD_OWNERSHIP, userKode, userBagian);
 
+  const [[hLama]] = await db.query(
+    `SELECT pjw_cab, pjw_divisi FROM tpenjadwalan_ppic_hdr WHERE pjw_nomor = ?`,
+    [pjwNomor],
+  );
+  if (hLama) {
+    const kaosanLama = isHeaderKaosan(hLama.pjw_cab, hLama.pjw_divisi);
+    const cabBaru = field === "pjw_cab" ? value : hLama.pjw_cab;
+    const divisiBaru = field === "pjw_divisi" ? value : hLama.pjw_divisi;
+    // Header Kaosan: hanya Keterangan yang boleh diubah. Header lain tidak
+    // boleh dijadikan P04 divisi 3.
+    if (
+      kaosanLama
+        ? field !== "pjw_keterangan"
+        : isHeaderKaosan(cabBaru, divisiBaru)
+    ) {
+      throw new Error(PESAN_KAOSAN);
+    }
+  }
+
   await db.query(
     `UPDATE tpenjadwalan_ppic_hdr SET ${field} = ?, user_modified = ?, date_modified = NOW() WHERE pjw_nomor = ?`,
     [value, userKode, pjwNomor],
@@ -887,6 +912,7 @@ const createHeader = async (payload, userKode, userBagian) => {
   }
 
   const { pjw_tgl1, pjw_tgl2, pjw_cab, pjw_divisi, pjw_keterangan } = payload;
+  if (isHeaderKaosan(pjw_cab, pjw_divisi)) throw new Error(PESAN_KAOSAN);
   if (!pjw_tgl1 || !pjw_tgl2) throw new Error("Periode wajib diisi.");
 
   const tahun = new Date(pjw_tgl1).getFullYear();
@@ -989,9 +1015,12 @@ const addDetailRow = async (pjwNomor, rowData, userKode, userBagian) => {
   const kirimVal = tipe === "MAP" && !isManual ? Number(Kirim) || 0 : null;
 
   const [[hdrRow]] = await db.query(
-    `SELECT pjw_cab FROM tpenjadwalan_ppic_hdr WHERE pjw_nomor = ?`,
+    `SELECT pjw_cab, pjw_divisi FROM tpenjadwalan_ppic_hdr WHERE pjw_nomor = ?`,
     [pjwNomor],
   );
+  if (hdrRow && isHeaderKaosan(hdrRow.pjw_cab, hdrRow.pjw_divisi)) {
+    throw new Error("Baris Kaosan masuk otomatis berdasarkan dateline.");
+  }
   const batasKapasitas = getCapacity(hdrRow?.pjw_cab);
 
   const totalSekarang = await getTotalRencana(pjwNomor, null, tipe);
@@ -1056,6 +1085,19 @@ const updateDetailField = async (
     throw new Error("Field detail tidak dikenal.");
   }
   assertFieldOwnership(field, FIELD_OWNERSHIP, userKode, userBagian);
+
+  if (
+    [
+      "pjwd_tgl_kesepakatan",
+      "pjwd_qty_kesepakatan",
+      "pjwd_ket_kesepakatan",
+    ].includes(field)
+  ) {
+    await assertBarisBukanKaosan(
+      pjwdId,
+      "Planning dan reschedule Kaosan diisi lewat tampilan Kaosan.",
+    );
+  }
 
   let sanitizedValue = value;
   if (DATE_FIELDS.includes(field) && (value === "" || value === undefined)) {
@@ -1131,6 +1173,7 @@ const deleteDetailRow = async (pjwdId, userKode, userBagian) => {
       "Menghapus baris hanya bisa dilakukan oleh bagian MARKETING.",
     );
   }
+  await assertBarisBukanKaosan(pjwdId, "Baris Kaosan tidak bisa dihapus.");
   await db.query(
     `DELETE FROM tpenjadwalan_ppic_kesepakatan WHERE pjwk_pjwd_id = ?`,
     [pjwdId],
@@ -1170,13 +1213,16 @@ const getWeekRange = (tanggal) => {
 const checkTargetPeriod = async (pjwdId, tanggalBaru) => {
   const [[row]] = await db.query(
     `SELECT d.pjwd_so_nomor, d.pjwd_pro_nomor, d.pjwd_map_nomor,
-            h.pjw_tgl1, h.pjw_tgl2, h.pjw_cab
+            h.pjw_tgl1, h.pjw_tgl2, h.pjw_cab, h.pjw_divisi
      FROM tpenjadwalan_ppic_dtl d
      INNER JOIN tpenjadwalan_ppic_hdr h ON h.pjw_nomor = d.pjwd_pjw_nomor
      WHERE d.pjwd_id = ?`,
     [pjwdId],
   );
   if (!row) throw new Error("Baris tidak ditemukan.");
+  if (isHeaderKaosan(row.pjw_cab, row.pjw_divisi)) {
+    throw new Error("Pindah minggu Kaosan lewat Planning atau Reschedule.");
+  }
 
   if (tanggalBaru >= row.pjw_tgl1 && tanggalBaru <= row.pjw_tgl2) {
     return { needMove: false };
@@ -1188,6 +1234,7 @@ const checkTargetPeriod = async (pjwdId, tanggalBaru) => {
   const [[target]] = await db.query(
     `SELECT pjw_nomor FROM tpenjadwalan_ppic_hdr
      WHERE pjw_cab = ? AND pjw_close = 'N' AND ? BETWEEN pjw_tgl1 AND pjw_tgl2
+       AND ${BUKAN_HEADER_KAOSAN}
      LIMIT 1`,
     [row.pjw_cab, tanggalBaru],
   );
@@ -1229,6 +1276,9 @@ const moveDetailRowToPeriod = async (
       [pjwdId],
     );
     if (!row) throw new Error("Baris tidak ditemukan.");
+    if (isHeaderKaosan(row.pjw_cab, row.pjw_divisi)) {
+      throw new Error("Pindah minggu Kaosan lewat Planning atau Reschedule.");
+    }
 
     const [[adaBd]] = await conn.query(
       `SELECT COUNT(*) AS n FROM tpenjadwalan_ppic_kesepakatan WHERE pjwk_pjwd_id = ?`,
@@ -1258,6 +1308,7 @@ const moveDetailRowToPeriod = async (
     const [[target]] = await conn.query(
       `SELECT pjw_nomor FROM tpenjadwalan_ppic_hdr
        WHERE pjw_cab = ? AND pjw_close = 'N' AND ? BETWEEN pjw_tgl1 AND pjw_tgl2
+         AND ${BUKAN_HEADER_KAOSAN}
        LIMIT 1 FOR UPDATE`,
       [row.pjw_cab, tanggalBaru],
     );
@@ -1531,6 +1582,12 @@ const pushMapToKomitmenKirim = async (mapNomor, userKode = "SYSTEM") => {
     if (!map || !map.tgl_approve) return;
 
     const cab = map.mspk_cab || "";
+    if (isHeaderKaosan(cab, map.mspk_divisi)) {
+      console.warn(
+        `MAP ${mapNomor} P04 divisi 3 tidak di-push (header milik Kaosan).`,
+      );
+      return;
+    }
     if (!KOMITMEN_KIRIM_CABANG.includes(cab)) return;
 
     // MAP yang sudah jadi SO tidak masuk Komitmen Kirim MAP/Sampel
@@ -1570,6 +1627,7 @@ const pushMapToKomitmenKirim = async (mapNomor, userKode = "SYSTEM") => {
     const [[periode]] = await db.query(
       `SELECT pjw_nomor FROM tpenjadwalan_ppic_hdr
        WHERE pjw_cab = ? AND ? BETWEEN pjw_tgl1 AND pjw_tgl2
+         AND ${BUKAN_HEADER_KAOSAN}
        ORDER BY pjw_tgl1 DESC LIMIT 1`,
       [cab, map.tgl_approve],
     );
@@ -1637,8 +1695,8 @@ const removeMapFromKomitmenKirim = async (mapNomor) => {
 // - Rencana = Kurang, Permintaan Kirim = dateline (sama seperti Tarik SO).
 // Best-effort: kegagalan TIDAK boleh menggagalkan aksi pemanggil.
 // ═══════════════════════════════════════════════════════════
-// Divisi SO yang TIDAK ditarik otomatis ke Komitmen Kirim, per cabang.
-// P01 & P04: Kaosan (divisi 3) tidak masuk otomatis.
+// Divisi SO yang TIDAK ditarik ke header umum, per cabang. P04 divisi 3
+// (Kaosan) punya jalur sendiri: sinkronKaosanKePeriode.
 const DIVISI_TANPA_AUTO_PUSH = { P01: ["3"], P04: ["3"] };
 
 const cariKandidatSoPeriode = async (cab, tgl1, tgl2, hanyaNomor = null) => {
@@ -1704,7 +1762,7 @@ const sinkronSoKePeriode = async (
 ) => {
   try {
     const [[hdr]] = await db.query(
-      `SELECT pjw_cab, pjw_close,
+      `SELECT pjw_cab, pjw_divisi, pjw_close,
               DATE_FORMAT(pjw_tgl1, '%Y-%m-%d') AS tgl1,
               DATE_FORMAT(pjw_tgl2, '%Y-%m-%d') AS tgl2
        FROM tpenjadwalan_ppic_hdr WHERE pjw_nomor = ?`,
@@ -1712,6 +1770,9 @@ const sinkronSoKePeriode = async (
     );
     if (!hdr || hdr.pjw_close === "Y") return 0;
     if (!KOMITMEN_KIRIM_CABANG.includes(hdr.pjw_cab)) return 0;
+    if (isHeaderKaosan(hdr.pjw_cab, hdr.pjw_divisi)) {
+      return await sinkronKaosanKePeriode(pjwNomor, hdr, userKode, hanyaNomor);
+    }
 
     // Dateline lampau tidak diotomatiskan: mulai Senin minggu berjalan
     const { tgl1: senin } = getWeekRange(toLocalDate(new Date()));
@@ -1757,7 +1818,7 @@ const sinkronSoKePeriode = async (
 const pushSoToKomitmenKirim = async (soNomor, userKode = "SYSTEM") => {
   try {
     const [[so]] = await db.query(
-      `SELECT so_cab, DATE_FORMAT(so_dateline, '%Y-%m-%d') AS dateline
+      `SELECT so_cab, so_divisi, DATE_FORMAT(so_dateline, '%Y-%m-%d') AS dateline
        FROM tsalesorder
        WHERE so_nomor = ? AND so_aktif = 'Y' AND so_close = 0`,
       [soNomor],
@@ -1765,9 +1826,17 @@ const pushSoToKomitmenKirim = async (soNomor, userKode = "SYSTEM") => {
     if (!so || !so.dateline) return;
     if (!KOMITMEN_KIRIM_CABANG.includes(so.so_cab)) return;
 
+    // Kaosan: header dibuat bila belum ada (jalur cadangan selain cron)
+    if (isHeaderKaosan(so.so_cab, String(so.so_divisi || "").slice(0, 1))) {
+      const h = await pastikanHeaderKaosan(so.dateline, userKode);
+      if (h) await sinkronSoKePeriode(h.nomor, userKode, soNomor);
+      return;
+    }
+
     const [[periode]] = await db.query(
       `SELECT pjw_nomor FROM tpenjadwalan_ppic_hdr
        WHERE pjw_cab = ? AND pjw_close = 'N' AND ? BETWEEN pjw_tgl1 AND pjw_tgl2
+         AND ${BUKAN_HEADER_KAOSAN}
        ORDER BY pjw_tgl1 DESC LIMIT 1`,
       [so.so_cab, so.dateline],
     );
@@ -1789,6 +1858,10 @@ const simpanKesepakatan = async (pjwdId, items, userKode, userBagian) => {
     FIELD_OWNERSHIP,
     userKode,
     userBagian,
+  );
+  await assertBarisBukanKaosan(
+    pjwdId,
+    "Kaosan tidak memakai breakdown kesepakatan.",
   );
   const daftar = Array.isArray(items) ? items : [];
   const conn = await db.getConnection();
@@ -1884,6 +1957,676 @@ const simpanKesepakatan = async (pjwdId, items, userKode, userBagian) => {
   }
 };
 
+// ═══════════════════════════════════════════════════════════
+// KAOSAN (P04 divisi 3) — header mingguan otomatis + auto-push
+// ═══════════════════════════════════════════════════════════
+const KAOSAN_CAB = "P04";
+const KAOSAN_DIVISI = 3;
+const KAOSAN_MULAI = "2026-12-07"; // Senin pertama header Kaosan
+const PESAN_KAOSAN =
+  "Header Komitmen Kirim Kaosan (P04 divisi 3) dibuat otomatis dan dikelola di tampilan Kaosan.";
+
+const isHeaderKaosan = (cab, divisi) =>
+  cab === KAOSAN_CAB && Number(divisi) === KAOSAN_DIVISI;
+
+// Pencarian header untuk alur NON-Kaosan tidak boleh ikut mengenai header Kaosan
+const BUKAN_HEADER_KAOSAN =
+  "NOT (pjw_cab = 'P04' AND IFNULL(pjw_divisi, 0) = 3)";
+
+const hariIniJakarta = () =>
+  new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Jakarta" }).format(
+    new Date(),
+  );
+
+const assertBukanHeaderKaosan = async (pjwNomor) => {
+  const [[h]] = await db.query(
+    `SELECT pjw_cab, pjw_divisi FROM tpenjadwalan_ppic_hdr WHERE pjw_nomor = ?`,
+    [pjwNomor],
+  );
+  if (h && isHeaderKaosan(h.pjw_cab, h.pjw_divisi)) {
+    throw new Error(PESAN_KAOSAN);
+  }
+};
+
+const assertBarisBukanKaosan = async (pjwdId, pesan = PESAN_KAOSAN) => {
+  const [[h]] = await db.query(
+    `SELECT h.pjw_cab, h.pjw_divisi
+     FROM tpenjadwalan_ppic_dtl d
+     INNER JOIN tpenjadwalan_ppic_hdr h ON h.pjw_nomor = d.pjwd_pjw_nomor
+     WHERE d.pjwd_id = ?`,
+    [pjwdId],
+  );
+  if (h && isHeaderKaosan(h.pjw_cab, h.pjw_divisi)) throw new Error(pesan);
+};
+
+// Senin-senin yang jatuh di bulan tertentu (bulan 1-12). Minggu dimiliki
+// bulan tempat hari Senin-nya jatuh.
+const senenDalamBulan = (tahun, bulan) => {
+  const hasil = [];
+  const jumlahHari = new Date(Date.UTC(tahun, bulan, 0)).getUTCDate();
+  for (let h = 1; h <= jumlahHari; h++) {
+    const d = new Date(Date.UTC(tahun, bulan - 1, h));
+    if (d.getUTCDay() === 1) hasil.push(d.toISOString().slice(0, 10));
+  }
+  return hasil;
+};
+
+// Pastikan header Kaosan untuk minggu dari `tanggal` ada. Idempotent dan
+// aman dipanggil bersamaan (GET_LOCK). null = minggu sebelum KAOSAN_MULAI.
+const pastikanHeaderKaosan = async (tanggal, userKode = "SYSTEM") => {
+  const { tgl1, tgl2 } = getWeekRange(tanggal);
+  if (tgl1 < KAOSAN_MULAI) return null;
+
+  const conn = await db.getConnection();
+  try {
+    const [[lock]] = await conn.query(
+      `SELECT GET_LOCK('kk_kaosan_header', 10) AS ok`,
+    );
+    if (Number(lock.ok) !== 1) {
+      throw new Error("Pembuatan header Kaosan sedang berjalan, coba lagi.");
+    }
+    try {
+      const [[ada]] = await conn.query(
+        `SELECT pjw_nomor FROM tpenjadwalan_ppic_hdr
+         WHERE pjw_cab = ? AND pjw_divisi = ?
+           AND pjw_tgl1 <= ? AND pjw_tgl2 >= ?
+         ORDER BY pjw_tgl1 LIMIT 1`,
+        [KAOSAN_CAB, KAOSAN_DIVISI, tgl2, tgl1],
+      );
+      if (ada) return { nomor: ada.pjw_nomor, tgl1, tgl2, baru: false };
+
+      const nomor = await generateNomor(Number(tgl1.slice(0, 4)), conn);
+      await conn.query(
+        `INSERT INTO tpenjadwalan_ppic_hdr
+           (pjw_nomor, pjw_tgl1, pjw_tgl2, pjw_cab, pjw_divisi, pjw_keterangan, user_create, date_create)
+         VALUES (?, ?, ?, ?, ?, '', ?, NOW())`,
+        [nomor, tgl1, tgl2, KAOSAN_CAB, KAOSAN_DIVISI, userKode],
+      );
+      return { nomor, tgl1, tgl2, baru: true };
+    } finally {
+      await conn.query(`SELECT RELEASE_LOCK('kk_kaosan_header')`);
+    }
+  } finally {
+    conn.release();
+  }
+};
+
+// Kandidat Kaosan untuk satu rentang dateline: SO divisi 3 P04 dan SPK lama
+// (tanpa prefix "SPK-", isi di tspk_dc, belum closed). Yang sudah punya baris
+// atau sudah pernah masuk (log) dilewati.
+const cariKandidatKaosan = async (tgl1, tgl2, hanyaNomor = null) => {
+  const [so] = await db.query(
+    `SELECT so_nomor AS Nomor, so_jumlah AS Jumlah,
+            DATE_FORMAT(so_dateline, '%Y-%m-%d') AS Dateline
+     FROM tsalesorder x
+     WHERE so_aktif = 'Y' AND so_close = 0 AND so_cab = ?
+       AND LEFT(so_divisi, 1) = ?
+       AND so_dateline BETWEEN ? AND ? AND so_jumlah > 0
+       ${hanyaNomor ? "AND so_nomor = ?" : ""}
+       AND NOT EXISTS (SELECT 1 FROM tpenjadwalan_ppic_dtl d WHERE d.pjwd_so_nomor = x.so_nomor)
+       AND NOT EXISTS (SELECT 1 FROM tpenjadwalan_ppic_so_log l WHERE l.pso_so_nomor = x.so_nomor)`,
+    [
+      KAOSAN_CAB,
+      String(KAOSAN_DIVISI),
+      tgl1,
+      tgl2,
+      ...(hanyaNomor ? [hanyaNomor] : []),
+    ],
+  );
+  const [spk] = await db.query(
+    `SELECT p.spk_nomor AS Nomor, p.spk_jumlah AS Jumlah,
+            DATE_FORMAT(p.spk_dateline, '%Y-%m-%d') AS Dateline
+     FROM tspk p
+     WHERE LEFT(p.spk_nomor, 4) <> 'SPK-'
+       AND EXISTS (SELECT 1 FROM tspk_dc c WHERE c.spkd_nomor = p.spk_nomor)
+       AND p.spk_dateline BETWEEN ? AND ? AND p.spk_jumlah > 0
+       AND (p.spk_tanggal_closed IS NULL OR p.spk_tanggal_closed = '0000-00-00')
+       ${hanyaNomor ? "AND p.spk_nomor = CONVERT(? USING latin1)" : ""}
+       AND NOT EXISTS (SELECT 1 FROM tpenjadwalan_ppic_dtl d
+                       WHERE d.pjwd_so_nomor = CONVERT(p.spk_nomor USING utf8mb4))
+       AND NOT EXISTS (SELECT 1 FROM tpenjadwalan_ppic_so_log l
+                       WHERE l.pso_so_nomor = CONVERT(p.spk_nomor USING utf8mb4))`,
+    [tgl1, tgl2, ...(hanyaNomor ? [hanyaNomor] : [])],
+  );
+  return [...so, ...spk].sort(
+    (a, b) =>
+      String(a.Dateline).localeCompare(String(b.Dateline)) ||
+      String(a.Nomor).localeCompare(String(b.Nomor)),
+  );
+};
+
+// Dipanggil dari sinkronSoKePeriode untuk header Kaosan.
+// Tidak ada batas "mulai Senin minggu berjalan": SO yang baru masuk dengan
+// dateline minggu lalu tetap dimasukkan agar tidak hilang dari rekap.
+const sinkronKaosanKePeriode = async (pjwNomor, hdr, userKode, hanyaNomor) => {
+  const awal = hdr.tgl1 > KAOSAN_MULAI ? hdr.tgl1 : KAOSAN_MULAI;
+  if (awal > hdr.tgl2) return 0;
+  const kandidat = await cariKandidatKaosan(awal, hdr.tgl2, hanyaNomor);
+
+  let masuk = 0;
+  for (const k of kandidat) {
+    try {
+      await db.query(
+        `INSERT INTO tpenjadwalan_ppic_dtl
+           (pjwd_pjw_nomor, pjwd_tipe, pjwd_so_nomor, pjwd_rencana,
+            pjwd_tgl_permintaan_kirim, pjwd_status_permintaan, pjwd_user_create)
+         VALUES (?, 'SO', ?, ?, ?, 'CLOSE', ?)`,
+        [pjwNomor, k.Nomor, Number(k.Jumlah) || 0, k.Dateline, userKode],
+      );
+      await db.query(
+        `INSERT IGNORE INTO tpenjadwalan_ppic_so_log
+           (pso_so_nomor, pso_pjw_nomor, pso_sumber) VALUES (?, ?, 'AUTO')`,
+        [k.Nomor, pjwNomor],
+      );
+      masuk++;
+    } catch (e) {
+      console.error(`Auto-push Kaosan ${k.Nomor} gagal:`, e.message);
+    }
+  }
+  return masuk;
+};
+
+// Dipanggil cron harian: pastikan header bulan berjalan + `bulanKeDepan`
+// bulan ke depan ada, lalu sapu dateline ke semua header itu.
+const jalankanHeaderKaosan = async (bulanKeDepan = 1, userKode = "SYSTEM") => {
+  const hari = hariIniJakarta();
+  const tahun0 = Number(hari.slice(0, 4));
+  const bulan0 = Number(hari.slice(5, 7));
+
+  const dibuat = [];
+  const sudahAda = [];
+  for (let i = 0; i <= bulanKeDepan; i++) {
+    const idx = bulan0 - 1 + i;
+    const tahun = tahun0 + Math.floor(idx / 12);
+    const bulan = (idx % 12) + 1;
+    for (const senin of senenDalamBulan(tahun, bulan)) {
+      if (senin < KAOSAN_MULAI) continue;
+      const h = await pastikanHeaderKaosan(senin, userKode);
+      if (h) (h.baru ? dibuat : sudahAda).push(h.nomor);
+    }
+  }
+
+  let masuk = 0;
+  for (const nomor of [...dibuat, ...sudahAda]) {
+    masuk += await sinkronSoKePeriode(nomor, userKode);
+  }
+  return { dibuat, jumlahSudahAda: sudahAda.length, masuk };
+};
+
+// ═══════════════════════════════════════════════════════════
+// KAOSAN — Planning / Reschedule (isi, ubah dengan otorisasi PPIC, riwayat)
+// ═══════════════════════════════════════════════════════════
+const KAOSAN_LAMA_DARI = "2025-01-01"; // batas bawah dateline SO/SPK lama
+const KAOSAN_GUDANG_STBJ = "WH003";
+
+const kkGeser = (ymd, n) => {
+  const d = new Date(`${ymd}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + n);
+  return d.toISOString().slice(0, 10);
+};
+
+// Sabtu penutup minggu (Senin-Sabtu)
+const kkSabtu = (ymd) => {
+  const dow = new Date(`${ymd}T00:00:00Z`).getUTCDay(); // 0 = Minggu
+  return kkGeser(ymd, dow === 0 ? -1 : 6 - dow);
+};
+
+const kkTanggalValid = (v) => {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(v || ""))) return false;
+  const d = new Date(`${v}T00:00:00Z`);
+  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === v;
+};
+
+// SO (divisi 3 P04) atau SPK lama + Qty Pesan, Qty Jadi (STBJ WH003), closed.
+// Satu SO satu SPK; bila ada lebih dari satu, ambil nomor terkecil.
+const kkInfoNomor = async (conn, nomor) => {
+  const [[so]] = await conn.query(
+    `SELECT so_nomor, so_jumlah, IFNULL(so_close, 0) AS so_close, so_aktif,
+            DATE_FORMAT(so_dateline, '%Y-%m-%d') AS dateline
+     FROM tsalesorder
+     WHERE so_nomor = ? AND so_cab = ? AND LEFT(so_divisi, 1) = ?`,
+    [nomor, KAOSAN_CAB, String(KAOSAN_DIVISI)],
+  );
+
+  let info = null;
+  if (so) {
+    const [[spk]] = await conn.query(
+      `SELECT spk_nomor, DATE_FORMAT(spk_tanggal_closed, '%Y-%m-%d') AS closed
+       FROM tspk WHERE spk_so_ref = CONVERT(? USING latin1)
+       ORDER BY spk_nomor LIMIT 1`,
+      [nomor],
+    );
+    info = {
+      sumber: "SO",
+      aktif: so.so_aktif === "Y",
+      dateline: so.dateline,
+      pesan: Number(so.so_jumlah) || 0,
+      spkRef: spk ? spk.spk_nomor : null,
+      closed: Number(so.so_close) === 1 || !!spk?.closed,
+    };
+  } else {
+    const [[p]] = await conn.query(
+      `SELECT spk_nomor, spk_jumlah,
+              DATE_FORMAT(spk_dateline, '%Y-%m-%d') AS dateline,
+              DATE_FORMAT(spk_tanggal_closed, '%Y-%m-%d') AS closed
+       FROM tspk
+       WHERE spk_nomor = CONVERT(? USING latin1) AND LEFT(spk_nomor, 4) <> 'SPK-'
+         AND EXISTS (SELECT 1 FROM tspk_dc c WHERE c.spkd_nomor = tspk.spk_nomor)`,
+      [nomor],
+    );
+    if (!p) return null;
+    info = {
+      sumber: "SPK",
+      aktif: true,
+      dateline: p.dateline,
+      pesan: Number(p.spk_jumlah) || 0,
+      spkRef: p.spk_nomor,
+      closed: !!p.closed,
+    };
+  }
+
+  let jadi = 0;
+  if (info.spkRef) {
+    const [[j]] = await conn.query(
+      `SELECT IFNULL(SUM(td.stbjd_jumlah), 0) AS jadi
+       FROM tstbj_dtl td
+       INNER JOIN tstbj_hdr th ON th.stbj_nomor = td.stbjd_stbj_nomor
+       WHERE th.stbj_gdg_kode = ? AND td.stbjd_spk_nomor = ?`,
+      [KAOSAN_GUDANG_STBJ, info.spkRef],
+    );
+    jadi = Number(j?.jadi) || 0;
+  }
+  return { ...info, jadi, sisa: Math.max(info.pesan - jadi, 0) };
+};
+
+/**
+ * Isi / ubah Tanggal Planning atau Tanggal Reschedule untuk satu SO Kaosan.
+ * jenis: "PLANNING" | "RESCHEDULE"
+ * payload: { pjwdId | nomor, tanggal: "YYYY-MM-DD", alasan? }
+ *   - pjwdId : baris yang sudah ada di header Kaosan
+ *   - nomor  : SO/SPK Lama yang belum punya baris (dibuatkan baris di header
+ *              minggu tanggal efektif)
+ * Isi pertama: bebas (planning: bukan Marketing/Audit; reschedule: Marketing
+ * atau PPIC). Ubah setelah terisi: bagian PPIC + alasan wajib + riwayat.
+ */
+const ubahTanggalKaosan = async (jenis, payload, userKode, userBagian) => {
+  const { pjwdId = null, nomor = null, tanggal } = payload || {};
+  const alasan = String(payload?.alasan || "").trim();
+  const hari = hariIniJakarta();
+  const admin = (userKode || "").toUpperCase() === "ADMIN";
+  const bagian = (userBagian || "").toUpperCase();
+  const ppic = admin || bagian === "PPIC";
+
+  if (!["PLANNING", "RESCHEDULE"].includes(jenis))
+    throw new Error("Jenis tidak dikenal.");
+  if (!kkTanggalValid(tanggal)) throw new Error("Tanggal tidak valid.");
+  if (tanggal < hari) throw new Error("Tanggal tidak boleh sebelum hari ini.");
+  if (tanggal < KAOSAN_MULAI)
+    throw new Error("Tanggal sebelum 7 Des 2026 tidak dipakai di Kaosan.");
+  if (new Date(`${tanggal}T00:00:00Z`).getUTCDay() === 0)
+    throw new Error(
+      "Tanggal tidak boleh hari Minggu (minggu kerja Senin-Sabtu).",
+    );
+
+  if (!admin) {
+    if (jenis === "PLANNING" && ["MARKETING", "AUDIT"].includes(bagian))
+      throw new Error("Tanggal Planning diisi oleh PPIC/Produksi.");
+    if (jenis === "RESCHEDULE" && !["MARKETING", "PPIC"].includes(bagian))
+      throw new Error("Tanggal Reschedule diisi oleh Marketing atau PPIC.");
+  }
+
+  const conn = await db.getConnection();
+  try {
+    await conn.beginTransaction();
+
+    let row = null;
+    let nomorSo = null;
+    if (pjwdId) {
+      [[row]] = await conn.query(
+        `SELECT d.pjwd_id, d.pjwd_pjw_nomor, d.pjwd_so_nomor,
+                DATE_FORMAT(d.pjwd_tgl_planning, '%Y-%m-%d') AS plan,
+                DATE_FORMAT(d.pjwd_tgl_reschedule, '%Y-%m-%d') AS resch,
+                DATE_FORMAT(d.pjwd_tgl_kesepakatan, '%Y-%m-%d') AS kes,
+                h.pjw_cab, h.pjw_divisi
+         FROM tpenjadwalan_ppic_dtl d
+         INNER JOIN tpenjadwalan_ppic_hdr h ON h.pjw_nomor = d.pjwd_pjw_nomor
+         WHERE d.pjwd_id = ? FOR UPDATE`,
+        [pjwdId],
+      );
+      if (!row) throw new Error("Baris tidak ditemukan.");
+      if (!isHeaderKaosan(row.pjw_cab, row.pjw_divisi))
+        throw new Error("Baris ini bukan milik Komitmen Kirim Kaosan.");
+      nomorSo = row.pjwd_so_nomor;
+    } else {
+      nomorSo = String(nomor || "").trim();
+      if (!nomorSo) throw new Error("Nomor SO/SPK atau baris wajib diisi.");
+      const [[ada]] = await conn.query(
+        `SELECT pjwd_id FROM tpenjadwalan_ppic_dtl WHERE pjwd_so_nomor = ?`,
+        [nomorSo],
+      );
+      if (ada)
+        throw new Error("SO/SPK ini sudah punya baris di Komitmen Kirim.");
+    }
+
+    const info = await kkInfoNomor(conn, nomorSo);
+    if (!info) throw new Error("SO/SPK tidak ditemukan.");
+    if (!row) {
+      const lama =
+        info.aktif &&
+        info.dateline >= KAOSAN_LAMA_DARI &&
+        info.dateline < KAOSAN_MULAI;
+      if (!lama)
+        throw new Error(
+          "SO/SPK ini bukan SO Lama. Bila SO baru, tunggu sinkron ke header minggunya.",
+        );
+    }
+    if (info.closed || info.jadi >= info.pesan)
+      throw new Error("SO/SPK ini sudah selesai.");
+
+    const planLama = row ? row.plan || row.kes : null;
+    const reschLama = row ? row.resch : null;
+
+    // Sudah Konseling = tanggal terkunci (tidak ada masa tenggang)
+    let konseling = false;
+    if (row) {
+      konseling = reschLama
+        ? reschLama < hari
+        : !!planLama && planLama < hari && hari > kkSabtu(planLama);
+      if (!konseling) {
+        const [[k]] = await conn.query(
+          `SELECT pkn_id FROM tpenjadwalan_ppic_konseling WHERE pkn_so_nomor = ? LIMIT 1`,
+          [nomorSo],
+        );
+        konseling = !!k;
+      }
+    }
+    if (konseling)
+      throw new Error(
+        "SO ini sudah masuk Konseling; tanggal tidak dapat diubah lagi.",
+      );
+
+    // Isi pertama atau koreksi?
+    let jenisLog = jenis;
+    let tglLama = null;
+    if (jenis === "PLANNING") {
+      if (reschLama && tanggal >= reschLama)
+        throw new Error("Tanggal Planning harus sebelum Tanggal Reschedule.");
+      tglLama = planLama;
+      if (planLama) jenisLog = "UBAH_PLANNING";
+    } else {
+      if (!planLama) throw new Error("Isi Tanggal Planning terlebih dahulu.");
+      if (tanggal <= planLama)
+        throw new Error("Tanggal Reschedule harus setelah Tanggal Planning.");
+      tglLama = reschLama;
+      if (reschLama) jenisLog = "UBAH_RESCHEDULE";
+    }
+    if (jenisLog.startsWith("UBAH_")) {
+      if (!ppic)
+        throw new Error(
+          "Mengubah tanggal yang sudah terisi memerlukan otorisasi bagian PPIC.",
+        );
+      if (!alasan) throw new Error("Alasan perubahan wajib diisi.");
+    }
+
+    // Tanggal efektif = tanggal yang menentukan minggu (header) baris ini
+    const efektif = jenis === "PLANNING" && reschLama ? reschLama : tanggal;
+    const target = await pastikanHeaderKaosan(efektif, userKode);
+    if (!target) throw new Error("Header minggu tujuan tidak tersedia.");
+
+    const asal = row ? row.pjwd_pjw_nomor : null;
+    const pindah = !!row && target.nomor !== asal;
+    let idBaris = row ? Number(row.pjwd_id) : null;
+
+    if (row) {
+      const set = [];
+      const val = [];
+      if (jenis === "PLANNING") {
+        set.push("pjwd_tgl_planning = ?");
+        val.push(tanggal);
+        if (!reschLama) {
+          set.push("pjwd_tgl_kesepakatan = ?");
+          val.push(tanggal);
+        }
+      } else {
+        set.push("pjwd_tgl_reschedule = ?", "pjwd_tgl_kesepakatan = ?");
+        val.push(tanggal, tanggal);
+      }
+      if (pindah) {
+        set.push(
+          "pjwd_pjw_nomor = ?",
+          "pjwd_rencana = ?",
+          "pjwd_qty_jadi_awal = ?",
+        );
+        val.push(target.nomor, info.sisa, info.jadi);
+      }
+      await conn.query(
+        `UPDATE tpenjadwalan_ppic_dtl SET ${set.join(", ")} WHERE pjwd_id = ?`,
+        [...val, idBaris],
+      );
+    } else {
+      try {
+        const [ins] = await conn.query(
+          `INSERT INTO tpenjadwalan_ppic_dtl
+             (pjwd_pjw_nomor, pjwd_tipe, pjwd_so_nomor, pjwd_rencana,
+              pjwd_tgl_permintaan_kirim, pjwd_status_permintaan,
+              pjwd_tgl_planning, pjwd_tgl_kesepakatan, pjwd_user_create,
+              pjwd_qty_jadi_awal)
+           VALUES (?, 'SO', ?, ?, ?, 'CLOSE', ?, ?, ?, ?)`,
+          [
+            target.nomor,
+            nomorSo,
+            info.sisa,
+            info.dateline,
+            tanggal,
+            tanggal,
+            userKode,
+            info.jadi,
+          ],
+        );
+        idBaris = Number(ins.insertId);
+      } catch (e) {
+        if (e.code === "ER_DUP_ENTRY")
+          throw new Error("SO/SPK ini baru saja diproses pengguna lain.");
+        throw e;
+      }
+    }
+
+    await conn.query(
+      `INSERT INTO tpenjadwalan_ppic_kes_log
+         (kes_pjwd_id, kes_so_nomor, kes_sumber, kes_jenis, kes_header_asal,
+          kes_header_tujuan, kes_tgl_lama, kes_tgl_baru, kes_alasan,
+          kes_user, kes_bagian)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        idBaris,
+        nomorSo,
+        info.sumber,
+        jenisLog,
+        asal,
+        target.nomor,
+        tglLama || null,
+        tanggal,
+        alasan || null,
+        userKode,
+        userBagian || null,
+      ],
+    );
+
+    await conn.commit();
+    return {
+      pjwd_id: idBaris,
+      nomor: target.nomor,
+      nomorAsal: asal,
+      moved: pindah,
+      baru: !row,
+      jenis: jenisLog,
+      rencana: pindah || !row ? info.sisa : null,
+    };
+  } catch (e) {
+    await conn.rollback();
+    throw e;
+  } finally {
+    conn.release();
+  }
+};
+
+const setPlanningKaosan = (payload, userKode, userBagian) =>
+  ubahTanggalKaosan("PLANNING", payload, userKode, userBagian);
+
+const setRescheduleKaosan = (payload, userKode, userBagian) =>
+  ubahTanggalKaosan("RESCHEDULE", payload, userKode, userBagian);
+
+const getRiwayatKaosan = async (nomor) => {
+  const [rows] = await db.query(
+    `SELECT kes_id AS Id, kes_jenis AS Jenis,
+            kes_header_asal AS HeaderAsal, kes_header_tujuan AS HeaderTujuan,
+            DATE_FORMAT(kes_tgl_lama, '%Y-%m-%d') AS TglLama,
+            DATE_FORMAT(kes_tgl_baru, '%Y-%m-%d') AS TglBaru,
+            kes_alasan AS Alasan, kes_user AS User, kes_bagian AS Bagian,
+            DATE_FORMAT(kes_waktu, '%Y-%m-%d %H:%i:%s') AS Waktu
+     FROM tpenjadwalan_ppic_kes_log
+     WHERE kes_so_nomor = ?
+     ORDER BY kes_id DESC`,
+    [nomor],
+  );
+  return rows;
+};
+
+// ═══════════════════════════════════════════════════════════
+// KAOSAN — Monitoring Konseling: snapshot harian + catatan berhistori
+// ═══════════════════════════════════════════════════════════
+
+// Siapa boleh menulis catatan jenis apa (Admin selalu boleh).
+// AUDITOR = catatan Auditor Pabrik; PRODUKSI = catatan pihak produksi.
+const KONSELING_JENIS = ["AUDITOR", "PRODUKSI"];
+const bolehCatatKonseling = (jenis, bagian) =>
+  jenis === "AUDITOR"
+    ? bagian === "AUDIT"
+    : !["MARKETING", "AUDIT"].includes(bagian);
+
+/**
+ * Snapshot Konseling (cron harian, idempotent, boleh menyusul bila terlewat).
+ * Memakai status turunan dari browse supaya aturan Konseling tidak ditulis dua kali.
+ *  - SO baru Konseling (belum ada snapshot) -> catat tanggal masuk, qty jadi, umur SO.
+ *  - SO yang sudah punya snapshot lalu selesai/closed -> status CLOSE + tanggal close.
+ * Bila cron terlewat, qty jadi saat masuk = qty jadi saat snapshot dibuat.
+ */
+const jalankanSnapshotKonselingKaosan = async () => {
+  const { getKaosanBrowse } = require("./penjadwalanPpicService"); // lazy: hindari circular
+  const conn = await db.getConnection();
+  try {
+    const [[lock]] = await conn.query(
+      "SELECT GET_LOCK('kk_kaosan_konseling', 0) AS ok",
+    );
+    if (!Number(lock?.ok)) return { skipped: true, baru: 0, close: 0 };
+
+    let baru = 0;
+    let close = 0;
+    try {
+      for (const tab of ["RETAIL", "DC"]) {
+        const { Rows } = await getKaosanBrowse({
+          tab,
+          sub: "MONITORING_KONSELING",
+        });
+        for (const r of Rows) {
+          const k = r.Konseling;
+          if (!k) continue;
+
+          if (!k.Snapshot && r.Status === "KONSELING") {
+            const [res] = await conn.query(
+              `INSERT IGNORE INTO tpenjadwalan_ppic_konseling
+                 (pkn_so_nomor, pkn_tgl_masuk, pkn_qty_jadi, pkn_umur_so_hari, pkn_status)
+               VALUES (?, ?, ?, ?, 'OPEN')`,
+              [r.Nomor, k.TglMasuk, k.QtyJadiMasuk, k.UmurSoMasuk],
+            );
+            baru += res.affectedRows || 0;
+          } else if (
+            k.Snapshot &&
+            k.Status !== "CLOSE" &&
+            r.Status === "SELESAI"
+          ) {
+            // umur konseling berhenti saat close/jadi: akhir = masuk + umur
+            const [res] = await conn.query(
+              `UPDATE tpenjadwalan_ppic_konseling
+               SET pkn_status = 'CLOSE', pkn_tgl_close = ?
+               WHERE pkn_so_nomor = ? AND pkn_status <> 'CLOSE'`,
+              [kkGeser(k.TglMasuk, k.UmurKonseling), r.Nomor],
+            );
+            close += res.affectedRows || 0;
+          }
+        }
+      }
+    } finally {
+      await conn.query("SELECT RELEASE_LOCK('kk_kaosan_konseling')");
+    }
+    return { skipped: false, baru, close };
+  } finally {
+    conn.release();
+  }
+};
+
+const cariKonselingId = async (nomor) => {
+  const [[k]] = await db.query(
+    "SELECT pkn_id FROM tpenjadwalan_ppic_konseling WHERE pkn_so_nomor = ?",
+    [nomor],
+  );
+  return k ? k.pkn_id : null;
+};
+
+/**
+ * Tambah catatan Konseling (baris baru, tidak ada edit/hapus).
+ * payload: { nomor, jenis: "AUDITOR" | "PRODUKSI", catatan }
+ */
+const tambahCatatanKonselingKaosan = async (payload, userKode, userBagian) => {
+  const nomor = String(payload?.nomor || "").trim();
+  const jenis = String(payload?.jenis || "").toUpperCase();
+  const catatan = String(payload?.catatan || "").trim();
+  const admin = (userKode || "").toUpperCase() === "ADMIN";
+  const bagian = (userBagian || "").toUpperCase();
+
+  if (!nomor) throw new Error("Nomor SO/SPK wajib diisi.");
+  if (!KONSELING_JENIS.includes(jenis))
+    throw new Error("Jenis catatan tidak dikenal.");
+  if (!catatan) throw new Error("Catatan wajib diisi.");
+  if (catatan.length > 1000) throw new Error("Catatan maksimal 1000 karakter.");
+  if (!admin && !bolehCatatKonseling(jenis, bagian))
+    throw new Error(
+      jenis === "AUDITOR"
+        ? "Catatan Auditor hanya diisi oleh bagian Audit."
+        : "Catatan Produksi tidak dapat diisi oleh bagian Anda.",
+    );
+
+  // SO yang baru masuk Konseling hari ini belum punya snapshot sampai cron berikutnya.
+  let pknId = await cariKonselingId(nomor);
+  if (!pknId) {
+    await jalankanSnapshotKonselingKaosan();
+    pknId = await cariKonselingId(nomor);
+  }
+  if (!pknId) throw new Error("SO/SPK ini belum masuk Konseling.");
+
+  const [res] = await db.query(
+    `INSERT INTO tpenjadwalan_ppic_konseling_cat
+       (pkc_pkn_id, pkc_jenis, pkc_catatan, pkc_user, pkc_bagian, pkc_waktu)
+     VALUES (?, ?, ?, ?, ?, NOW())`,
+    [pknId, jenis, catatan, userKode || "", bagian],
+  );
+  return { id: res.insertId, nomor, jenis };
+};
+
+const getCatatanKonselingKaosan = async (nomor) => {
+  const [rows] = await db.query(
+    `SELECT c.pkc_id AS Id, c.pkc_jenis AS Jenis, c.pkc_catatan AS Catatan,
+            c.pkc_user AS User, c.pkc_bagian AS Bagian,
+            DATE_FORMAT(c.pkc_waktu, '%Y-%m-%d %H:%i:%s') AS Waktu
+     FROM tpenjadwalan_ppic_konseling_cat c
+     INNER JOIN tpenjadwalan_ppic_konseling k ON k.pkn_id = c.pkc_pkn_id
+     WHERE k.pkn_so_nomor = ?
+     ORDER BY c.pkc_id DESC`,
+    [nomor],
+  );
+  return rows;
+};
+
 module.exports = {
   generateNomor,
   getCabangOptions,
@@ -1913,4 +2656,12 @@ module.exports = {
   pushSoToKomitmenKirim,
   sinkronSoKePeriode,
   getKapasitasBrowse,
+  pastikanHeaderKaosan,
+  jalankanHeaderKaosan,
+  setPlanningKaosan,
+  setRescheduleKaosan,
+  getRiwayatKaosan,
+  jalankanSnapshotKonselingKaosan,
+  tambahCatatanKonselingKaosan,
+  getCatatanKonselingKaosan,
 };
