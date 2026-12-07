@@ -8,8 +8,8 @@ const CABANG_TANPA_SPK = ["P02", "P03", "P05"];
 // Cabang tujuan yang valid untuk field "Minta Ke"
 const MINTA_KE_VALID = ["P01", "P02", "P03", "P04", "P05", "HO-"];
 
-// Cabang yang hanya boleh meminta ke cabangnya sendiri
-const MINTA_KE_TERKUNCI = ["P02"];
+// Cabang yang pilihan "Minta Ke"-nya dibatasi
+const MINTA_KE_BOLEH = { P02: ["P02", "P04"] };
 
 const normalizeMintaKe = (value, cabang) => {
   let val = String(value || "")
@@ -282,9 +282,10 @@ const saveData = async (payload, user) => {
       cabang,
     );
 
-    if (!isEdit && MINTA_KE_TERKUNCI.includes(cabang) && mintaKe !== cabang) {
+    const bolehKe = MINTA_KE_BOLEH[cabang];
+    if (!isEdit && bolehKe && !bolehKe.includes(mintaKe)) {
       throw new Error(
-        `Cabang ${cabang} hanya boleh meminta ke cabangnya sendiri.`,
+        `Cabang ${cabang} hanya boleh meminta ke ${bolehKe.join(" atau ")}.`,
       );
     }
 
