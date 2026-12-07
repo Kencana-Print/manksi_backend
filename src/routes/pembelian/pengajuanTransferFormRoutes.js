@@ -87,6 +87,12 @@ router.get(
   ctrl.getKlaimKasKecilOptions,
 );
 router.get(
+  "/petty-cash-bank-options",
+  verifyToken,
+  checkPermission(MENU_ID, "view"),
+  ctrl.getPettyCashBankOptions,
+);
+router.get(
   "/pengajuan-dana-options",
   verifyToken,
   checkPermission(MENU_ID, "view"),

@@ -882,7 +882,7 @@ const getBrowsePettyCash = async ({
        DATE_FORMAT(h.pum_date_realisasi, '%Y-%m-%d %H:%i') AS TglRealisasi,
        h.pum_laci_tujuan AS LaciKode,
        r.rek_nama AS LaciNama,
-       h.pum_laci_asal AS LaciAsal,
+       CONCAT_WS(' + ', NULLIF(h.pum_laci_asal, ''), NULLIF(h.pum_bank_atm, '')) AS LaciAsal,
        h.pum_alasan_tolak AS AlasanTolak,
        h.pum_transfer_jur_no AS TransferJurNo,
        h.pum_transfer_jur_no_atm AS TransferJurNoAtm,

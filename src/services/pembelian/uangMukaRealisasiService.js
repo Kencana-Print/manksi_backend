@@ -195,6 +195,21 @@ const getAtmOptions = async (conn) => {
   return rows;
 };
 
+// Bank sumber untuk bagian ATM Petty Cash: akun bank posting (A-112 / B-211),
+// ATM tim dikecualikan karena berawalan A-112 juga.
+const getBankSumberOptions = async (conn) => {
+  const [rows] = await conn.query(
+    `SELECT rek_kode AS kode, rek_nama AS nama, rek_rekening AS rekening
+     FROM finance.trekening
+     WHERE (LEFT(rek_kode,5) = 'A-112' OR LEFT(rek_kode,5) = 'B-211')
+       AND LEFT(rek_kode,7) <> ? AND rek_nama NOT LIKE 'ATM -%'
+       AND rek_isaktif = 0${sqlTanpaInduk()}
+     ORDER BY rek_kode`,
+    [PREFIX_ATM],
+  );
+  return rows;
+};
+
 // ATM yang tercatat pada Petty Cash milik user yang sudah direalisasi.
 // Hanya ATM ini yang boleh dipakai user itu untuk Penyerahan/Penyelesaian Dana Belanja.
 const getAtmMilikUser = async (conn, userKode) => {
@@ -868,6 +883,12 @@ const getDetailPettyCash = async (pumNomor, user) => {
     user.kode,
     hdr.pum_cabang,
   );
+  const bankOptions = [];
+  if (Number(hdr.pum_nominal_atm) > 0) {
+    for (const b of await getBankSumberOptions(db)) {
+      bankOptions.push({ ...b, saldo: await hitungSaldoAkun(b.kode, db) });
+    }
+  }
 
   return {
     pum_nomor: hdr.pum_nomor,
@@ -894,6 +915,7 @@ const getDetailPettyCash = async (pumNomor, user) => {
     sumber_default: sumberOptions.some((o) => o.kode === laciFin)
       ? laciFin
       : sumberOptions[0]?.kode || "",
+    bank_options: bankOptions,
     cutoff: TANGGAL_MULAI_BLOKIR_INDUK,
   };
 };
@@ -916,7 +938,9 @@ const bolehRealisasiOrangLain = async (conn, userKode) => {
 
 // payload: { aksi: 'REALISASI' | 'TOLAK', sumber, tanggal, alasan }
 const saveRealisasiPettyCash = async (pumNomor, payload, user) => {
-  const { aksi, sumber, tanggal } = payload;
+  const { aksi, tanggal } = payload;
+  const sumber = String(payload.sumber || "").trim();
+  const bankAtm = String(payload.bank_atm || "").trim();
   if (!["REALISASI", "TOLAK"].includes(aksi))
     throw new Error("Aksi tidak valid.");
 
@@ -973,24 +997,42 @@ const saveRealisasiPettyCash = async (pumNomor, payload, user) => {
     if (total <= 0) throw new Error("Nominal pengajuan tidak valid.");
     const tujuan = hdr.pum_laci_tujuan;
     const rekAtm = hdr.pum_rek_atm;
+    const viaBank = atm > 0 && !!bankAtm;
+    // Laci sumber dipakai untuk bagian Kas, dan untuk ATM bila tidak lewat bank
+    const dariLaci = kas + (atm > 0 && !viaBank ? atm : 0);
+    const laci = dariLaci > 0 ? sumber : "";
 
+    if (bankAtm && atm <= 0)
+      throw new Error(
+        "Pilihan bank hanya berlaku bila pengajuan memiliki nominal ATM.",
+      );
     if (kas > 0 && !tujuan)
       throw new Error("Laci tujuan belum tercatat pada pengajuan ini.");
     if (atm > 0 && !rekAtm)
       throw new Error("Akun ATM belum tercatat pada pengajuan ini.");
-    if (!sumber) throw new Error("Account sumber dana wajib dipilih.");
-    if (kas > 0 && sumber === tujuan)
+    if (dariLaci > 0 && !laci)
+      throw new Error("Account sumber dana wajib dipilih.");
+    if (kas > 0 && laci === tujuan)
       throw new Error("Account sumber tidak boleh sama dengan laci tujuan.");
-    if (atm > 0 && sumber === rekAtm)
+    if (atm > 0 && !viaBank && laci === rekAtm)
       throw new Error("Account sumber tidak boleh sama dengan akun ATM.");
 
-    const opsi = await daftarSumberPettyCash(conn, user.kode, hdr.pum_cabang);
-    if (!opsi.some((o) => o.kode === sumber))
-      throw new Error("Account sumber dana tidak diizinkan untuk Anda.");
+    if (laci) {
+      const opsi = await daftarSumberPettyCash(conn, user.kode, hdr.pum_cabang);
+      if (!opsi.some((o) => o.kode === laci))
+        throw new Error("Account sumber dana tidak diizinkan untuk Anda.");
+    }
     if (atm > 0) {
       const atmOpsi = await getAtmOptions(conn);
       if (!atmOpsi.some((o) => o.kode === rekAtm))
         throw new Error("Akun ATM tidak valid atau sudah tidak aktif.");
+    }
+    if (viaBank) {
+      if (bankAtm === rekAtm)
+        throw new Error("Bank sumber tidak boleh sama dengan akun ATM.");
+      const bankOpsi = await getBankSumberOptions(conn);
+      if (!bankOpsi.some((o) => o.kode === bankAtm))
+        throw new Error("Bank sumber tidak valid atau tidak aktif.");
     }
 
     if (!mandiri) {
@@ -1009,7 +1051,12 @@ const saveRealisasiPettyCash = async (pumNomor, payload, user) => {
     // Semua validasi di bawah dijalankan SEBELUM jurnal pertama ditulis
     const akunTerlibat = [
       ...new Set(
-        [sumber, kas > 0 ? tujuan : "", atm > 0 ? rekAtm : ""].filter(Boolean),
+        [
+          laci,
+          kas > 0 ? tujuan : "",
+          atm > 0 ? rekAtm : "",
+          viaBank ? bankAtm : "",
+        ].filter(Boolean),
       ),
     ].sort();
     await assertBolehPosting(akunTerlibat, tanggal, conn);
@@ -1022,11 +1069,20 @@ const saveRealisasiPettyCash = async (pumNomor, payload, user) => {
     );
 
     if (CEK_SALDO_LACI_SUMBER) {
-      const saldoSumber = await hitungSaldoAkun(sumber, conn);
-      if (saldoSumber + 0.005 < total)
-        throw new Error(
-          `Saldo account sumber (${sumber}) tidak cukup untuk Kas + ATM: tersedia ${fmtRupiah(saldoSumber)}, dibutuhkan ${fmtRupiah(total)}.`,
-        );
+      if (laci) {
+        const saldoLaci = await hitungSaldoAkun(laci, conn);
+        if (saldoLaci + 0.005 < dariLaci)
+          throw new Error(
+            `Saldo account sumber (${laci}) tidak cukup: tersedia ${fmtRupiah(saldoLaci)}, dibutuhkan ${fmtRupiah(dariLaci)}.`,
+          );
+      }
+      if (viaBank) {
+        const saldoBank = await hitungSaldoAkun(bankAtm, conn);
+        if (saldoBank + 0.005 < atm)
+          throw new Error(
+            `Saldo bank (${bankAtm}) tidak cukup untuk ATM: tersedia ${fmtRupiah(saldoBank)}, dibutuhkan ${fmtRupiah(atm)}.`,
+          );
+      }
     }
 
     // Batas realisasi mandiri hanya menghitung bagian Kas (ATM tidak masuk laci)
@@ -1047,7 +1103,7 @@ const saveRealisasiPettyCash = async (pumNomor, payload, user) => {
         tanggal,
         bonNomor: "",
         pumNomor,
-        asal: sumber,
+        asal: laci,
         tujuan,
         total: kas,
         penerima: hdr.pum_user_create,
@@ -1061,7 +1117,7 @@ const saveRealisasiPettyCash = async (pumNomor, payload, user) => {
         tanggal,
         bonNomor: "",
         pumNomor,
-        asal: sumber,
+        asal: viaBank ? bankAtm : laci,
         tujuan: rekAtm,
         total: atm,
         penerima: hdr.pum_user_create,
@@ -1076,11 +1132,18 @@ const saveRealisasiPettyCash = async (pumNomor, payload, user) => {
 
     await conn.query(
       `UPDATE tpengajuan_uang_muka_hdr SET
-         pum_status = 'REALISASI', pum_laci_asal = ?, pum_transfer_jur_no = ?,
-         pum_transfer_jur_no_atm = ?,
+         pum_status = 'REALISASI', pum_laci_asal = ?, pum_bank_atm = ?,
+         pum_transfer_jur_no = ?, pum_transfer_jur_no_atm = ?,
          pum_user_realisasi = ?, pum_date_realisasi = NOW()
        WHERE pum_nomor = ?`,
-      [sumber, transferJurNo, transferJurNoAtm, user.kode, pumNomor],
+      [
+        laci,
+        viaBank ? bankAtm : "",
+        transferJurNo,
+        transferJurNoAtm,
+        user.kode,
+        pumNomor,
+      ],
     );
 
     await conn.commit();
@@ -1092,7 +1155,8 @@ const saveRealisasiPettyCash = async (pumNomor, payload, user) => {
       transferJurNoAtm,
       laciTujuan: kas > 0 ? tujuan : "",
       rekAtm: atm > 0 ? rekAtm : "",
-      laciAsal: sumber,
+      laciAsal: laci,
+      bankAtm: viaBank ? bankAtm : "",
     };
   } catch (e) {
     await conn.rollback();

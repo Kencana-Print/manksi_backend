@@ -985,6 +985,204 @@ const getKlaimKasKecilOptions = async (
   return hasil;
 };
 
+// ── Petty Cash Purchasing via bank (F-key baru) ───────────────────────
+// PC yang bagian ATM-nya direalisasi lewat bank (pum_bank_atm terisi) dipanggil
+// sebagai bukti transaksi. Saldo sudah pindah di BBK/BBM saat realisasi PC,
+// jadi PJT tidak membuat jurnal lagi, hanya mencatat tanggal realisasi.
+const POLA_PC = /^PC\.\d{4}\.\d{5}$/i;
+
+const ambilPettyCash = async (conn, nomors, kunci = false) => {
+  if (!nomors.length) return new Map();
+  const [rows] = await conn.query(
+    `SELECT pum_nomor, pum_status, pum_nominal_atm, pum_rek_atm, pum_bank_atm,
+            pum_transfer_jur_no_atm
+     FROM tpengajuan_uang_muka_hdr
+     WHERE pum_jenis = 'PC' AND pum_nomor IN (?)${kunci ? " FOR UPDATE" : ""}`,
+    [nomors],
+  );
+  return new Map(rows.map((r) => [r.pum_nomor.toUpperCase(), r]));
+};
+
+// BBK PC harus masih utuh: kredit di bank sumber dan nominalnya = nominal ATM.
+const pastikanJurnalPettyCash = async (conn, pc) => {
+  const [[j]] = await conn.query(
+    `SELECT COUNT(*) AS n, IFNULL(SUM(jurd_kredit),0) AS kredit,
+            MAX(jurd_rek_kode) AS rek
+     FROM finance.tjurnalitem WHERE jurd_jur_no = ? AND jurd_nourut = 0`,
+    [pc.pum_transfer_jur_no_atm || ""],
+  );
+  if (
+    !pc.pum_transfer_jur_no_atm ||
+    Number(j.n) !== 1 ||
+    Math.abs(Number(j.kredit) - Number(pc.pum_nominal_atm)) > 0.005 ||
+    j.rek !== pc.pum_bank_atm
+  )
+    throw new Error(
+      `Jurnal ${pc.pum_transfer_jur_no_atm || "-"} milik ${pc.pum_nomor} tidak sesuai dengan Petty Cash. Hubungi EDP.`,
+    );
+};
+
+const getPettyCashBankOptions = async (search = "", excludeNomor = "") => {
+  const kata = `%${search}%`;
+  const [rows] = await db.query(
+    `SELECT pum_nomor AS nomor,
+            DATE_FORMAT(pum_tanggal,'%Y-%m-%d') AS tanggal,
+            pum_cabang AS cabang, pum_user_create AS pemohon,
+            pum_keterangan AS keterangan, pum_rek_atm AS rekAtm,
+            pum_bank_atm AS rekBank, pum_nominal_atm AS nominal
+     FROM tpengajuan_uang_muka_hdr
+     WHERE pum_jenis = 'PC' AND pum_status = 'REALISASI'
+       AND pum_bank_atm <> '' AND pum_nominal_atm > 0
+       AND (pum_nomor LIKE ? OR pum_user_create LIKE ? OR pum_keterangan LIKE ?)
+     ORDER BY pum_nomor DESC LIMIT 200`,
+    [kata, kata, kata],
+  );
+  if (!rows.length) return [];
+
+  const [dipakai] = await db.query(
+    `SELECT DISTINCT ptd_trs FROM finance.tpengajuan_transfer_dtl
+     WHERE ptd_trs IN (?) AND ptd_batal = '' AND ptd_nomor <> ?`,
+    [rows.map((r) => r.nomor), excludeNomor || ""],
+  );
+  const terpakai = new Set(dipakai.map((r) => String(r.ptd_trs).toUpperCase()));
+
+  const supPerAtm = new Map();
+  const hasil = [];
+  for (const r of rows.filter((x) => !terpakai.has(x.nomor.toUpperCase()))) {
+    if (!supPerAtm.has(r.rekAtm))
+      supPerAtm.set(r.rekAtm, await ambilSupplierKlaim(db, r.rekAtm));
+    hasil.push({
+      ...r,
+      nominal: Number(r.nominal),
+      sup: supPerAtm.get(r.rekAtm),
+    });
+  }
+  return hasil;
+};
+
+// Mode baru/edit: kunci PC, cek syarat, lalu normalkan baris dari data server
+// (nomor, nominal, supplier ATM). Dipanggil SETELAH baris belum-realisasi dihapus.
+const validasiPettyCashBank = async (conn, detail, nomorPjt) => {
+  const baris = detail.filter(
+    (d) =>
+      d.nama &&
+      d.trs &&
+      !d.jurnal &&
+      !d.batal &&
+      POLA_PC.test(String(d.trs).trim()),
+  );
+  if (!baris.length) return;
+
+  const peta = await ambilPettyCash(
+    conn,
+    [...new Set(baris.map((d) => String(d.trs).trim()))],
+    true,
+  );
+  const dipakaiDiForm = new Set();
+  for (const d of baris) {
+    const pc = peta.get(String(d.trs).trim().toUpperCase());
+    if (!pc) continue;
+
+    if (pc.pum_status !== "REALISASI")
+      throw new Error(
+        `Petty Cash ${pc.pum_nomor} belum/tidak berstatus REALISASI.`,
+      );
+    if (!pc.pum_bank_atm || !(Number(pc.pum_nominal_atm) > 0))
+      throw new Error(
+        `Petty Cash ${pc.pum_nomor} tidak direalisasi lewat bank, tidak bisa dipanggil di Pengajuan Transfer.`,
+      );
+    if (dipakaiDiForm.has(pc.pum_nomor))
+      throw new Error(
+        `Petty Cash ${pc.pum_nomor} diinput lebih dari satu kali.`,
+      );
+    dipakaiDiForm.add(pc.pum_nomor);
+
+    // FOR UPDATE: baca data terbaru, bukan snapshot transaksi ini
+    const [[lain]] = await conn.query(
+      `SELECT ptd_nomor FROM finance.tpengajuan_transfer_dtl
+       WHERE ptd_trs = ? AND ptd_batal = '' AND ptd_nomor <> ? LIMIT 1 FOR UPDATE`,
+      [pc.pum_nomor, nomorPjt],
+    );
+    if (lain)
+      throw new Error(
+        `Petty Cash ${pc.pum_nomor} sudah dipanggil di Pengajuan Transfer ${lain.ptd_nomor}.`,
+      );
+
+    await pastikanJurnalPettyCash(conn, pc);
+
+    const sup = await ambilSupplierKlaim(conn, pc.pum_rek_atm);
+    d.trs = pc.pum_nomor;
+    d.nominal = Number(pc.pum_nominal_atm);
+    d.kode = sup.kode;
+    d.nama = sup.nama;
+    d.bank = sup.bank;
+    d.rekening = sup.rekening;
+    d.atasnama = sup.atasnama;
+  }
+};
+
+// Mode realisasi: kembalikan data PC bila baris ini baris PC (dibaca dari
+// database, bukan payload). Baris PC TIDAK boleh lewat jalur jurnal standar.
+const bacaBarisPettyCash = async (conn, nomorPjt, d) => {
+  const [[row]] = await conn.query(
+    `SELECT ptd_trs, ptd_nominal FROM finance.tpengajuan_transfer_dtl
+     WHERE ptd_nomor = ? AND ptd_nourut = ?`,
+    [nomorPjt, d.nourut],
+  );
+  const trs = String(row?.ptd_trs || "").trim();
+  if (!POLA_PC.test(trs)) return null;
+  const pc = (await ambilPettyCash(conn, [trs], true)).get(trs.toUpperCase());
+  if (!pc) return null;
+
+  if (d.batal || !d.tglRealisasi) return pc;
+  if (pc.pum_status !== "REALISASI" || !pc.pum_bank_atm)
+    throw new Error(
+      `Petty Cash ${pc.pum_nomor} tidak valid untuk direalisasi.`,
+    );
+  if (Math.abs(Number(row.ptd_nominal) - Number(pc.pum_nominal_atm)) > 0.005)
+    throw new Error(`Nominal baris ${pc.pum_nomor} berbeda dengan Petty Cash.`);
+  await pastikanJurnalPettyCash(conn, pc);
+  return pc;
+};
+
+// Hanya mencatat tanggal realisasi. ptd_jur_no diisi nomor BBK milik PC supaya
+// browse/status membaca baris ini "sudah direalisasi"; jurnalnya TIDAK dibuat
+// atau dihapus di sini.
+const realisasiBarisPettyCash = async (conn, nomorPjt, d, pc, userKode) => {
+  if (!d.tglRealisasi) {
+    if (d.jurnal) {
+      await conn.query(
+        `UPDATE finance.tpengajuan_transfer_dtl SET
+           ptd_realisasi = NULL, ptd_akun = '', ptd_jur_no = '',
+           ptd_cc_kode = 0, ptd_dc_nama = '', ptd_batal = ?
+         WHERE ptd_nomor = ? AND ptd_nourut = ?`,
+        [d.batal || "", nomorPjt, d.nourut],
+      );
+    } else {
+      await selaraskanBatal(conn, nomorPjt, d, userKode);
+    }
+    return;
+  }
+  if (d.batal)
+    throw new Error(
+      `Baris ${pc.pum_nomor} dibatalkan, tidak bisa direalisasi.`,
+    );
+  await conn.query(
+    `UPDATE finance.tpengajuan_transfer_dtl SET
+       ptd_realisasi = ?, ptd_ket = ?, ptd_akun = ?, ptd_jur_no = ?,
+       ptd_cc_kode = 0, ptd_dc_nama = ''
+     WHERE ptd_nomor = ? AND ptd_nourut = ?`,
+    [
+      d.tglRealisasi,
+      d.ket || "",
+      pc.pum_rek_atm,
+      pc.pum_transfer_jur_no_atm,
+      nomorPjt,
+      d.nourut,
+    ],
+  );
+};
+
 // Nominal tiap BKK di jurnal harus sama dengan snapshot klaim. Menutup
 // jendela waktu antara klaim dibuat dan diajukan/direalisasi (tabel
 // Finance MyISAM, tidak bisa satu transaksi dengan klaim).
@@ -1334,6 +1532,7 @@ const getDetailForm = async (nomor) => {
       jurnal: r.ptd_jur_no || "",
       batal: r.ptd_batal || "",
       klaim: false,
+      pc: false,
       diajukan: Number(r.ptd_diajukan) !== 0,
       asalNomor: r.ptd_asal_nomor || "",
       pgj: r.ptd_pgj || "",
@@ -1364,6 +1563,33 @@ const getDetailForm = async (nomor) => {
           d.rekkode = rk;
           d.reknama = namaRek.get(rk) || "";
         }
+      }
+    }
+  }
+
+  // Tandai baris Petty Cash via bank (akun = ATM tujuan, terkunci di form)
+  const trsPc = [
+    ...new Set(detail.map((d) => d.trs).filter((t) => POLA_PC.test(t))),
+  ];
+  if (trsPc.length) {
+    const petaPc = await ambilPettyCash(db, trsPc);
+    const kodeAtm = [
+      ...new Set([...petaPc.values()].map((p) => p.pum_rek_atm)),
+    ];
+    const [atmRek] = kodeAtm.length
+      ? await db.query(
+          `SELECT rek_kode, rek_nama FROM finance.trekening WHERE rek_kode IN (?)`,
+          [kodeAtm],
+        )
+      : [[]];
+    const namaAtm = new Map(atmRek.map((r) => [r.rek_kode, r.rek_nama]));
+    for (const d of detail) {
+      const pc = petaPc.get(String(d.trs).toUpperCase());
+      if (!pc) continue;
+      d.pc = true;
+      if (!d.rekkode) {
+        d.rekkode = pc.pum_rek_atm;
+        d.reknama = namaAtm.get(pc.pum_rek_atm) || "";
       }
     }
   }
@@ -1660,6 +1886,12 @@ const saveData = async (payload, user) => {
       for (const d of detail) {
         if (!d.nama) continue;
         if (nourutTunda.has(Number(d.nourut))) continue;
+        // Baris Petty Cash via bank: hanya tanggal realisasi, tanpa jurnal baru
+        const pc = await bacaBarisPettyCash(conn, nomor, d);
+        if (pc) {
+          await realisasiBarisPettyCash(conn, nomor, d, pc, user.kode);
+          continue;
+        }
 
         // Baris Klaim Kas Kecil: akun dan nominal dipaksa dari data server
         const klaimInfo = d.batal
@@ -2078,6 +2310,7 @@ const saveData = async (payload, user) => {
 
     await validasiPoLain(conn, detail);
     await validasiKlaimKasKecil(conn, detail, rek_kode, actualNomor);
+    await validasiPettyCashBank(conn, detail, actualNomor);
     await validasiPengajuanDana(conn, detail);
     // await assertSupplierKlaimHanyaLewatKlaim(conn, detail, tanggal);
     await validasiVoucher(conn, detail, actualNomor);
@@ -2269,6 +2502,7 @@ module.exports = {
   getBkkOptions,
   getPoLainOptions,
   getKlaimKasKecilOptions,
+  getPettyCashBankOptions,
   getPengajuanDanaOptions,
   ambilSupplierKlaim,
   pastikanNominalBkk,
