@@ -47,7 +47,7 @@ const checkPinStatus = async (nomor, conn) => {
  */
 const getPermintaanDetail = async (
   nomorMinta,
-  cabangStok, // <-- Parameter diubah agar bisa menerima cabang dari dokumen
+  cabangStok, // Cabang PELAKSANA (pemilik stok yang dipotong): user login saat baru, re_cab saat edit
   realisasiId_Abaikan = "",
   bypassCloseCheck = false,
 ) => {
@@ -101,7 +101,7 @@ const getPermintaanDetail = async (
   `;
 
   const [dtlRows] = await db.query(qDtl, [
-    header.min_cab || cabangStok, // Param 1: stok cabang PEMINTA; pelaksana hanya merealisasi
+    cabangStok, // Param 1: stok cabang PELAKSANA, sama dengan re_cab yang dipotong trigger
     realisasiId_Abaikan, // Param 2: Abaikan dokumen ini di kalkulasi stok
     nomorMinta, // Param 3: re_minta
     realisasiId_Abaikan, // Param 4: Abaikan dokumen ini di kalkulasi Sudah Realisasi
@@ -152,7 +152,7 @@ const getDetailForm = async (nomor, userCabang) => {
   if (header.re_minta && header.re_minta.trim() !== "") {
     reqData = await getPermintaanDetail(
       header.re_minta,
-      header.re_cab,
+      header.re_cab || userCabang,
       nomor,
       true,
     );
@@ -351,7 +351,7 @@ const saveData = async (payload, user) => {
           keterangan || "",
           spk || "",
           mka || "",
-          cabPeminta || userCabang, // re_cab = cabang pemilik stok (peminta); trigger memotong stok di sini
+          userCabang, // re_cab = cabang PELAKSANA (user login); trigger tgarmenrealisasi_dtl_after_insert memotong stok di sini
           user.bagian,
           user.kode,
         ],
