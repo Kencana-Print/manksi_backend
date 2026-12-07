@@ -7,6 +7,7 @@ const KECAB_ASET = "P04";
 const resolveKecab = (cabMinta, jenis) =>
   jenis === "ASET" ? KECAB_ASET : KECAB_PO_DEFAULT[cabMinta] || cabMinta || "";
 const TUJUAN_TURUN = ["P02", "P04"]; // P02 - KALIOSO, P04 - JERON
+const MAX_KET_PO = 200; // harus sama dengan panjang kolom tgarmenpo_dtl.pod_ket
 
 const JENIS_PO = ["ACCESORIES", "OBAT", "SPAREPART", "ATK/RTK", "ASET"];
 const PREFIX_PO = {
@@ -607,6 +608,13 @@ const saveData = async (payload, user) => {
         );
       }
       hargaPerKode.set(d.Kode, harga);
+      const ket = String(d.ket || "").trim();
+      if (ket.length > MAX_KET_PO) {
+        throw new Error(
+          `Spesifikasi barang ${d.Kode} terlalu panjang (maks. ${MAX_KET_PO} karakter, sekarang ${ket.length}).`,
+        );
+      }
+      d.ket = ket;
       const k = `${d.mbNomor}|${d.Kode}`;
       if (kunci.has(k))
         throw new Error(
