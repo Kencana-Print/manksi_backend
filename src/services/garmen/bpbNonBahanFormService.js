@@ -456,21 +456,48 @@ const saveData = async (payload, user) => {
     }
     const hargaPo = new Map(src.map((r) => [r.kode, Number(r.harga || 0)]));
 
-    // 3c. BPB langsung dari permintaan ditolak untuk barang yang sudah ada di PO
-    // (penerimaan harus lewat No. PO supaya PO ikut tercatat). Hanya saat buat baru.
+    // 3c. BPB langsung dari MB: boleh selama tidak melebihi sisa yang belum masuk PO
     if (!isEdit && !bpb_po_nomor && bpb_mb_nomor) {
-      const [diPo] = await conn.query(
-        `SELECT d.pod_brg_kode AS kode,
-                GROUP_CONCAT(DISTINCT d.pod_nomor ORDER BY d.pod_nomor SEPARATOR ', ') AS po
-         FROM tgarmenpo_dtl d
-         WHERE d.pod_mb_nomor = ? AND d.pod_brg_kode IN (?)
-         GROUP BY d.pod_brg_kode`,
+      const [rows] = await conn.query(
+        `SELECT m.mbd_brg_kode AS kode,
+            m.mbd_jumlah AS minta,
+            COALESCE((SELECT SUM(p.pod_jumlah)
+                      FROM tgarmenpo_dtl p
+                      WHERE p.pod_mb_nomor = m.mbd_nomor
+                        AND p.pod_brg_kode = m.mbd_brg_kode), 0) AS qty_po,
+            COALESCE((SELECT SUM(bd.bpbd_jumlah)
+                      FROM tgarmenbpb_hdr bh
+                      JOIN tgarmenbpb_dtl bd ON bd.bpbd_nomor = bh.bpb_nomor
+                      WHERE bh.bpb_mb_nomor = m.mbd_nomor
+                        AND bh.bpb_po_nomor = ''
+                        AND bd.bpbd_brg_kode = m.mbd_brg_kode), 0) AS qty_langsung
+     FROM tgarmenmintabeli_dtl m
+     WHERE m.mbd_nomor = ? AND m.mbd_brg_kode IN (?)`,
         [bpb_mb_nomor, kodeList],
       );
-      if (diPo.length > 0) {
-        const daftar = diPo.map((r) => `${r.kode} (PO ${r.po})`).join(", ");
+
+      const inputPerKode = new Map();
+      for (const r of items) {
+        inputPerKode.set(
+          r.Kode,
+          (inputPerKode.get(r.Kode) || 0) + Number(r.jumlah || 0),
+        );
+      }
+
+      const lebih = [];
+      for (const r of rows) {
+        const sisa = Math.max(
+          0,
+          Number(r.minta) - Number(r.qty_po) - Number(r.qty_langsung),
+        );
+        const input = inputPerKode.get(r.kode) || 0;
+        if (input - sisa > 0.0001) {
+          lebih.push(`${r.kode} (sisa ${sisa}, diinput ${input})`);
+        }
+      }
+      if (lebih.length > 0) {
         throw new Error(
-          `Barang berikut sudah di-PO-kan, terima lewat No. PO: ${daftar}`,
+          `Qty melebihi sisa permintaan yang belum di-PO: ${lebih.join(", ")}. Sisanya terima lewat No. PO.`,
         );
       }
     }
