@@ -2472,6 +2472,7 @@ const getPrintData = async (nomor) => {
       d.ptd_nominal AS nominal,
       d.ptd_ket AS keterangan,
       d.ptd_trs AS noTransaksi,
+      d.ptd_pgj AS pgj,
       DATE_FORMAT(d.ptd_realisasi,'%d %b %Y') AS tglRealisasi
     FROM finance.tpengajuan_transfer_dtl d
     LEFT JOIN tsupplier s ON s.sup_kode = d.ptd_sup_kode
