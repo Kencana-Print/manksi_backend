@@ -1,6 +1,7 @@
 const db = require("../../config/database");
 const tutupBukuService = require("../tutupBukuService");
 const penjadwalanPpicFormService = require("../ppic/penjadwalanPpicFormService");
+const { KESESUAIAN_SPANDUK } = require("../spanduk/bastMapSpandukFormService");
 
 // --- GET BROWSE LIST ---
 const getBrowseList = async (
@@ -102,6 +103,7 @@ const getBrowseList = async (
             MIN(date_create) AS date_create
       FROM tkesesuaianmap
       WHERE kode_sesuai = 1
+         OR kode_sesuai IN (${KESESUAIAN_SPANDUK.join(",")})
       GROUP BY mspk_nomor
     ) k ON k.mspk_nomor = x.mspk_nomor
     LEFT JOIN (
