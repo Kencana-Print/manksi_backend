@@ -22,17 +22,14 @@ const UKURAN = [
   { alias: "U750", nilai: 7.5 },
 ];
 
-// Slot bahan tetap, sama dengan form LHK Afdruk
+// Slot bahan Afdruk (kode master tgarmen_brg prod). Harus sama dengan SLOT_BAHAN
+// di lhkAfdrukService.js dan lhkAfdrukBahan.ts; ubah bersama.
 const SLOT_BAHAN = [
-  { alias: "Rinso", kode: 10401 },
-  { alias: "Porstek", kode: 10400 },
-  { alias: "M46", kode: 10622 },
-  { alias: "Kaporit", kode: 10438 },
-  { alias: "Caustik", kode: 10439 },
-  { alias: "Ulano", kode: 10435 },
-  { alias: "Screen", kode: 10436 },
-  { alias: "Lem", kode: 10441 },
-  { alias: "Katalis", kode: 10437 },
+  { alias: "Ulano", kode: "S0009" },
+  { alias: "FotoEmulsi", kode: "S0010" },
+  { alias: "Screen", kode: "AK260278" },
+  { alias: "Lem", kode: "S0006" },
+  { alias: "Katalis", kode: "S0004" },
 ];
 
 // Semua nilai di bawah berasal dari konstanta di atas, bukan input user
@@ -46,8 +43,7 @@ const SQL_KOLOM_UKURAN = UKURAN.map(
 ).join(",\n      ");
 
 const SQL_PIVOT_BAHAN = SLOT_BAHAN.map(
-  (s) =>
-    `SUM(CASE WHEN lab_brg_kode = ${s.kode} THEN lab_qty END) * 1e0 AS ${s.alias}`,
+  (s) => `SUM(CASE WHEN lab_brg_kode = ? THEN lab_qty END) * 1e0 AS ${s.alias}`,
 ).join(",\n        ");
 
 const SQL_KOLOM_BAHAN = SLOT_BAHAN.map(
@@ -71,11 +67,10 @@ const getMonitoringAfdruk = async (tglAwal, tglAkhir) => {
       CONCAT(h.lah_nomor, '|', d.lad_spk_nomor)                        AS Kunci,
       ${SQL_KOLOM_UKURAN},
       IFNULL(d.lad_j_plangkan, 0)                                      AS J_Plangkan,
-      IFNULL(d.lad_jumlahmeter,
-             ROUND(IFNULL(d.lad_j_plangkan, 0) * IFNULL(x.spk_panjang, 0), 2)) AS J_Meter,
+      ROUND(IFNULL(d.lad_j_plangkan, 0) * IFNULL(x.spk_panjang, 0), 2) AS J_Meter,
       IFNULL(d.lad_j_plangkan_bs, 0)                                   AS J_Plangkan_BS,
-      IFNULL(d.lad_jumlahmeter_bs, 0)                                  AS J_Meter_BS,
-      IFNULL(u.Jumlah_Meter, 0)                                        AS Jumlah_Meter,
+      ROUND(IFNULL(d.lad_j_plangkan_bs, 0) * IFNULL(x.spk_panjang, 0), 2) AS J_Meter_BS,
+      IFNULL(u.Jumlah_Meter, IFNULL(d.lad_jumlahmeter, 0))             AS Jumlah_Meter,
       ${SQL_KOLOM_BAHAN},
       d.lad_keterangan                                                 AS Keterangan
     FROM tlhk_afdruk_hdr h
@@ -108,7 +103,7 @@ const getMonitoringAfdruk = async (tglAwal, tglAkhir) => {
       AND h.lah_tanggal < DATE_ADD(?, INTERVAL 1 DAY)
     ORDER BY h.lah_tanggal, h.lah_nomor, d.lad_spk_nomor
     `,
-    [tglAwal, tglAkhir],
+    [...SLOT_BAHAN.map((s) => s.kode), tglAwal, tglAkhir],
   );
 
   // Bahan bersifat per LHK: hanya baris pertama tiap LHK yang membawa nilainya,
@@ -136,4 +131,4 @@ const getMonitoringAfdruk = async (tglAwal, tglAkhir) => {
   });
 };
 
-module.exports = { getMonitoringAfdruk };
+module.exports = { getMonitoringAfdruk, UKURAN };

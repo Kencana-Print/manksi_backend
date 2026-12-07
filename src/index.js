@@ -366,6 +366,7 @@ const laporanSpandukMonitoringCetakRoutes = require("./routes/laporan/spanduk/mo
 const laporanSpandukMonitoringJahitRoutes = require("./routes/laporan/spanduk/monitoringJahitRoutes");
 const laporanSpandukMonitoringLipatRoutes = require("./routes/laporan/spanduk/monitoringLipatRoutes");
 const laporanSpandukMonitoringCuiringRoutes = require("./routes/laporan/spanduk/monitoringCuiringRoutes");
+const laporanSpandukMonitoringHapusPlangkanRoutes = require("./routes/laporan/spanduk/monitoringHapusPlangkanRoutes");
 const laporanSpandukMonitoringAfdrukRoutes = require("./routes/laporan/spanduk/monitoringAfdrukRoutes");
 const laporanSpandukMonitoringKoliRoutes = require("./routes/laporan/spanduk/monitoringKoliRoutes");
 const laporanSpandukMonitoringHasilProofRoutes = require("./routes/laporan/spanduk/monitoringHasilProofRoutes");
@@ -1119,6 +1120,10 @@ app.use(
 app.use(
   "/api/laporan/spanduk/monitoring-cuiring",
   laporanSpandukMonitoringCuiringRoutes,
+);
+app.use(
+  "/api/laporan/spanduk/monitoring-hapus-plangkan",
+  laporanSpandukMonitoringHapusPlangkanRoutes,
 );
 app.use(
   "/api/laporan/spanduk/monitoring-afdruk",
