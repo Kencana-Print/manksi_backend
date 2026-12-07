@@ -477,7 +477,7 @@ const saveData = async (payload, user) => {
       );
 
       const inputPerKode = new Map();
-      for (const r of items) {
+      for (const r of detail) {
         inputPerKode.set(
           r.Kode,
           (inputPerKode.get(r.Kode) || 0) + Number(r.jumlah || 0),
