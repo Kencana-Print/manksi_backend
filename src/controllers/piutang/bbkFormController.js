@@ -173,6 +173,16 @@ const getPengajuanDanaOptions = async (req, res) => {
   }
 };
 
+const getInsentifOptions = async (req, res) => {
+  try {
+    const { search, nomor } = req.query;
+    const data = await svc.getInsentifBbkOptions(search, nomor);
+    res.json({ success: true, data });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+};
+
 module.exports = {
   getAccountOptions,
   getAccountAll,
@@ -191,4 +201,5 @@ module.exports = {
   getKlaimOptions,
   getVoucherOptions,
   getPengajuanDanaOptions,
+  getInsentifOptions,
 };

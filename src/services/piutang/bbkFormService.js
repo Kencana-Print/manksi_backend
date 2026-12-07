@@ -19,6 +19,12 @@ const {
   kunciItemPengajuanDanaBbk,
   getItemPengajuanDanaBbk,
   PGJ_BBK_MULAI,
+  getInsentifBbk,
+  kunciInsentifBbk,
+  getInsentifBbkTerpakai,
+  lepasInsentif,
+  lepasInsentifBbk,
+  tandaiInsentifBbk,
 } = require("../pembelian/uangMukaService");
 
 // ── Account header BBK (A-112 atau rek_kol_id=12) ─────────────────────
@@ -169,6 +175,9 @@ const getDetailForm = async (nomor) => {
         : "",
       klaim: (r.jurd_ref || "").startsWith("KLM|") ? r.jurd_ref.slice(4) : "",
       pgj: String(r.jurd_ref || "").startsWith("PGJ|")
+        ? String(r.jurd_ref).slice(4)
+        : "",
+      ins: String(r.jurd_ref || "").startsWith("INS|")
         ? String(r.jurd_ref).slice(4)
         : "",
       satuan: r.jurd_satuan || "",
@@ -562,6 +571,52 @@ const getPengajuanDanaBbkOptions = (search, nomor) =>
     bbkNomor: nomor,
   });
 
+const getInsentifBbkOptions = (search, nomor) =>
+  getInsentifBbk({ search, bbkNomor: nomor });
+
+const validasiInsentifBbk = async (conn, baris, { cabang, nomorSendiri }) => {
+  if (!baris.length) return;
+  if (cabang !== "P01")
+    throw new Error("Insentif hanya bisa dibayar dari BBK cabang P01.");
+
+  const sudah = new Set();
+  for (const d of baris) {
+    const nomor = String(d.ins || "").trim();
+    if (!nomor) throw new Error("Referensi Insentif pada baris tidak valid.");
+    if (d.vou || d.klaim || d.pgj || d.mb || d.pck)
+      throw new Error(
+        `Baris Insentif ${nomor} tidak boleh digabung dengan voucher/klaim/Pengajuan Dana/Minta Beli.`,
+      );
+    if (sudah.has(nomor))
+      throw new Error(`Insentif ${nomor} diinput lebih dari satu kali.`);
+    sudah.add(nomor);
+  }
+
+  const data = await kunciInsentifBbk(conn, [...sudah], {
+    bbkNomor: nomorSendiri,
+  });
+
+  // Nominal, penerima, dan rekening dikunci dari server. jurd_mb harus kosong (trigger stok).
+  for (const d of baris) {
+    const nomor = String(d.ins).trim();
+    const x = data.get(nomor);
+    d.ins = nomor;
+    d.qty = 1;
+    d.harga = x.nominal;
+    d.total = x.nominal;
+    d.satuan = "";
+    d.mb = "";
+    d.kdbrg = "";
+    d.cckode = Number(d.cckode) || 0;
+    d.dcnama = d.cckode ? String(d.dcnama || "") : "";
+    d.kdsup = "";
+    d.supplier = x.customer;
+    d.bank = x.bank;
+    d.rekening = x.rekening;
+    d.atasnama = x.atasnama;
+  }
+};
+
 const lepasKlaimBbk = async (conn, nomorBbk) => {
   if (!nomorBbk) return;
   await conn.query(
@@ -621,6 +676,7 @@ const saveData = async (payload, user) => {
       if (d.vou && !d.uraian) d.uraian = `Pembayaran voucher ${d.vou}`;
       if (d.pgj && !d.uraian)
         d.uraian = `Pembayaran Pengajuan Dana ${String(d.pgj).split("|")[0]}`;
+      if (d.ins && !d.uraian) d.uraian = `Pembayaran Insentif ${d.ins}`;
     }
     const barisAktif = detail.filter((d) => d.uraian);
     const barisVou = barisAktif.filter((d) => d.vou);
@@ -659,6 +715,18 @@ const saveData = async (payload, user) => {
         nomorSendiri: isEdit ? nomor : "",
       });
     }
+
+    const barisIns = detail.filter((d) => d.uraian && d.ins);
+    if (barisIns.length) {
+      await validasiInsentifBbk(conn, barisIns, {
+        cabang,
+        nomorSendiri: isEdit ? nomor : "",
+      });
+    }
+    // Insentif lama BBK ini dibaca SEBELUM jurnalnya ditulis ulang di bawah.
+    const insentifLama = isEdit
+      ? await getInsentifBbkTerpakai(conn, nomor)
+      : [];
 
     // Pagar induk kas: tolak posting ke akun induk mulai tanggal cut-off.
     await assertBolehPosting(
@@ -798,7 +866,9 @@ const saveData = async (payload, user) => {
               ? `KLM|${d.klaim}`
               : d.pgj
                 ? `PGJ|${d.pgj}`
-                : "",
+                : d.ins
+                  ? `INS|${d.ins}`
+                  : "",
           Number(d.total),
           d.rekkode || "",
           d.cckode || 0,
@@ -909,6 +979,14 @@ const saveData = async (payload, user) => {
         );
       await postingBiayaManual(conn, actualNomor, d.klaim, d.klaimRek, user);
     }
+
+    // Penanda realisasi insentif: lepas yang lama, tandai yang sekarang.
+    await lepasInsentif(conn, insentifLama);
+    await tandaiInsentifBbk(
+      conn,
+      barisIns.map((d) => d.ins),
+      tanggal,
+    );
 
     await conn.commit();
     return { nomor: actualNomor };
@@ -1066,5 +1144,8 @@ module.exports = {
   getVoucherBbkOptions,
   getPengajuanDanaBbkOptions,
   validasiPengajuanDanaBbk,
+  getInsentifBbkOptions,
+  validasiInsentifBbk,
+  lepasInsentifBbk,
   lepasKlaimBbk,
 };

@@ -98,6 +98,12 @@ router.get(
   checkPermission(MENU_ID, "view"),
   ctrl.getPengajuanDanaOptions,
 );
+router.get(
+  "/insentif-options",
+  verifyToken,
+  checkPermission(MENU_ID, "view"),
+  ctrl.getInsentifOptions,
+);
 
 router.post("/", verifyToken, checkPermission(MENU_ID, "insert"), ctrl.save);
 router.put("/", verifyToken, checkPermission(MENU_ID, "edit"), ctrl.update);

@@ -924,12 +924,139 @@ const kunciItemPengajuanDanaBbk = async (
   return hasil;
 };
 
+// ── Insentif yang dibayar langsung lewat BBK ──────────────────────────
+// Syarat sama dengan Outstanding: belum direalisasi dan tidak dipegang PUM aktif.
+// Satu dokumen insentif = satu baris BBK (jurd_ref = 'INS|<fee_nomor>').
+// Penanda terbayar = tpengajuan_fee.fee_tgl_realisasi (sama dengan jalur Uang Muka).
+
+// Nomor insentif yang sudah tercatat di jurnal BBK tertentu.
+const getInsentifBbkTerpakai = async (conn, nomorBbk) => {
+  const [rows] = await conn.query(
+    `SELECT SUBSTRING(jurd_ref, 5) AS nomor
+     FROM finance.tjurnalitem
+     WHERE jurd_jur_no = ? AND jurd_ref LIKE 'INS|%'`,
+    [String(nomorBbk || "")],
+  );
+  return rows.map((r) => r.nomor);
+};
+
+const getInsentifBbk = async ({ search = "", bbkNomor = "" }) => {
+  const kata = `%${String(search || "").trim()}%`;
+  // Saat edit, insentif milik BBK ini sendiri tetap boleh dipilih lagi.
+  const milikSendiri = bbkNomor
+    ? await getInsentifBbkTerpakai(db, bbkNomor)
+    : [];
+  const [rows] = await db.query(
+    `SELECT h.fee_nomor AS nomor,
+            DATE_FORMAT(h.fee_tanggal, '%Y-%m-%d') AS tanggal,
+            IFNULL(c.Cus_nama, '') AS customer,
+            h.user_create AS pemohon,
+            ${SQL_NOMINAL_INSENTIF} AS nominal
+     FROM tpengajuan_fee h
+     LEFT JOIN tcustomer c ON c.Cus_kode = h.fee_cus_kode
+     WHERE ((h.fee_tgl_realisasi IS NULL
+             AND NOT EXISTS (${sqlPumAktif("INSENTIF", "h.fee_nomor")}))
+            OR h.fee_nomor IN (?))
+       AND (h.fee_nomor LIKE ? OR c.Cus_nama LIKE ?)
+     HAVING nominal > 0
+     ORDER BY h.fee_tanggal DESC, h.fee_nomor DESC
+     LIMIT 200`,
+    [milikSendiri.concat(["-"]), kata, kata],
+  );
+  return rows.map((r) => ({ ...r, nominal: Number(r.nominal) }));
+};
+
+// Dipanggil di dalam transaksi BBK. Mengunci baris insentif, memvalidasi, lalu
+// mengembalikan data dari server (nominal, nama customer, rekening); klien tidak dipercaya.
+const kunciInsentifBbk = async (conn, nomorList, { bbkNomor = "" }) => {
+  const milikSendiri = new Set(
+    bbkNomor ? await getInsentifBbkTerpakai(conn, bbkNomor) : [],
+  );
+  const hasil = new Map();
+  for (const asli of nomorList) {
+    const nomor = String(asli).trim();
+    const [[fee]] = await conn.query(
+      `SELECT fee_tgl_realisasi FROM tpengajuan_fee WHERE fee_nomor = ? FOR UPDATE`,
+      [nomor],
+    );
+    if (!fee) throw new Error(`Pengajuan insentif ${nomor} tidak ditemukan.`);
+    if (fee.fee_tgl_realisasi && !milikSendiri.has(nomor))
+      throw new Error(
+        `Insentif ${nomor} sudah direalisasi (Uang Muka atau BBK lain).`,
+      );
+    const [pum] = await conn.query(
+      `SELECT 1 AS x FROM tpengajuan_fee h
+       WHERE h.fee_nomor = ? AND EXISTS (${sqlPumAktif("INSENTIF", "h.fee_nomor")})`,
+      [nomor],
+    );
+    if (pum.length)
+      throw new Error(
+        `Insentif ${nomor} sudah ada di pengajuan Petty Cash/Uang Muka.`,
+      );
+    const [[d]] = await conn.query(
+      `SELECT ${SQL_NOMINAL_INSENTIF} AS nominal,
+              IFNULL(c.Cus_nama, '') AS customer,
+              IFNULL(h.fee_bank, '') AS bank,
+              IFNULL(h.fee_rekening, '') AS rekening,
+              IFNULL(h.fee_atasnama, '') AS atasnama
+       FROM tpengajuan_fee h
+       LEFT JOIN tcustomer c ON c.Cus_kode = h.fee_cus_kode
+       WHERE h.fee_nomor = ?`,
+      [nomor],
+    );
+    const nominal = Number(d.nominal) || 0;
+    if (nominal <= 0)
+      throw new Error(`Insentif ${nomor} tidak punya nominal fee.`);
+    hasil.set(nomor, {
+      nominal,
+      customer: d.customer,
+      bank: d.bank,
+      rekening: d.rekening,
+      atasnama: d.atasnama,
+    });
+  }
+  return hasil;
+};
+
+// Kosongkan penanda realisasi untuk daftar nomor insentif.
+const lepasInsentif = async (conn, nomorList) => {
+  if (!nomorList.length) return;
+  await conn.query(
+    `UPDATE tpengajuan_fee SET fee_tgl_realisasi = NULL WHERE fee_nomor IN (?)`,
+    [nomorList],
+  );
+};
+
+// Untuk hapus BBK: panggil SEBELUM jurnal itu dihapus (daftar dibaca dari jurd_ref).
+const lepasInsentifBbk = async (conn, nomorBbk) => {
+  if (!nomorBbk) return;
+  await lepasInsentif(conn, await getInsentifBbkTerpakai(conn, nomorBbk));
+};
+
+const tandaiInsentifBbk = async (conn, nomorList, tanggal) => {
+  for (const nomor of nomorList) {
+    const [upd] = await conn.query(
+      `UPDATE tpengajuan_fee SET fee_tgl_realisasi = ?
+       WHERE fee_nomor = ? AND fee_tgl_realisasi IS NULL`,
+      [tanggal, nomor],
+    );
+    if (upd.affectedRows === 0)
+      throw new Error(`Insentif ${nomor} sudah direalisasi pengguna lain.`);
+  }
+};
+
 module.exports = {
   getOutstanding,
   getOutstandingDetail,
   getHistory,
   deleteHistory,
   getItemPengajuanDanaBbk,
+  getInsentifBbk,
+  kunciInsentifBbk,
+  getInsentifBbkTerpakai,
+  lepasInsentif,
+  lepasInsentifBbk,
+  tandaiInsentifBbk,
   kunciItemPengajuanDanaBbk,
   SQL_SYARAT_ITEM_BBK,
   PGJ_BBK_MULAI,

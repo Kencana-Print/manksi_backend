@@ -3,7 +3,11 @@ const tutupBukuService = require("../tutupBukuService");
 const {
   assertBkkBelumDiklaim,
 } = require("../piutang/klaimKasKecilGuardService");
-const { lepasTautanVoucher, lepasKlaimBbk } = require("./bbkFormService");
+const {
+  lepasTautanVoucher,
+  lepasKlaimBbk,
+  lepasInsentifBbk,
+} = require("./bbkFormService");
 
 // ── Browse ────────────────────────────────────────────────────────────
 const getBrowse = async (startDate, endDate, cabang) => {
@@ -144,6 +148,9 @@ const deleteData = async (nomor) => {
   const conn = await db.getConnection();
   await conn.beginTransaction();
   try {
+    // Pertama: lepas insentif (dibaca dari jurnal, harus sebelum jurnal dihapus).
+    // Tabel insentif InnoDB, ikut rollback kalau langkah di bawah gagal.
+    await lepasInsentifBbk(conn, nomor);
     // Hapus jurnal utama (trigger ikut menghapus tjurnalitem)
     await conn.query(`DELETE FROM finance.tjurnal WHERE jur_no = ?`, [nomor]);
     // Hapus jurnal otomatis terkait (MID untuk skip 2 char prefix)
