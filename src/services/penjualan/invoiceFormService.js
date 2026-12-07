@@ -1,5 +1,6 @@
 const db = require("../../config/database");
 const tutupBukuService = require("../tutupBukuService");
+const approvalSjService = require("./approvalSjService");
 
 const TANGGAL_CUTOFF_SJ = "2020-08-24";
 
@@ -441,6 +442,39 @@ const cekTutupBuku = async (tanggal, xminta5 = "") => {
 };
 
 // ─────────────────────────────────────────────────────────
+// APPROVE SJ OTOMATIS SAAT INVOICE DISIMPAN
+// Memakai rutin yang sama dengan layar Approval SJ, supaya tsj_approve
+// selalu per baris tsj_dtl lengkap dengan size (tidak ada insert sendiri).
+// Idempotent: SJ yang sama di beberapa baris invoice hanya di-approve sekali.
+// ─────────────────────────────────────────────────────────
+const approveSjUntukInvoice = async (conn, sjNomor, invNomor) => {
+  const [[hdr]] = await conn.query(
+    `SELECT sj_nomor, sj_approve, sj_gdg_kode, sj_prasj_released, date_create
+     FROM tsj_hdr WHERE sj_nomor = ? FOR UPDATE`,
+    [sjNomor],
+  );
+  if (!hdr) throw new Error(`SJ ${sjNomor} tidak ditemukan.`);
+  if (hdr.sj_approve === 2)
+    throw new Error(`SJ ${sjNomor} sudah batal, tidak bisa ditagihkan.`);
+
+  if (hdr.sj_approve === 0) {
+    if (new Date(hdr.date_create) >= new Date(TANGGAL_CUTOFF_SJ)) {
+      await approvalSjService.terapkanApprove(conn, sjNomor, hdr);
+    } else {
+      // SJ sebelum cutoff: perilaku lama, hanya tandai approve tanpa baris tsj_approve
+      await conn.query(`UPDATE tsj_hdr SET sj_approve = 1 WHERE sj_nomor = ?`, [
+        sjNomor,
+      ]);
+    }
+  }
+
+  await conn.query(`UPDATE tsj_hdr SET sj_inv_nomor = ? WHERE sj_nomor = ?`, [
+    invNomor,
+    sjNomor,
+  ]);
+};
+
+// ─────────────────────────────────────────────────────────
 // SAVE — sesuai Delphi simpandata
 // ─────────────────────────────────────────────────────────
 const save = async (data, userKode, isNew) => {
@@ -658,45 +692,7 @@ const save = async (data, userKode, isNew) => {
           .map((s) => s.trim())
           .filter(Boolean);
         for (const csj of sjArray) {
-          await conn.query(
-            `UPDATE tsj_hdr SET sj_approve = 1, sj_inv_nomor = ? WHERE sj_nomor = ?`,
-            [nomor, csj],
-          );
-
-          // Cari SPK turunan yang terkait dengan SO ini & SJ ini
-          const [[sjInfo]] = await conn.query(
-            `SELECT h.sj_gdg_kode, d.sjd_jumlah, h.date_create, d.sjd_spk_nomor AS spk_turunan
-       FROM tsj_hdr h
-       INNER JOIN tsj_dtl d ON d.sjd_sj_nomor = h.sj_nomor
-       INNER JOIN tspk turunan ON turunan.spk_nomor = d.sjd_spk_nomor
-         AND turunan.spk_so_ref = ?
-         AND turunan.spk_is_so = 0
-       WHERE h.sj_nomor = ?`,
-            [row.Kode, csj], // row.Kode = nomor SO
-          );
-
-          if (
-            sjInfo &&
-            new Date(sjInfo.date_create) >= new Date(TANGGAL_CUTOFF_SJ)
-          ) {
-            const [[existing]] = await conn.query(
-              `SELECT * FROM tsj_approve
-         WHERE sja_nomor = ? AND sja_spk_nomor = ? AND sja_gdg_kode = ?`,
-              [csj, sjInfo.spk_turunan, sjInfo.sj_gdg_kode],
-            );
-            if (!existing) {
-              await conn.query(
-                `INSERT INTO tsj_approve (sja_nomor, sja_spk_nomor, sja_jumlah, sja_gdg_kode)
-           VALUES (?, ?, ?, ?)`,
-                [
-                  csj,
-                  sjInfo.spk_turunan,
-                  sjInfo.sjd_jumlah,
-                  sjInfo.sj_gdg_kode,
-                ],
-              );
-            }
-          }
+          await approveSjUntukInvoice(conn, csj, nomor);
         }
       }
       urut++;

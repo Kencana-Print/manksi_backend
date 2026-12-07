@@ -200,6 +200,7 @@ const lhkPolaFormRoutes = require("./routes/garmen/lhkPolaFormRoutes");
 
 // Gudang Routes
 const validasiTerimaStbjRoutes = require("./routes/gudang/validasiTerimaStbjRoutes");
+const validasiTerimaStbjFormRoutes = require("./routes/gudang/validasiTerimaStbjFormRoutes");
 
 // Pembelian Routes
 const mkbRoutes = require("./routes/pembelian/mkbRoutes");
@@ -429,6 +430,7 @@ const poOutstandingRoutes = require("./routes/laporan/pembelian/poOutstandingRou
 const rekapBelumRealisasiRoutes = require("./routes/laporan/pembelian/rekapBelumRealisasiRoutes");
 const kartuHutangRoutes = require("./routes/laporan/pembelian/kartuHutangRoutes");
 const rekapHutangRoutes = require("./routes/laporan/pembelian/rekapHutangRoutes");
+const penyelesaianDanaBelanjaRoutes = require("./routes/laporan/pembelian/penyelesaianDanaBelanjaRoutes");
 
 // Tools Routes
 const userRoutes = require("./routes/tools/userRoutes");
@@ -879,6 +881,7 @@ app.use("/api/garmen/lhk-pola", lhkPolaRoutes);
 app.use("/api/garmen/lhk-pola-form", lhkPolaFormRoutes);
 
 app.use("/api/gudang/validasi-terima-stbj", validasiTerimaStbjRoutes);
+app.use("/api/gudang/validasi-terima-stbj-form", validasiTerimaStbjFormRoutes);
 
 app.use("/api/penjualan/mppb", mppbRoutes);
 app.use("/api/penjualan/mppb/form", mppbFormRoutes);
@@ -1233,6 +1236,10 @@ app.use(
 );
 app.use("/api/laporan/pembelian/kartu-hutang", kartuHutangRoutes);
 app.use("/api/laporan/pembelian/rekap-hutang", rekapHutangRoutes);
+app.use(
+  "/api/laporan/pembelian/penyelesaian-dana-belanja",
+  penyelesaianDanaBelanjaRoutes,
+);
 
 app.use("/api/tools/users", userRoutes);
 app.use("/api/tools/user-form", userFormRoutes);

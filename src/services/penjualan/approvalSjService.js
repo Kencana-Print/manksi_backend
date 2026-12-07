@@ -163,6 +163,51 @@ const getAllNotApproved = async (canLihatCus = false, gudang = "") => {
   return rows;
 };
 
+// Inti approve satu SJ. Dipakai approveSingle, approveBulk, dan invoiceFormService.
+// Pemanggil yang memegang transaksi dan sudah mengecek status (hdr = baris tsj_hdr
+// yang sudah di-SELECT ... FOR UPDATE, wajib memuat sj_gdg_kode dan sj_prasj_released).
+const terapkanApprove = async (conn, nomor, hdr) => {
+  // Kompensasi: qty SJ yang pernah di-release lewat Pending dikembalikan dulu ke
+  // spk_prasj SEBELUM insert tsj_approve, supaya trigger tidak membuat prasj minus.
+  if (hdr.sj_prasj_released === 1) {
+    await conn.query(
+      `UPDATE tspk s
+       SET s.spk_prasj = s.spk_prasj + IFNULL((
+         SELECT SUM(d.sjd_jumlah) FROM tsj_dtl d
+         WHERE d.sjd_sj_nomor = ? AND d.sjd_spk_nomor = s.spk_nomor
+       ), 0)
+       WHERE s.spk_nomor IN (
+         SELECT sjd_spk_nomor FROM tsj_dtl WHERE sjd_sj_nomor = ?
+       )`,
+      [nomor, nomor],
+    );
+  }
+
+  await conn.query(
+    `UPDATE tsj_hdr SET sj_approve = 1, sj_prasj_released = 0 WHERE sj_nomor = ?`,
+    [nomor],
+  );
+
+  const [dtl] = await conn.query(
+    `SELECT sjd_sj_nomor, sjd_spk_nomor, sjd_ukuran, sjd_jumlah
+     FROM tsj_dtl WHERE sjd_sj_nomor = ?`,
+    [nomor],
+  );
+  for (const d of dtl) {
+    await conn.query(
+      `INSERT INTO tsj_approve (sja_nomor, sja_spk_nomor, sja_size, sja_jumlah, sja_gdg_kode)
+       VALUES (?, ?, ?, ?, ?)`,
+      [
+        d.sjd_sj_nomor,
+        d.sjd_spk_nomor,
+        d.sjd_ukuran,
+        d.sjd_jumlah,
+        hdr.sj_gdg_kode,
+      ],
+    );
+  }
+};
+
 // ═══════════════════════════════════════════════════════════
 // APPROVE single SJ
 // Sesuai Delphi Approval1Click
@@ -181,47 +226,12 @@ const approveSingle = async (nomor) => {
     if (hdr.sj_approve === 2)
       throw new Error("Masukkan ke Pending dulu baru di Approve.");
 
-    // ── Kompensasi: kalau qty SJ ini pernah di-release manual lewat
-    // Pending, kembalikan dulu ke spk_prasj SEBELUM insert ke
-    // tsj_approve — supaya trigger tsj_approve_before_insert (yang
-    // otomatis ngurangin spk_prasj) tidak bikin prasj minus.
-    if (hdr.sj_prasj_released === 1) {
-      await conn.query(
-        `UPDATE tspk s
-         SET s.spk_prasj = s.spk_prasj + IFNULL((
-           SELECT SUM(d.sjd_jumlah) FROM tsj_dtl d
-           WHERE d.sjd_sj_nomor = ? AND d.sjd_spk_nomor = s.spk_nomor
-         ), 0)
-         WHERE s.spk_nomor IN (
-           SELECT sjd_spk_nomor FROM tsj_dtl WHERE sjd_sj_nomor = ?
-         )`,
-        [nomor, nomor],
-      );
-    }
+    if (!hdr) throw new Error("Data tidak ditemukan.");
+    if (hdr.sj_approve === 1) throw new Error("Sudah di approve.");
+    if (hdr.sj_approve === 2)
+      throw new Error("Masukkan ke Pending dulu baru di Approve.");
 
-    await conn.query(
-      `UPDATE tsj_hdr SET sj_approve = 1, sj_prasj_released = 0 WHERE sj_nomor = ?`,
-      [nomor],
-    );
-
-    const [dtl] = await conn.query(
-      `SELECT sjd_sj_nomor, sjd_spk_nomor, sjd_ukuran, sjd_jumlah
-       FROM tsj_dtl WHERE sjd_sj_nomor = ?`,
-      [nomor],
-    );
-    for (const d of dtl) {
-      await conn.query(
-        `INSERT INTO tsj_approve (sja_nomor, sja_spk_nomor, sja_size, sja_jumlah, sja_gdg_kode)
-         VALUES (?, ?, ?, ?, ?)`,
-        [
-          d.sjd_sj_nomor,
-          d.sjd_spk_nomor,
-          d.sjd_ukuran,
-          d.sjd_jumlah,
-          hdr.sj_gdg_kode,
-        ],
-      );
-    }
+    await terapkanApprove(conn, nomor, hdr);
 
     await conn.commit();
     return { nomor };
@@ -443,45 +453,12 @@ const approveBulk = async (nomorList) => {
           continue;
         }
 
-        // ── Kompensasi sama seperti approveSingle ──
-        if (hdr.sj_prasj_released === 1) {
-          await conn.query(
-            `UPDATE tspk s
-             SET s.spk_prasj = s.spk_prasj + IFNULL((
-               SELECT SUM(d.sjd_jumlah) FROM tsj_dtl d
-               WHERE d.sjd_sj_nomor = ? AND d.sjd_spk_nomor = s.spk_nomor
-             ), 0)
-             WHERE s.spk_nomor IN (
-               SELECT sjd_spk_nomor FROM tsj_dtl WHERE sjd_sj_nomor = ?
-             )`,
-            [nomor, nomor],
-          );
+        if (hdr.sj_approve === 2) {
+          results.failed.push({ nomor, reason: "SJ ini sudah batal" });
+          continue;
         }
 
-        await conn.query(
-          `UPDATE tsj_hdr SET sj_approve = 1, sj_prasj_released = 0 WHERE sj_nomor = ?`,
-          [nomor],
-        );
-
-        const [dtl] = await conn.query(
-          `SELECT sjd_sj_nomor, sjd_spk_nomor, sjd_ukuran, sjd_jumlah
-           FROM tsj_dtl WHERE sjd_sj_nomor = ?`,
-          [nomor],
-        );
-
-        for (const d of dtl) {
-          await conn.query(
-            `INSERT INTO tsj_approve (sja_nomor, sja_spk_nomor, sja_size, sja_jumlah, sja_gdg_kode)
-             VALUES (?, ?, ?, ?, ?)`,
-            [
-              d.sjd_sj_nomor,
-              d.sjd_spk_nomor,
-              d.sjd_ukuran,
-              d.sjd_jumlah,
-              hdr.sj_gdg_kode,
-            ],
-          );
-        }
+        await terapkanApprove(conn, nomor, hdr);
 
         await conn.query("RELEASE SAVEPOINT sj_item");
         results.success.push(nomor);
@@ -595,6 +572,7 @@ module.exports = {
   batalSj,
   getBulkList,
   approveBulk,
+  terapkanApprove,
   getExportData,
   getExportDetail,
   getDivisiList,
