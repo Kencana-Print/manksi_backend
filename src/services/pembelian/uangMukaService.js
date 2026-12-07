@@ -612,6 +612,9 @@ const getHistory = async ({
       IF(b.bon_jur_no='', 0,
         IFNULL((SELECT SUM(d.jurd_kredit) FROM finance.tjurnalitem d WHERE d.jurd_jur_no = b.bon_jur_no), 0)
       ) AS Terpakai,
+      (IFNULL((SELECT SUM(i.bond_atm_nominal) FROM finance.tkasbonitem i WHERE i.bond_nomor = b.bon_nomor), 0)
+       + IFNULL((SELECT SUM(i2.bond2_atm_nominal) FROM finance.tkasbonitem2 i2 WHERE i2.bond2_nomor = b.bon_nomor), 0)
+      ) AS TerpakaiAtm,
       (b.bon_nominal - IF(b.bon_jur_no='', 0,
         IFNULL((SELECT SUM(d.jurd_kredit) FROM finance.tjurnalitem d WHERE d.jurd_jur_no = b.bon_jur_no), 0)
       )) AS Sisa,
@@ -643,7 +646,13 @@ const getHistory = async ({
 
   // BKK sudah memuat seluruh belanja (bagian ATM dipindahkan ke laci lewat
   // BBK transfer), jadi BBK di bon_jur_no_atm tidak dijumlahkan lagi.
-  for (const r of rows) delete r.JurNoAtm;
+  for (const r of rows) {
+    delete r.JurNoAtm;
+    // Terpakai (BKK) memuat seluruh belanja; bagian ATM dikeluarkan dari item, sisanya Kas
+    r.TerpakaiAtm = Number(r.TerpakaiAtm) || 0;
+    r.TerpakaiKas =
+      Math.round((Number(r.Terpakai) - r.TerpakaiAtm) * 100) / 100;
+  }
   return rows;
 };
 
