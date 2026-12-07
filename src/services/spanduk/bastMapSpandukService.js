@@ -4,6 +4,7 @@ const {
   norm,
   validasiPeriode,
   adalahSuperadmin,
+  bolehLihatSemuaCabang,
   cabangUser,
   cekTutupBuku,
 } = require("./lhk/lhkCommon");
@@ -21,7 +22,7 @@ const susunFilter = (filters, user) => {
   let where = `WHERE m.mspk_divisi = ? AND m.mspk_cmo <> ""`;
 
   const superadmin = adalahSuperadmin(user);
-  const cab = superadmin ? null : cabangUser(user);
+  const cab = bolehLihatSemuaCabang(user) ? null : cabangUser(user);
   if (cab) {
     where += ` AND m.mspk_cab = ?`;
     params.push(cab);

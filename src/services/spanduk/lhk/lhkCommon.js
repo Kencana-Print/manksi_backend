@@ -100,6 +100,14 @@ const validasiPeriode = (tglAwal, tglAkhir) => {
 const adalahSuperadmin = (user) =>
   BAGIAN_SUPERADMIN.includes(norm(user?.bagian));
 
+// Bagian yang boleh MELIHAT (browse) data semua cabang. Hak tulis tetap
+// memakai adalahSuperadmin / pastikanLhkDiCabang.
+const BAGIAN_LIHAT_SEMUA_CABANG = ["FINANCE"];
+
+const bolehLihatSemuaCabang = (user) =>
+  adalahSuperadmin(user) ||
+  BAGIAN_LIHAT_SEMUA_CABANG.includes(norm(user?.bagian));
+
 const cabangUser = (user) => {
   const cab = norm(user?.cabang);
   if (!cab) {
@@ -153,7 +161,7 @@ const buatPembantuLhk = ({
 
   // Browse: hanya LHK yang punya baris SPK/MAP dari cabang user
   const filterCabang = (user, alias = "h") => {
-    if (adalahSuperadmin(user)) {
+    if (bolehLihatSemuaCabang(user)) {
       return { sql: "", params: [] };
     }
     const cab = cabangUser(user);
@@ -374,6 +382,7 @@ module.exports = {
   parseTanggal,
   validasiPeriode,
   adalahSuperadmin,
+  bolehLihatSemuaCabang,
   cabangUser,
   pastikanLokasiUser,
   cekTutupBuku,

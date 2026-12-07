@@ -2,6 +2,7 @@ const db = require("../../config/database");
 const {
   validasiPeriode,
   adalahSuperadmin,
+  bolehLihatSemuaCabang,
   cabangUser,
 } = require("./lhk/lhkCommon");
 
@@ -16,7 +17,7 @@ const T = {
 
 // Non-superadmin hanya melihat dokumen untuk SPK cabangnya (alias s = tspk)
 const filterCabang = (user) => {
-  if (adalahSuperadmin(user)) {
+  if (bolehLihatSemuaCabang(user)) {
     return { sql: "", params: [] };
   }
   return {

@@ -2,6 +2,7 @@ const db = require("../../../config/database");
 const {
   validasiPeriode,
   adalahSuperadmin,
+  bolehLihatSemuaCabang,
   cabangUser,
 } = require("./lhkCommon");
 const {
@@ -23,7 +24,7 @@ const WHERE_PERIODE = `h.ld_tipe = '${TIPE}'
 // dicek ke SPK/MAP itu, bukan lewat baris komponen: header yang baru dibuat
 // (belum ada komponen) tetap tampil. Aturan cabang sama dengan periksaSumber.
 const filterCabangHdr = (user, alias = "h") => {
-  if (adalahSuperadmin(user)) {
+  if (bolehLihatSemuaCabang(user)) {
     return { sql: "", params: [] };
   }
   const cab = cabangUser(user);
