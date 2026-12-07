@@ -6,7 +6,7 @@ const KECAB_PO_DEFAULT = { P02: "P04" };
 const KECAB_ASET = "P04";
 const resolveKecab = (cabMinta, jenis) =>
   jenis === "ASET" ? KECAB_ASET : KECAB_PO_DEFAULT[cabMinta] || cabMinta || "";
-const TUJUAN_TURUN = ["P02", "P04"]; // P02 - KALIOSO, P04 - JERON
+const GUDANG_GARMEN = ["P02", "P04"]; // gudang penerima BPB; Tujuan Turun lain hanya referensi supplier
 const MAX_KET_PO = 200; // harus sama dengan panjang kolom tgarmenpo_dtl.pod_ket
 
 const JENIS_PO = ["ACCESORIES", "OBAT", "SPAREPART", "ATK/RTK", "ASET"];
@@ -282,9 +282,11 @@ const getDetailForm = async (nomor, user) => {
   try {
     const qHdr = `
       SELECT h.*, DATE_FORMAT(h.po_tanggal, '%Y-%m-%d') AS po_tanggal,
-             s.sup_nama, s.sup_alamat, s.sup_kota
+             s.sup_nama, s.sup_alamat, s.sup_kota,
+             t.pab_nama AS tujuan_nama, t.pab_alamat AS tujuan_alamat
       FROM tgarmenpo_hdr h
       LEFT JOIN tsupplier s ON s.sup_kode = h.po_sup_kode
+      LEFT JOIN tpabrik t ON t.pab_kode = h.po_tujuan_turun
       WHERE h.po_nomor = ?
     `;
     const [hdrRows] = await conn.query(qHdr, [nomor]);
@@ -453,9 +455,17 @@ const saveData = async (payload, user) => {
     if (!(ppnHeader >= 0 && ppnHeader <= 100))
       throw new Error("PPN harus antara 0 sampai 100.");
 
-    if (!TUJUAN_TURUN.includes(po_tujuan_turun)) {
+    if (!po_tujuan_turun) {
       throw new Error("Tujuan Penurunan Bahan wajib dipilih.");
     }
+    // Aturan sama dengan lookupService.getCabangPabrik type "po-tujuan-turun"
+    const [[tujuan]] = await conn.query(
+      `SELECT pab_kode FROM tpabrik
+       WHERE pab_kode = ?
+         AND (pab_kode IN ('HO-', 'P01', 'P02', 'P04') OR pab_kode REGEXP '^K[0-9]{2}$')`,
+      [po_tujuan_turun],
+    );
+    if (!tujuan) throw new Error("Tujuan Penurunan Bahan tidak valid.");
 
     const zdtClose = await tutupBukuService.getTanggalTutupBuku();
     let pinStatus = "";
@@ -674,7 +684,7 @@ const saveData = async (payload, user) => {
     }
 
     // 3c. PO permintaan direksi: barang harus ada di master dan sejenis dengan PO;
-    // cabang tujuan mengikuti Tujuan Turun (Aset selalu P04)
+    // cabang penerima: Tujuan Turun bila gudang garmen (P02/P04), selain itu dan Aset selalu P04
     if (direksi) {
       const kodeUnik = [...new Set(baris.map((d) => d.Kode))];
       const [brg] = await conn.query(
@@ -686,7 +696,10 @@ const saveData = async (payload, user) => {
           "Ada barang yang tidak dikenal atau beda jenis dengan PO.",
         );
       }
-      po_kecab = po_jenis === "ASET" ? KECAB_ASET : po_tujuan_turun;
+      po_kecab =
+        po_jenis !== "ASET" && GUDANG_GARMEN.includes(po_tujuan_turun)
+          ? po_tujuan_turun
+          : KECAB_ASET;
     }
     const mbList = [...perMb.keys()];
     const po_mb_nomor = mbList[0] || ""; // PO direksi: kosong

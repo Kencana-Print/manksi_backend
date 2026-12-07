@@ -794,6 +794,9 @@ const getCabangPabrik = async (type) => {
   // Jika parameter type dikirim sebagai 'po-internal', batasi hasilnya
   if (type === "po-internal") {
     query += ` WHERE pab_kode IN ('P01', 'P02', 'P03', 'P04', 'P05', 'HO-')`;
+  } else if (type === "po-tujuan-turun") {
+    // Tujuan Turun PO Non Bahan: HO, P01, P02, P04, dan toko Kaosan (K01, K02, ...)
+    query += ` WHERE pab_kode IN ('HO-', 'P01', 'P02', 'P04') OR pab_kode REGEXP '^K[0-9]{2}$'`;
   }
 
   query += ` ORDER BY pab_kode`;
