@@ -181,10 +181,9 @@ const inputPlanningSpkRoutes = require("./routes/garmen/inputPlanningSpkRoutes")
 const inputPlanningSpkFormRoutes = require("./routes/garmen/inputPlanningSpkFormRoutes");
 const planningPerTanggalRoutes = require("./routes/garmen/planningPerTanggalRoutes");
 const planSpkVsRealisasiRoutes = require("./routes/garmen/planSpkVsRealisasiRoutes");
-
 const mutasiProduksiRoutes = require("./routes/garmen/mutasiProduksiRoutes");
 const mutasiProduksiFormRoutes = require("./routes/garmen/mutasiProduksiFormRoutes");
-
+const praLhkSewingRoutes = require("./routes/garmen/praLhkSewingRoutes");
 const pemakaianObatRoutes = require("./routes/garmen/pemakaianObatRoutes");
 const pemakaianObatFormRoutes = require("./routes/garmen/pemakaianObatFormRoutes");
 const soDtfRoutes = require("./routes/garmen/soDtfRoutes");
@@ -864,10 +863,9 @@ app.use(
   "/api/garmen/planning-per-spk/plan-vs-realisasi",
   planSpkVsRealisasiRoutes,
 );
-
 app.use("/api/garmen/mutasi-produksi", mutasiProduksiRoutes);
 app.use("/api/garmen/mutasi-produksi-form", mutasiProduksiFormRoutes);
-
+app.use("/api/garmen/pra-lhk-sewing", praLhkSewingRoutes);
 app.use("/api/garmen/pemakaian-obat", pemakaianObatRoutes);
 app.use("/api/garmen/pemakaian-obat/form", pemakaianObatFormRoutes);
 app.use("/api/garmen/dtf/so-dtf", soDtfRoutes);

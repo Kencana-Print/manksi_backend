@@ -2684,7 +2684,12 @@ const searchPoGarmenBuka = async (keyword, jenis, page = 1, limit = 50) => {
   };
 };
 
-const searchKaryawan = async (keyword, page = 1, limit = 20) => {
+const searchKaryawan = async (
+  keyword,
+  page = 1,
+  limit = 20,
+  { jabatan, pabrik, bagian } = {},
+) => {
   const offset = (Number(page) - 1) * Number(limit);
   let where = `WHERE kar_status_aktif = 1`;
   const params = [];
@@ -2692,6 +2697,19 @@ const searchKaryawan = async (keyword, page = 1, limit = 20) => {
   if (keyword) {
     where += ` AND (kar_Nik LIKE ? OR kar_nama LIKE ?)`;
     params.push(`%${keyword}%`, `%${keyword}%`);
+  }
+  if (jabatan) {
+    where += ` AND kar_jab_kode = ?`;
+    params.push(jabatan);
+  }
+  if (pabrik) {
+    where += ` AND kar_pab_kode = ?`;
+    params.push(pabrik);
+  }
+  if (bagian) {
+    // Awalan: "JAHIT" cocok dengan "JAHIT A", tidak dengan "QC JAHIT"
+    where += ` AND kar_bagian LIKE ?`;
+    params.push(`${bagian}%`);
   }
 
   const [[{ total }]] = await db.query(
@@ -2701,7 +2719,7 @@ const searchKaryawan = async (keyword, page = 1, limit = 20) => {
 
   params.push(Number(limit), offset);
   const [rows] = await db.query(
-    `SELECT kar_Nik AS Nik, kar_nama AS Nama 
+    `SELECT kar_Nik AS Nik, kar_nama AS Nama, kar_bagian AS Bagian
      FROM hrd2.tkaryawan ${where} 
      ORDER BY kar_nama ASC 
      LIMIT ? OFFSET ?`,
