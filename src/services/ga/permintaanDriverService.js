@@ -35,6 +35,13 @@ const resolveTglKerja = ({ tanggal, tglKerja, hariKerja }) => {
   return tgl;
 };
 
+// Error dengan HTTP status (dibaca controller lewat err.statusCode)
+const notFound = (message) => {
+  const err = new Error(message);
+  err.statusCode = 404;
+  return err;
+};
+
 // Validasi tanggal kerja: hanya boleh hari ini (H) s.d. H+7 berdasarkan tanggal SERVER (WIB)
 const getAllowedTglKerjaRange = () => {
   const today = getWIBDateStr();
@@ -139,7 +146,7 @@ const getById = async (nomor) => {
   );
 
   if (!headerRows.length) {
-    throw new Error(
+    throw notFound(
       `Data Permintaan Driver dengan nomor ${nomor} tidak ditemukan.`,
     );
   }
@@ -317,7 +324,7 @@ const update = async (nomor, payload, userKode, isAdmin = false) => {
     );
 
     if (!existing.length) {
-      throw new Error(`Data ${nomor} tidak ditemukan.`);
+      throw notFound(`Data ${nomor} tidak ditemukan.`);
     }
 
     const row = existing[0];
@@ -437,7 +444,7 @@ const deleteData = async (nomor, userKode, isAdmin = false) => {
   );
 
   if (!existing.length) {
-    throw new Error(`Data ${nomor} tidak ditemukan.`);
+    throw notFound(`Data ${nomor} tidak ditemukan.`);
   }
 
   const row = existing[0];
