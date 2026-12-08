@@ -25,7 +25,7 @@ const PIN5_HAPUS = `
     SELECT 'Y'
     FROM tspk_pin5
     WHERE pin_acc = ''
-      AND pin_trs = 'MUTASI PRODUKSI HAPUS'
+      AND pin_trs = 'HAPUS MUTASI PRODUKSI'
       AND pin_nomor = a.mph_nomor
     ORDER BY pin_urut DESC
     LIMIT 1
@@ -74,6 +74,12 @@ const getBrowse = async ({ tglAwal, tglAkhir, cab = "ALL", lini = "" }) => {
       DATE_FORMAT(x.TglSPK, '%Y-%m-%d')                 AS TglSPK,
       x.NamaSPK,
       a.mph_jumlah                                        AS Jumlah,
+      IFNULL((
+        SELECT SUM(bd.mpd_jumlah)
+        FROM tmutasiproduksi_dtl bd
+        WHERE bd.mpd_mph_nomor = a.mph_nomor
+          AND bd.mpd_nama = 'BADAN DEPAN'
+      ), 0)                                               AS JmlBadanDepan,
       x.JmlSPK,
       x.Jadi,
       x.Kirim,
