@@ -429,6 +429,10 @@ const saveData = async (payload, userKode, userCabang) => {
 
   if (!pl_tgl1 || !pl_tgl2) throw new Error("Periode planning wajib diisi.");
 
+  for (const r of [...(detail.cutting || []), ...(detail.sewing || [])]) {
+    r.NomorSPK = String(r.NomorSPK || "").trim(); // trim() JS ikut membuang TAB & enter
+  }
+
   // ── Pra-proses sewing (read-only, di luar transaksi) ──
   const sewingRows = (detail.sewing || []).filter((r) => r.NomorSPK);
   const sewingRef = await getSewingReferensi({
