@@ -43,6 +43,16 @@ const searchNota = async (req, res) => {
   }
 };
 
+const getNotaItems = async (req, res) => {
+  try {
+    const { type, nomor } = req.query;
+    const data = await svc.getNotaItems(type, nomor);
+    res.json({ success: true, data });
+  } catch (err) {
+    res.status(400).json({ success: false, message: err.message });
+  }
+};
+
 const getRekapTersedia = async (req, res) => {
   try {
     const data = await svc.getRekapTersedia(req.query.supKode);
@@ -187,6 +197,7 @@ module.exports = {
   searchSupplier,
   getNotaDetail,
   searchNota,
+  getNotaItems,
   getRekapTersedia,
   getDetailForm,
   cekStatusRealisasi,

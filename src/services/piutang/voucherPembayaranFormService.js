@@ -2579,6 +2579,79 @@ const getSisaPoBatch = async (daftar) => {
   return hasil;
 };
 
+// ── Isi nota untuk modal pencarian (BPB, MMT) ──
+// kolom bertanda opsional hanya dikirim kalau ada barisnya yang terisi
+// (bukan kosong / 0), jadi harga dan disc hilang sendiri kalau nota tanpa harga.
+const NOTA_ITEMS = {
+  BPB: {
+    sql: `SELECT d.bpbd_bhn_kode AS kode, b.Bhn_Name AS nama,
+                 d.bpbd_spk_nomor AS spk, d.bpbd_warna AS warna,
+                 d.bpbd_gramasi AS gramasi, d.bpbd_setting AS setting,
+                 d.bpbd_roll AS roll, d.bpbd_Jumlah AS jumlah,
+                 d.bpbd_bhn_satuan AS satuan, d.bpbd_jumlahyard AS yard,
+                 d.bpbd_harga AS harga, d.bpbd_disc AS disc
+          FROM tbpb_dtl d
+          LEFT JOIN tbahan b ON b.Bhn_kode = d.bpbd_bhn_kode
+          WHERE d.bpbd_bpb_Nomor = ?
+          ORDER BY d.bpbd_nourut`,
+    kolom: [
+      { key: "kode", label: "Kode Bahan" },
+      { key: "nama", label: "Nama Bahan" },
+      { key: "spk", label: "SPK", opsional: true },
+      { key: "warna", label: "Warna", opsional: true },
+      { key: "gramasi", label: "Gramasi", opsional: true },
+      { key: "setting", label: "Setting", opsional: true },
+      { key: "roll", label: "Roll", rata: "kanan", opsional: true },
+      { key: "jumlah", label: "Jumlah", rata: "kanan" },
+      { key: "satuan", label: "Satuan" },
+      { key: "yard", label: "Yard", rata: "kanan", opsional: true },
+      { key: "harga", label: "Harga", rata: "kanan", opsional: true },
+      { key: "disc", label: "Disc %", rata: "kanan", opsional: true },
+    ],
+  },
+  MMT: {
+    sql: `SELECT d.recd_brg_kode AS kode, b.brg_nama AS nama,
+                 d.recd_qty AS qty, d.recd_qty_terima AS qtyTerima,
+                 d.recd_brg_satuan AS satuan, d.recd_harga AS harga,
+                 d.recd_discpr AS disc, d.recd_keterangan AS keterangan
+          FROM trec_mmt_dtl d
+          LEFT JOIN tbarang_mmt b ON b.brg_kode = d.recd_brg_kode
+          WHERE d.recd_rec_nomor = ?
+          ORDER BY d.recd_nourut`,
+    kolom: [
+      { key: "kode", label: "Kode Barang" },
+      { key: "nama", label: "Nama Barang" },
+      { key: "qty", label: "Qty", rata: "kanan" },
+      { key: "qtyTerima", label: "Qty Terima", rata: "kanan", opsional: true },
+      { key: "satuan", label: "Satuan" },
+      { key: "harga", label: "Harga", rata: "kanan", opsional: true },
+      { key: "disc", label: "Disc %", rata: "kanan", opsional: true },
+      { key: "keterangan", label: "Keterangan", opsional: true },
+    ],
+  },
+};
+
+const terisi = (v) => {
+  if (v === null || v === undefined || v === "") return false;
+  return typeof v === "number" ? v !== 0 : true;
+};
+
+const getNotaItems = async (type, nomor) => {
+  const cfg = NOTA_ITEMS[type];
+  if (!cfg) throw new Error("Tipe nota ini belum punya detail.");
+  if (!nomor) throw new Error("Nomor nota wajib diisi.");
+
+  const [rows] = await db.query(cfg.sql, [nomor]);
+
+  const kolom = cfg.kolom
+    .filter((k) => !k.opsional || rows.some((r) => terisi(r[k.key])))
+    .map(({ key, label, rata }) =>
+      rata ? { key, label, rata } : { key, label },
+    );
+
+  return { kolom, baris: rows };
+};
+
 module.exports = {
   getMaxNomor,
   getSupplier,
@@ -2600,4 +2673,5 @@ module.exports = {
   getDetailFormRealisasi,
   saveRealisasi,
   hapusRealisasi,
+  getNotaItems,
 };

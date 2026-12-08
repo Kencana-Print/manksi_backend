@@ -34,6 +34,12 @@ router.get(
   ctrl.searchNota,
 );
 router.get(
+  "/nota-items",
+  verifyToken,
+  checkPermission(MENU_ID, "view"),
+  ctrl.getNotaItems,
+);
+router.get(
   "/rekap-tersedia",
   verifyToken,
   checkPermission(MENU_ID, "view"),
