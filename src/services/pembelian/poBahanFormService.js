@@ -69,22 +69,29 @@ const validateField = async (type, value, exclude = "") => {
 
   // A. Validasi MPPB (edtmppbExit) — MPPB kini ada di detail PO.
   // exclude = nomor PO yang sedang diedit, supaya MPPB miliknya sendiri tidak dianggap terpakai.
+  // MPPB boleh dipanggil ke beberapa PO (mis. harga roll dan ecer beda); PO lain
+  // yang sudah memakainya dikirim sebagai peringatan, bukan error.
   if (type === "mppb") {
     const [mppb] = await db.query(
-      `SELECT m.*, DATE_FORMAT(m.mpb_tanggal,"%Y-%m-%d") as tgl,
-              IFNULL((SELECT d.pod_po_nomor FROM tpo_dtl d
-                       WHERE d.pod_mppb_nomor = m.mpb_nomor AND d.pod_po_nomor <> ?
-                       LIMIT 1), "") as po
+      `SELECT m.*, DATE_FORMAT(m.mpb_tanggal,"%Y-%m-%d") as tgl
          FROM tmpb m
         WHERE m.mpb_nomor = ?`,
-      [exclude || "", value],
+      [value],
     );
 
     if (mppb.length === 0) throw new Error("No. MPPB tersebut tidak ada.");
     if (mppb[0].mpb_approve === "N")
       throw new Error("MPPB tersebut belum di-approve oleh PPIC.");
-    if (mppb[0].po && mppb[0].po !== "")
-      throw new Error(`MPPB sudah di-input di PO = ${mppb[0].po}`);
+
+    const [poLain] = await db.query(
+      `SELECT d.pod_po_nomor AS nomor, d.pod_bhn_kode AS kode,
+              d.pod_jumlah AS jumlah, d.pod_bhn_satuan AS satuan
+         FROM tpo_dtl d
+        WHERE d.pod_mppb_nomor = ? AND d.pod_po_nomor <> ?
+        ORDER BY d.pod_po_nomor, d.pod_nourut
+        LIMIT 20`,
+      [value, exclude || ""],
+    );
 
     return {
       valid: true,
@@ -92,6 +99,7 @@ const validateField = async (type, value, exclude = "") => {
         tanggal: mppb[0].tgl,
         jumlah: mppb[0].mpb_jmlorder,
         spk: await cariSpkDariMppb(db, value),
+        poLain,
       },
     };
   }
@@ -665,8 +673,9 @@ const saveData = async (payload, userKode) => {
       }
     }
 
-    // A4b. MPPB: satu MPPB boleh di banyak baris dalam satu PO, tapi tidak boleh
-    // sudah dipakai PO lain. PO Celup mewarisi MPPB PO Greige-nya, jadi dilewati.
+    // A4b. MPPB: boleh dipakai di beberapa PO (mis. roll dan ecer beda harga) dan
+    // di banyak baris dalam satu PO. Yang dicek hanya ada dan sudah di-approve.
+    // PO Celup mewarisi MPPB PO Greige-nya, jadi dilewati.
     const refMppb = itemsTerisi
       .map((it, idx) => ({ idx, mppb: mppbBaris(it) }))
       .filter((r) => r.mppb);
@@ -677,12 +686,8 @@ const saveData = async (payload, userKode) => {
     }
     if (jpo !== 2 && mppbBaru.size > 0) {
       const [cekMppb] = await conn.query(
-        `SELECT m.mpb_nomor, m.mpb_approve,
-                (SELECT d.pod_po_nomor FROM tpo_dtl d
-                  WHERE d.pod_mppb_nomor = m.mpb_nomor AND d.pod_po_nomor <> ?
-                  LIMIT 1) AS po
-           FROM tmpb m WHERE m.mpb_nomor IN (?)`,
-        [nomorPO || "", [...mppbBaru.values()].map((r) => r.mppb)],
+        `SELECT mpb_nomor, mpb_approve FROM tmpb WHERE mpb_nomor IN (?)`,
+        [[...mppbBaru.values()].map((r) => r.mppb)],
       );
       const petaMppb = new Map(
         cekMppb.map((r) => [String(r.mpb_nomor).toUpperCase(), r]),
@@ -694,11 +699,6 @@ const saveData = async (payload, userKode) => {
         if (m.mpb_approve === "N") {
           throw new Error(
             `Baris ${r.idx + 1}: MPPB ${r.mppb} belum di-approve oleh PPIC.`,
-          );
-        }
-        if (m.po) {
-          throw new Error(
-            `Baris ${r.idx + 1}: MPPB ${r.mppb} sudah di-input di PO ${m.po}.`,
           );
         }
       }

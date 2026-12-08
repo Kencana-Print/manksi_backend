@@ -576,16 +576,13 @@ const saveGrup = async (payload, user) => {
         .flatMap((p) => p.rows.map((r) => str(r.mppb).toUpperCase()))
         .filter(Boolean),
     );
+    // MPPB boleh sudah dipakai PO lain (mis. roll dan ecer beda harga);
+    // yang dicek hanya ada dan sudah di-approve.
     const mppbBaru = [...mppbSup.keys()].filter((m) => !mppbLama.has(m));
     if (mppbBaru.length > 0) {
-      const nomorGrup = g.pos.map((p) => p.nomor);
       const [cek] = await conn.query(
-        `SELECT m.mpb_nomor, m.mpb_approve,
-                (SELECT d.pod_po_nomor FROM tpo_dtl d
-                  WHERE d.pod_mppb_nomor = m.mpb_nomor AND d.pod_po_nomor NOT IN (?)
-                  LIMIT 1) AS po
-           FROM tmpb m WHERE m.mpb_nomor IN (?)`,
-        [nomorGrup.length ? nomorGrup : [""], mppbBaru],
+        `SELECT mpb_nomor, mpb_approve FROM tmpb WHERE mpb_nomor IN (?)`,
+        [mppbBaru],
       );
       const peta = new Map(
         cek.map((r) => [String(r.mpb_nomor).toUpperCase(), r]),
@@ -595,7 +592,6 @@ const saveGrup = async (payload, user) => {
         if (!r) throw new Error(`MPPB ${m} tidak ada.`);
         if (r.mpb_approve === "N")
           throw new Error(`MPPB ${m} belum di-approve oleh PPIC.`);
-        if (r.po) throw new Error(`MPPB ${m} sudah di-input di PO ${r.po}.`);
       }
     }
 

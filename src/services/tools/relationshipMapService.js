@@ -2020,8 +2020,8 @@ const getRelated = async (type, nomor) => {
       );
       if (hdr?.pen) backward.push({ type: "PENAWARAN", nomor: hdr.pen });
 
-      // ✅ Terkonfirmasi poBahanFormService.js: relasi 1:1, 1 MPPB cuma
-      // bisa dipakai 1 PO (validateField blok kalau MPPB sudah terpakai).
+      // PO yang memakai MPPB ini (lewat header po_mppb_nomor). Satu MPPB boleh
+      // dipakai beberapa PO (mis. harga roll dan ecer beda), semuanya ditampilkan.
       const [poRows] = await db.query(
         `SELECT po_nomor AS nomor FROM tpo_hdr WHERE po_mppb_nomor = ?`,
         [nomor],
@@ -2050,10 +2050,8 @@ const getRelated = async (type, nomor) => {
         [nomor],
       );
       mkbRefRows.forEach((r) => backward.push({ type: "MKB", nomor: r.nomor }));
-      // ✅ Terkonfirmasi poBahanFormService.js: tpo_hdr.po_mppb_nomor = FK
-      // LANGSUNG ke tmpb.mpb_nomor (level header, bukan derived). Validasi
-      // validateField bahkan mencegah 1 MPPB dipakai >1 PO ("MPPB sudah
-      // di-input di PO"), jadi relasinya 1:1 per PO.
+      // tpo_hdr.po_mppb_nomor = FK LANGSUNG ke tmpb.mpb_nomor (level header: MPPB
+      // dari baris pertama yang punya MPPB). Satu MPPB boleh dipakai beberapa PO.
       const [[hdrRow]] = await db.query(
         `SELECT po_mppb_nomor AS mppb FROM tpo_hdr WHERE po_nomor = ?`,
         [nomor],
