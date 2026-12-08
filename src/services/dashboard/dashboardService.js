@@ -1425,6 +1425,14 @@ const getInvoiceTargetRows = async ({
      WHERE p.is_writeoff = 0
        AND (p.flag = 0 OR EXISTS (SELECT 1 FROM tinv_flag tf3 WHERE tf3.invf_normal = p.nota))
        ${PILIH_NORMAL_FILTER}
+     AND NOT EXISTS (
+         SELECT 1 FROM tinv_hdr x
+         WHERE x.inv_nomor = p.nota
+           AND x.inv_keterangan LIKE '%INV YG DIKIRIM%'
+           AND NOT EXISTS (
+             SELECT 1 FROM tinv_flag f WHERE f.invf_normal = p.nota
+           )
+       )
        ${salCond}`,
     params,
   );
