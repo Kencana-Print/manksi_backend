@@ -11,6 +11,7 @@ const MENU_ID = 612;
 // ── STATIC GET (semua sebelum /:nomor) ──────────────────────────────────
 router.get("/generate-nomor", verifyToken, ctrl.generateNomor);
 router.get("/search-spk", verifyToken, ctrl.searchSpk);
+router.get("/date-range", verifyToken, ctrl.getDateRange);
 
 // ── BROWSE ROOT ────────────────────────────────────────────────────────
 router.get(

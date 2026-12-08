@@ -7,6 +7,55 @@ const pool = require("../../config/database");
  * - ufrmPermintaanDriver.pas
  */
 
+// ── Helper Tanggal (Zona WIB) ──────────────────────────────────────────
+const getWIBDateStr = (date = new Date()) => {
+  const d = new Date(date.toLocaleString("en-US", { timeZone: "Asia/Jakarta" }));
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+};
+
+const addDaysStr = (dateStr, days) => {
+  const [y, m, d] = String(dateStr).slice(0, 10).split("-").map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  dt.setUTCDate(dt.getUTCDate() + days);
+  return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, "0")}-${String(dt.getUTCDate()).padStart(2, "0")}`;
+};
+
+// Jam sekarang menurut SERVER (WIB), format HH:mm:ss
+const getWIBTimeStr = (date = new Date()) => {
+  const d = new Date(date.toLocaleString("en-US", { timeZone: "Asia/Jakarta" }));
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}:${String(d.getSeconds()).padStart(2, "0")}`;
+};
+
+// Tentukan tanggal kerja (pd_tglkerja).
+// Mendukung payload baru (tglKerja) dan payload lama (hariKerja: "Besok").
+const resolveTglKerja = ({ tanggal, tglKerja, hariKerja }) => {
+  const tgl = tanggal ? String(tanggal).slice(0, 10) : getWIBDateStr();
+  if (tglKerja) return String(tglKerja).slice(0, 10);
+  if (hariKerja === "Besok") return addDaysStr(tgl, 1);
+  return tgl;
+};
+
+// Validasi tanggal kerja: hanya boleh hari ini (H) s.d. H+7 berdasarkan tanggal SERVER (WIB)
+const getAllowedTglKerjaRange = () => {
+  const today = getWIBDateStr();
+  return { today, minTgl: today, maxTgl: addDaysStr(today, 7), nowTime: getWIBTimeStr() };
+};
+
+const validateTglKerja = (tglKerja) => {
+  const tgl = tglKerja ? String(tglKerja).slice(0, 10) : "";
+  if (!tgl) throw new Error("Tanggal permintaan wajib diisi.");
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(tgl)) {
+    throw new Error("Format tanggal permintaan tidak valid.");
+  }
+  const { today, maxTgl } = getAllowedTglKerjaRange();
+  if (tgl < today || tgl > maxTgl) {
+    throw new Error(
+      `Tanggal permintaan hanya boleh antara hari ini (${today}) s.d. H+7 (${maxTgl}).`,
+    );
+  }
+  return tgl;
+};
+
 // ── GET BROWSE ─────────────────────────────────────────────────────────
 const getBrowse = async ({ tglAwal, tglAkhir }) => {
   const query = `
@@ -33,7 +82,11 @@ const getBrowse = async ({ tglAwal, tglAkhir }) => {
       a.pd_isclosed,
       a.pd_iscancel,
       IFNULL(a.pd_driver, '') AS Driver,
-      IF(a.pd_tanggal <> a.pd_tglkerja, 'Jadwal Besok', '') AS Hari_Kerja
+      IF(a.pd_tanggal <> a.pd_tglkerja,
+        IF(DATEDIFF(a.pd_tglkerja, a.pd_tanggal) = 1, 'Jadwal Besok',
+          CONCAT('Jadwal H+', DATEDIFF(a.pd_tglkerja, a.pd_tanggal))),
+        ''
+      ) AS Hari_Kerja
     FROM bsmcabang.tpermintaandriver a
     WHERE a.pd_tanggal BETWEEN ? AND ?
     ORDER BY a.pd_nomor DESC
@@ -166,7 +219,6 @@ const create = async (payload, userKode) => {
     await conn.beginTransaction();
 
     const {
-      tanggal,
       jamMinta,
       tipeJadwal = "Terjadwal",
       customer,
@@ -175,7 +227,8 @@ const create = async (payload, userKode) => {
       uraian = "",
       jamKerja,
       status = "Tidak",
-      hariKerja = "Hari Ini", // "Hari Ini" atau "Besok"
+      hariKerja = "Hari Ini", // payload lama: "Hari Ini" atau "Besok"
+      tglKerja, // payload baru: tanggal kerja (YYYY-MM-DD)
       items = [],
     } = payload;
 
@@ -184,16 +237,16 @@ const create = async (payload, userKode) => {
     if (!pic?.trim()) throw new Error("PIC wajib diisi.");
     if (!jamKerja?.trim()) throw new Error("Estimasi jam kerja wajib diisi.");
 
-    // Hitung tgl kerja
-    let tglKerja = tanggal;
-    if (hariKerja === "Besok") {
-      const dt = new Date(tanggal);
-      dt.setDate(dt.getDate() + 1);
-      tglKerja = dt.toISOString().split("T")[0];
-    }
+    // Tanggal permintaan (pd_tanggal) SELALU dari server, bukan dari device user
+    const tanggalFinal = getWIBDateStr();
+
+    // Hitung & validasi tanggal kerja (kolom pd_tglkerja): H s.d. H+7
+    const tglKerjaFinal = validateTglKerja(
+      resolveTglKerja({ tanggal: tanggalFinal, tglKerja, hariKerja }),
+    );
 
     // Auto-generate nomor
-    const nomor = await generateNomor(tanggal, conn);
+    const nomor = await generateNomor(tanggalFinal, conn);
 
     // Hitung jam minta aktual jika belum disediakan
     const nowTime = jamMinta || new Date().toTimeString().split(" ")[0]; // HH:mm:ss
@@ -207,7 +260,7 @@ const create = async (payload, userKode) => {
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0)`,
       [
         nomor,
-        tanggal,
+        tanggalFinal,
         tipeJadwal,
         customer.trim(),
         pengambilan.trim(),
@@ -217,7 +270,7 @@ const create = async (payload, userKode) => {
         status,
         nowTime,
         (userKode || "").toUpperCase(),
-        tglKerja,
+        tglKerjaFinal,
       ],
     );
 
@@ -300,6 +353,7 @@ const update = async (nomor, payload, userKode, isAdmin = false) => {
       jamKerja,
       status = "Tidak",
       hariKerja = "Hari Ini",
+      tglKerja,
       items = [],
     } = payload;
 
@@ -308,12 +362,10 @@ const update = async (nomor, payload, userKode, isAdmin = false) => {
     if (!pic?.trim()) throw new Error("PIC wajib diisi.");
     if (!jamKerja?.trim()) throw new Error("Estimasi jam kerja wajib diisi.");
 
-    let tglKerja = tanggal;
-    if (hariKerja === "Besok") {
-      const dt = new Date(tanggal);
-      dt.setDate(dt.getDate() + 1);
-      tglKerja = dt.toISOString().split("T")[0];
-    }
+    // Hitung & validasi tanggal kerja (kolom pd_tglkerja): H s.d. H+7
+    const tglKerjaFinal = validateTglKerja(
+      resolveTglKerja({ tanggal, tglKerja, hariKerja }),
+    );
 
     // Update Header
     await conn.query(
@@ -337,7 +389,7 @@ const update = async (nomor, payload, userKode, isAdmin = false) => {
         uraian.trim(),
         jamKerja.trim(),
         status,
-        tglKerja,
+        tglKerjaFinal,
         nomor,
       ],
     );
@@ -418,6 +470,7 @@ module.exports = {
   getById,
   generateNomor,
   searchSpk,
+  getAllowedTglKerjaRange,
   create,
   update,
   deleteData,

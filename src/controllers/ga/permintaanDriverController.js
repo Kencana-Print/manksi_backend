@@ -62,6 +62,16 @@ const searchSpk = async (req, res) => {
   }
 };
 
+// ── GET RANGE TANGGAL YANG DIIZINKAN (dari SERVER, WIB) ─────────────────
+const getDateRange = async (req, res) => {
+  try {
+    const data = service.getAllowedTglKerjaRange();
+    res.json({ success: true, data });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+};
+
 // ── CREATE DATA ────────────────────────────────────────────────────────
 const create = async (req, res) => {
   try {
@@ -122,6 +132,7 @@ module.exports = {
   getById,
   generateNomor,
   searchSpk,
+  getDateRange,
   create,
   update,
   deleteData,
