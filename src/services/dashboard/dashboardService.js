@@ -1399,7 +1399,7 @@ const getInvoiceTargetRows = async ({
             p.customer AS cus_kode,
             IFNULL(c.cus_nama, '') AS cus_nama,
             IFNULL(inv.sal_kode, c.cus_sales) AS sal_kode,
-            p.debet,
+            IFNULL(pdt.debet, p.debet) AS debet,
             IFNULL(kr.kr_all, 0) AS kr_all,
             IFNULL(kr.kr_lalu, 0) AS kr_lalu,
             IFNULL(kr.kr_kini, 0) AS kr_kini
@@ -1410,6 +1410,8 @@ const getInvoiceTargetRows = async ({
        SELECT invf_normal, MIN(invf_taknormal) AS taknormal
        FROM tinv_flag GROUP BY invf_normal
      ) tfm ON tfm.invf_normal = p.nota
+     LEFT JOIN piutang_debet pdt
+       ON pdt.nota = tfm.taknormal AND pdt.is_writeoff = 0
      LEFT JOIN (
        SELECT IFNULL(tf.invf_normal, kd.nota) AS nota,
               SUM(kd.kredit) AS kr_all,
