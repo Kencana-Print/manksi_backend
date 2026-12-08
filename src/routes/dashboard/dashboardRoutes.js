@@ -360,5 +360,11 @@ router.get(
   controller.getBufferKaosanSummary,
 );
 router.get("/buffer-kaosan-list", verifyToken, controller.getBufferKaosanList);
+router.get(
+  "/umur-stok-lini-summary",
+  verifyToken,
+  controller.getUmurStokLiniSummary,
+);
+router.get("/umur-stok-lini-list", verifyToken, controller.getUmurStokLiniList);
 
 module.exports = router;

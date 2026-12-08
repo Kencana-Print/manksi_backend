@@ -1367,6 +1367,37 @@ const getPoKomitmenKirimList = async (req, res) => {
   }
 };
 
+const getUmurStokLiniSummary = async (req, res) => {
+  try {
+    const { jenis = "CORPORATE" } = req.query;
+    const data = await service.getUmurStokLiniSummary(req.user, jenis);
+    res.json({ success: true, data });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+};
+
+const getUmurStokLiniList = async (req, res) => {
+  try {
+    const {
+      jenis = "CORPORATE",
+      lini = "",
+      limit = 20,
+      offset = 0,
+    } = req.query;
+    const data = await service.getUmurStokLiniList(
+      req.user,
+      jenis,
+      lini,
+      Number(limit),
+      Number(offset),
+    );
+    res.json({ success: true, data });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+};
+
 module.exports = {
   getSpkUrgent,
   getSaldoKas,
@@ -1471,4 +1502,6 @@ module.exports = {
   getPpicOutstandingSpk,
   getPoKomitmenKirimSummary,
   getPoKomitmenKirimList,
+  getUmurStokLiniSummary,
+  getUmurStokLiniList,
 };

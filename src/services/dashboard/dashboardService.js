@@ -7435,6 +7435,194 @@ const getPpicOutstandingSpk = async (user, jenis = "CORPORATE") => {
   };
 };
 
+// ── Dashboard Produksi Garmen: umur stok per lini ──
+// Stok lini dari tmutasiproduksi (hanya mph_apv = 'Y'): masuk (gudang = tujuan)
+// dikurangi keluar (gudang = asal), per SPK per komponen. Komponen yang keluarnya
+// tidak dicatat (mis. BADAN BELAKANG di Sewing) membuat selisihnya menggantung,
+// jadi stok SPK diambil dari komponen dengan selisih TERKECIL.
+// Umur = hari sejak mutasi masuk terakhir ke lini itu.
+// Lini Gudang = bahan yang sudah direalisasi ke gudang potong (GP001) dan belum
+// ada mutasi keluar dari GP001; umur dari realisasi terakhir; satuan bahan.
+const UMUR_LINI = [
+  { kode: "GUDANG", nama: "Gudang" },
+  { kode: "CUTTING", nama: "Cutting", gudang: "GP012" },
+  { kode: "DC", nama: "DC", gudang: "GP032" },
+  { kode: "SEWING", nama: "Sewing", gudang: "GP003" },
+];
+const UMUR_GUDANG_POTONG = "GP001";
+const SQL_SPK_UMUR = `s.spk_divisi = ? AND s.spk_cab = ? AND s.spk_aktif = 'Y'
+  AND s.spk_close = 0 AND YEAR(s.spk_tanggal) = YEAR(CURDATE())`;
+
+const umurBucket = (hari) =>
+  hari <= 7 ? "b0" : hari <= 14 ? "b1" : hari <= 30 ? "b2" : "b3";
+
+const cekJenisUmur = (jenis) => {
+  const key = String(jenis || "").toUpperCase();
+  if (!PPIC_JENIS[key]) throw new Error("Jenis dashboard tidak valid.");
+  return key;
+};
+
+const loadUmurStokLini = (key) =>
+  memo(`ulini:${key}`, CACHE_TTL, async () => {
+    const cfg = PPIC_JENIS[key];
+    const scope = [cfg.divisi, PPIC_CABANG];
+    const gudangs = UMUR_LINI.filter((l) => l.gudang).map((l) => l.gudang);
+    const ph = gudangs.map(() => "?").join(",");
+    const liniByGudang = Object.fromEntries(
+      UMUR_LINI.filter((l) => l.gudang).map((l) => [l.gudang, l]),
+    );
+
+    const [mut] = await db.query(
+      `SELECT t.spk, MAX(t.nama) AS nama, t.gudang, t.komponen,
+              SUM(t.masuk) AS masuk, SUM(t.keluar) AS keluar,
+              DATE_FORMAT(MAX(t.tgl), '%Y-%m-%d') AS tgl,
+              DATEDIFF(CURDATE(), MAX(t.tgl)) AS umur
+       FROM (
+         SELECT h.mph_spk_nomor AS spk, s.spk_nama AS nama,
+                h.mph_gdgtujuan AS gudang, d.mpd_nama AS komponen,
+                d.mpd_jumlah AS masuk, 0 AS keluar, h.mph_tanggal AS tgl
+         FROM tmutasiproduksi_hdr h
+         JOIN tmutasiproduksi_dtl d ON d.mpd_mph_nomor = h.mph_nomor
+         JOIN tspk s ON s.spk_nomor = h.mph_spk_nomor
+         WHERE h.mph_apv = 'Y' AND h.mph_gdgtujuan IN (${ph}) AND ${SQL_SPK_UMUR}
+         UNION ALL
+         SELECT h.mph_spk_nomor, s.spk_nama, h.mph_gdgasal, d.mpd_nama,
+                0, d.mpd_jumlah, NULL
+         FROM tmutasiproduksi_hdr h
+         JOIN tmutasiproduksi_dtl d ON d.mpd_mph_nomor = h.mph_nomor
+         JOIN tspk s ON s.spk_nomor = h.mph_spk_nomor
+         WHERE h.mph_apv = 'Y' AND h.mph_gdgasal IN (${ph}) AND ${SQL_SPK_UMUR}
+       ) t
+       GROUP BY t.spk, t.gudang, t.komponen`,
+      [...gudangs, ...scope, ...gudangs, ...scope],
+    );
+
+    const per = new Map();
+    for (const r of mut) {
+      const masuk = Number(r.masuk) || 0;
+      if (masuk <= 0) continue; // komponen yang tidak pernah masuk ke lini ini
+      const net = Math.max(0, masuk - (Number(r.keluar) || 0));
+      const k = `${r.spk}|${r.gudang}`;
+      const e = per.get(k) || {
+        spk: r.spk,
+        nama: r.nama,
+        gudang: r.gudang,
+        stok: Infinity,
+        umur: Infinity,
+        tgl: "",
+      };
+      e.stok = Math.min(e.stok, net);
+      if (r.umur != null && Number(r.umur) < e.umur) e.umur = Number(r.umur);
+      if (r.tgl && r.tgl > e.tgl) e.tgl = r.tgl;
+      per.set(k, e);
+    }
+
+    const items = [];
+    for (const e of per.values()) {
+      if (!(e.stok > 0) || !Number.isFinite(e.umur)) continue;
+      const lini = liniByGudang[e.gudang];
+      items.push({
+        spk: e.spk,
+        nama: e.nama || "",
+        lini: lini.kode,
+        liniNama: lini.nama,
+        stok: e.stok,
+        stokGudang: null,
+        tglMasukTerakhir: e.tgl,
+        umur: Math.max(0, e.umur),
+      });
+    }
+
+    // Lini Gudang: realisasi bahan ke gudang potong, belum ada potongan yang keluar
+    const [gdg] = await db.query(
+      `SELECT h.promin_spk_nomor AS spk, MAX(s.spk_nama) AS nama,
+              IFNULL(b.Bhn_satuan, '') AS satuan,
+              SUM(d.promind_jumlah) AS qty,
+              DATE_FORMAT(MAX(h.promin_tanggal), '%Y-%m-%d') AS tgl,
+              DATEDIFF(CURDATE(), MAX(h.promin_tanggal)) AS umur
+       FROM tproduksiminta_hdr h
+       JOIN tproduksiminta_dtl d ON d.promind_promin_nomor = h.promin_nomor
+       JOIN tspk s ON s.spk_nomor = h.promin_spk_nomor
+       LEFT JOIN tbahan b ON b.Bhn_kode = d.promind_bhn_kode
+       WHERE h.promin_aktif = 'Y'
+         AND h.promin_gdgp_kode = ?
+         AND ${SQL_SPK_UMUR}
+         AND NOT EXISTS (
+           SELECT 1 FROM tmutasiproduksi_hdr m
+           WHERE m.mph_spk_nomor = h.promin_spk_nomor
+             AND m.mph_gdgasal = ? AND m.mph_apv = 'Y'
+         )
+       GROUP BY h.promin_spk_nomor, IFNULL(b.Bhn_satuan, '')`,
+      [UMUR_GUDANG_POTONG, ...scope, UMUR_GUDANG_POTONG],
+    );
+
+    const perGdg = new Map();
+    for (const r of gdg) {
+      const e = perGdg.get(r.spk) || {
+        spk: r.spk,
+        nama: r.nama || "",
+        qty: [],
+        umur: Infinity,
+        tgl: "",
+      };
+      e.qty.push({ satuan: r.satuan, qty: Number(r.qty) || 0 });
+      if (r.umur != null && Number(r.umur) < e.umur) e.umur = Number(r.umur);
+      if (r.tgl && r.tgl > e.tgl) e.tgl = r.tgl;
+      perGdg.set(r.spk, e);
+    }
+    for (const e of perGdg.values()) {
+      if (!Number.isFinite(e.umur)) continue;
+      items.push({
+        spk: e.spk,
+        nama: e.nama,
+        lini: "GUDANG",
+        liniNama: "Gudang",
+        stok: null,
+        stokGudang: e.qty,
+        tglMasukTerakhir: e.tgl,
+        umur: Math.max(0, e.umur),
+      });
+    }
+
+    items.sort((a, b) => b.umur - a.umur || a.spk.localeCompare(b.spk));
+    return items;
+  });
+
+const getUmurStokLiniSummary = async (user, jenis = "CORPORATE") => {
+  if (!isPpicDashboardViewer(user)) return null;
+  const rows = await loadUmurStokLini(cekJenisUmur(jenis));
+  return UMUR_LINI.map((l) => {
+    const r = rows.filter((x) => x.lini === l.kode);
+    const bucket = { b0: 0, b1: 0, b2: 0, b3: 0 };
+    for (const x of r) bucket[umurBucket(x.umur)] += 1;
+    return {
+      lini: l.kode,
+      nama: l.nama,
+      jmlSpk: r.length,
+      totalPcs: l.gudang ? r.reduce((s, x) => s + (x.stok || 0), 0) : null,
+      umurMax: r.length ? Math.max(...r.map((x) => x.umur)) : 0,
+      bucket, // jumlah SPK: b0 0-7, b1 8-14, b2 15-30, b3 >30 hari
+    };
+  });
+};
+
+const getUmurStokLiniList = async (
+  user,
+  jenis = "CORPORATE",
+  lini = "",
+  limit = 20,
+  offset = 0,
+) => {
+  if (!isPpicDashboardViewer(user)) return null;
+  const rows = await loadUmurStokLini(cekJenisUmur(jenis));
+  const kode = String(lini || "").toUpperCase();
+  const filtered = kode ? rows.filter((x) => x.lini === kode) : rows;
+  return {
+    total: filtered.length,
+    items: filtered.slice(Number(offset), Number(offset) + Number(limit)),
+  };
+};
+
 module.exports = {
   getSpkUrgent,
   getSaldoKas,
@@ -7548,6 +7736,8 @@ module.exports = {
   setStatusOutstandingBeli,
   setProgressOutstandingBeli,
   getPpicOutstandingSpk,
+  getUmurStokLiniSummary,
+  getUmurStokLiniList,
 };
 
 // ══════════════════════════════════════════════
@@ -7655,6 +7845,10 @@ const CACHED = {
 
   // ── PPIC ──
   getPpicOutstandingSpk: CACHE_TTL,
+
+  // ── Produksi Garmen ──
+  getUmurStokLiniSummary: CACHE_TTL,
+  getUmurStokLiniList: CACHE_TTL,
 };
 
 for (const [name, ttl] of Object.entries(CACHED)) {
