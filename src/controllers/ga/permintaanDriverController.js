@@ -36,7 +36,7 @@ const getById = async (req, res) => {
     const data = await service.getById(nomor);
     res.json({ success: true, data });
   } catch (err) {
-    res.status(500).json({ success: false, message: err.message });
+    res.status(err.statusCode || 500).json({ success: false, message: err.message });
   }
 };
 
@@ -103,7 +103,7 @@ const update = async (req, res) => {
       data: result,
     });
   } catch (err) {
-    res.status(500).json({ success: false, message: err.message });
+    res.status(err.statusCode || 500).json({ success: false, message: err.message });
   }
 };
 
@@ -122,7 +122,7 @@ const deleteData = async (req, res) => {
       message: `Permintaan Driver ${nomor} berhasil dibatalkan.`,
     });
   } catch (err) {
-    res.status(500).json({ success: false, message: err.message });
+    res.status(err.statusCode || 500).json({ success: false, message: err.message });
   }
 };
 
