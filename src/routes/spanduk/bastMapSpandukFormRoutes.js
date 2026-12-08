@@ -28,19 +28,19 @@ const unggahProof = (req, res, next) => {
 router.get(
   "/lookups/map",
   verifyToken,
-  checkPermission(4, "view"),
+  checkPermission([4, 117], "view"),
   controller.lookupMap,
 );
 router.get(
   "/lookups/bahan",
   verifyToken,
-  checkPermission(4, "view"),
+  checkPermission([4, 117], "view"),
   controller.lookupBahan,
 );
 router.get(
   "/print/:nomor",
   verifyToken,
-  checkPermission(4, "view"),
+  checkPermission([4, 117], "view"),
   controller.getPrint,
 );
 
@@ -48,40 +48,40 @@ router.get(
 router.delete(
   "/proof/:id",
   verifyToken,
-  checkPermission(4, "edit"),
+  checkPermission([4, 117], "edit"),
   controller.deleteProof,
 );
 router.get(
   "/:nomor/proof",
   verifyToken,
-  checkPermission(4, "view"),
+  checkPermission([4, 117], "view"),
   controller.getProof,
 );
 router.post(
   "/:nomor/proof",
   verifyToken,
-  checkPermission(4, "insert"),
+  checkPermission([4, 117], "insert"),
   unggahProof,
   controller.addProof,
 );
 
-router.post("/", verifyToken, checkPermission(4, "insert"), controller.create);
+router.post("/", verifyToken, checkPermission([4, 117], "insert"), controller.create);
 router.put(
   "/:nomor/keputusan",
   verifyToken,
-  checkPermission(4, "edit"),
+  checkPermission([4, 117], "edit"),
   controller.setKeputusan,
 );
 router.get(
   "/:nomor",
   verifyToken,
-  checkPermission(4, "view"),
+  checkPermission([4, 117], "view"),
   controller.getById,
 );
 router.put(
   "/:nomor",
   verifyToken,
-  checkPermission(4, "edit"),
+  checkPermission([4, 117], "edit"),
   controller.update,
 );
 

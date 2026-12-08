@@ -6,7 +6,7 @@ const {
 } = require("../../middleware/authMiddleware");
 const c = require("../../controllers/spanduk/bastMapSpandukController");
 
-const MENU_ID = 4; // belum dikonfirmasi
+const MENU_ID = [4, 117]; // 117 = Cetak BAST-MAP lintas divisi
 
 router.get("/", verifyToken, checkPermission(MENU_ID, "view"), c.getBrowse);
 router.delete(

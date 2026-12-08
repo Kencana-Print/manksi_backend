@@ -16,6 +16,8 @@ const getBrowseList = async (filters, userCabang) => {
     }
     whereClause += `)`;
   } else {
+    // Tanpa periode tidak perlu membebani database.
+    if (!startDate || !endDate) return [];
     // Jika tidak On Progress, gunakan filter tanggal mspk_tanggal
     whereClause += ` AND m.mspk_tanggal >= ? AND m.mspk_tanggal <= ?`;
     params.push(`${startDate} 00:00:00`, `${endDate} 23:59:59`);
