@@ -61,6 +61,9 @@ const getBrowseList = async (filters, userCabang, userDivisi) => {
   } else if (startDate && endDate) {
     whereClause += ` AND m.mspk_tanggal >= ? AND m.mspk_tanggal <= ?`;
     params.push(`${startDate} 00:00:00`, `${endDate} 23:59:59`);
+  } else {
+    // Tanpa periode query memindai seluruh tmemospk.
+    return [];
   }
 
   // 3. Filter manual opsional dari dropdown frontend
