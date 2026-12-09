@@ -42,6 +42,12 @@ const notFound = (message) => {
   return err;
 };
 
+const forbidden = (message) => {
+  const err = new Error(message);
+  err.statusCode = 403;
+  return err;
+};
+
 // Validasi tanggal kerja: hanya boleh hari ini (H) s.d. H+7 berdasarkan tanggal SERVER (WIB)
 const getAllowedTglKerjaRange = () => {
   const today = getWIBDateStr();
@@ -473,24 +479,45 @@ const deleteData = async (nomor, userKode, isAdmin = false) => {
 
   const row = existing[0];
 
-  if (
-    !isAdmin &&
-    row.pd_userpeminta &&
-    row.pd_userpeminta.toUpperCase() !== (userKode || "").toUpperCase()
-  ) {
-    throw new Error("Anda hanya bisa menghapus permintaan Anda sendiri.");
-  }
-
-  if (row.pd_isclosed === 1) {
-    throw new Error(
-      "Permintaan driver ini sudah selesai, tidak bisa dihapus/dibatalkan.",
+  // Aturan Batal: HANYA peminta sendiri (tanpa pengecualian admin)
+  // dan HANYA jika status pengerjaan Belum (pd_isclosed = 0 / NULL).
+  const peminta = String(row.pd_userpeminta || "").trim().toUpperCase();
+  const user = String(userKode || "").trim().toUpperCase();
+  if (!peminta || !user || peminta !== user) {
+    throw forbidden(
+      "Anda hanya bisa membatalkan permintaan driver milik Anda sendiri.",
     );
   }
 
-  await pool.query(
-    `UPDATE bsmcabang.tpermintaandriver SET pd_isclosed = 4 WHERE pd_nomor = ?`,
-    [nomor],
+  const isClosed = Number(row.pd_isclosed ?? 0);
+  if (isClosed === 1) {
+    throw new Error("Permintaan driver ini sudah close, tidak bisa dibatalkan.");
+  }
+  if (isClosed === 2) {
+    throw new Error(
+      "Permintaan driver ini sedang diproses, tidak bisa dibatalkan.",
+    );
+  }
+  if (isClosed === 4) {
+    throw new Error("Permintaan driver ini sudah dibatalkan.");
+  }
+  if (isClosed !== 0) {
+    throw new Error("Status permintaan driver ini tidak bisa dibatalkan.");
+  }
+
+  // Update bersyarat: jika status berubah di antara cek & update
+  // (mis. GA memproses), update tidak terjadi.
+  const [result] = await pool.query(
+    `UPDATE bsmcabang.tpermintaandriver SET pd_isclosed = 4
+     WHERE pd_nomor = ? AND IFNULL(pd_isclosed, 0) = 0
+       AND UPPER(TRIM(pd_userpeminta)) = ?`,
+    [nomor, user],
   );
+  if (!result.affectedRows) {
+    throw new Error(
+      "Status permintaan driver ini baru saja berubah, tidak bisa dibatalkan. Silakan refresh data.",
+    );
+  }
 
   return { success: true };
 };
