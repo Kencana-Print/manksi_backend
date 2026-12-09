@@ -79,13 +79,13 @@ const getBrowse = async ({ tglAwal, tglAkhir }) => {
       IFNULL(a.pd_tipejadwal, 'Terjadwal') AS Tipe,
       DATE_FORMAT(a.pd_tglkerja, '%Y-%m-%d') AS TglKerja,
       IFNULL(a.pd_jamkerja, '') AS JamKerja,
-      IF(a.pd_iscancel = 1, 'Cancel', 
-        IF(a.pd_isclosed = 1, 'Sudah', 
-          IF(a.pd_isclosed = 2, 'Proses', 
-            IF(a.pd_isclosed = 4, 'Batal', 'Belum')
-          )
-        )
-      ) AS IsClosed,
+      CASE IFNULL(a.pd_isclosed, 0)
+        WHEN 0 THEN 'Belum'
+        WHEN 2 THEN 'Proses'
+        WHEN 1 THEN 'Close'
+        WHEN 4 THEN 'Batal'
+        ELSE ''
+      END AS IsClosed,
       a.pd_isclosed,
       a.pd_iscancel,
       IFNULL(a.pd_driver, '') AS Driver,
@@ -93,7 +93,8 @@ const getBrowse = async ({ tglAwal, tglAkhir }) => {
         IF(DATEDIFF(a.pd_tglkerja, a.pd_tanggal) = 1, 'Jadwal Besok',
           CONCAT('Jadwal H+', DATEDIFF(a.pd_tglkerja, a.pd_tanggal))),
         ''
-      ) AS Hari_Kerja
+      ) AS Hari_Kerja,
+      IFNULL(a.pd_noteubah, '') AS Keterangan_Ubah
     FROM bsmcabang.tpermintaandriver a
     WHERE a.pd_tanggal BETWEEN ? AND ?
     ORDER BY a.pd_nomor DESC
@@ -139,7 +140,8 @@ const getById = async (nomor) => {
       IFNULL(pd_jamkerja, '') AS jamKerja,
       pd_isclosed AS isClosed,
       pd_iscancel AS isCancel,
-      IFNULL(pd_driver, '') AS driver
+      IFNULL(pd_driver, '') AS driver,
+      IFNULL(pd_noteubah, '') AS noteUbah
     FROM bsmcabang.tpermintaandriver
     WHERE pd_nomor = ?`,
     [nomor],
@@ -315,10 +317,11 @@ const update = async (nomor, payload, userKode, isAdmin = false) => {
   try {
     await conn.beginTransaction();
 
-    // Cek apakah data ada dan cek status closed
+    // Cek apakah data ada, status pengerjaan, dan apakah sudah pernah diubah
     const [existing] = await conn.query(
-      `SELECT pd_nomor, pd_userpeminta, pd_isclosed, pd_iscancel 
-       FROM bsmcabang.tpermintaandriver 
+      `SELECT pd_nomor, pd_userpeminta, pd_isclosed, pd_iscancel,
+              IFNULL(pd_noteubah, '') AS pd_noteubah
+       FROM bsmcabang.tpermintaandriver
        WHERE pd_nomor = ? FOR UPDATE`,
       [nomor],
     );
@@ -327,15 +330,28 @@ const update = async (nomor, payload, userKode, isAdmin = false) => {
       throw notFound(`Data ${nomor} tidak ditemukan.`);
     }
 
+    // Aturan Ubah: hanya status pengerjaan "Belum" (pd_isclosed = 0)
+    // dan belum pernah diubah (pd_noteubah kosong). Perubahan hanya boleh 1x.
     const row = existing[0];
-    if (row.pd_isclosed === 1) {
+    const isClosed = Number(row.pd_isclosed ?? 0);
+    if (isClosed === 1) {
       throw new Error(
-        "Permintaan driver ini sudah selesai (closed), tidak dapat diubah.",
+        "Permintaan driver ini sudah selesai (close), tidak dapat diubah.",
       );
     }
-    if (row.pd_isclosed === 4 || row.pd_iscancel === 1) {
+    if (isClosed === 4) {
       throw new Error(
         "Permintaan driver ini sudah dibatalkan, tidak dapat diubah.",
+      );
+    }
+    if (isClosed !== 0) {
+      throw new Error(
+        "Permintaan driver ini sedang diproses, tidak dapat diubah.",
+      );
+    }
+    if (String(row.pd_noteubah).trim() !== "") {
+      throw new Error(
+        "Permintaan driver ini sudah pernah diubah, tidak dapat diubah lagi.",
       );
     }
 
@@ -351,7 +367,6 @@ const update = async (nomor, payload, userKode, isAdmin = false) => {
     }
 
     const {
-      tanggal,
       tipeJadwal = "Terjadwal",
       customer,
       pengambilan,
@@ -361,6 +376,7 @@ const update = async (nomor, payload, userKode, isAdmin = false) => {
       status = "Tidak",
       hariKerja = "Hari Ini",
       tglKerja,
+      noteUbah = "",
       items = [],
     } = payload;
 
@@ -368,16 +384,22 @@ const update = async (nomor, payload, userKode, isAdmin = false) => {
     if (!pengambilan?.trim()) throw new Error("Pengambilan wajib diisi.");
     if (!pic?.trim()) throw new Error("PIC wajib diisi.");
     if (!jamKerja?.trim()) throw new Error("Estimasi jam kerja wajib diisi.");
+    if (!String(noteUbah).trim()) {
+      throw new Error("Alasan Ubah Data wajib diisi.");
+    }
+    if (String(noteUbah).trim().length > 100) {
+      throw new Error("Alasan Ubah Data maksimal 100 karakter.");
+    }
 
     // Hitung & validasi tanggal kerja (kolom pd_tglkerja): H s.d. H+7
+    // pd_tanggal (tanggal permintaan) TIDAK diubah: tetap tanggal saat dibuat.
     const tglKerjaFinal = validateTglKerja(
-      resolveTglKerja({ tanggal, tglKerja, hariKerja }),
+      resolveTglKerja({ tanggal: getWIBDateStr(), tglKerja, hariKerja }),
     );
 
     // Update Header
     await conn.query(
-      `UPDATE bsmcabang.tpermintaandriver SET 
-        pd_tanggal = ?,
+      `UPDATE bsmcabang.tpermintaandriver SET
         pd_tipejadwal = ?,
         pd_customer = ?,
         pd_pengambilan = ?,
@@ -385,10 +407,10 @@ const update = async (nomor, payload, userKode, isAdmin = false) => {
         pd_uraian = ?,
         pd_jamkerja = ?,
         pd_status = ?,
-        pd_tglkerja = ?
+        pd_tglkerja = ?,
+        pd_noteubah = ?
       WHERE pd_nomor = ?`,
       [
-        tanggal,
         tipeJadwal,
         customer.trim(),
         pengambilan.trim(),
@@ -397,6 +419,7 @@ const update = async (nomor, payload, userKode, isAdmin = false) => {
         jamKerja.trim(),
         status,
         tglKerjaFinal,
+        String(noteUbah).trim(),
         nomor,
       ],
     );
