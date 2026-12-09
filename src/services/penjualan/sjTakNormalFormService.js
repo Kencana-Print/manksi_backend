@@ -286,7 +286,7 @@ const save = async (data, userKode, isNew) => {
   if (!GudangKode) throw new Error("Gudang tidak boleh kosong");
   if (!KodeCus) throw new Error("Customer belum di isi");
 
-  const validDetail = Detail.filter((r) => r.Kode);
+  const validDetail = Detail.filter((r) => r.Kode && Number(r.Jumlah) !== 0);
   if (!validDetail.length)
     throw new Error("Surat Jalan tidak ada detail,tidak dapat di simpan");
 

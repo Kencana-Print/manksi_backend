@@ -32,4 +32,19 @@ router.post(
   ctrl.tolak,
 );
 
+router.get(
+  "/validasi",
+  verifyToken,
+  checkPermission(MENU_ID, "view"),
+  ctrl.getValidasi,
+);
+
+router.post(
+  "/validasi",
+  verifyToken,
+  checkPermission(MENU_ID, "edit"),
+  checkPermission(109, "insert"),
+  ctrl.validasi,
+);
+
 module.exports = router;

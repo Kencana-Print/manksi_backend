@@ -1,16 +1,23 @@
 const svc = require("../../services/garmen/praLhkSewingService");
+const formSvc = require("../../services/garmen/praLhkSewingFormService");
 
-const parseFilter = (query) => {
-  const { tglAwal, tglAkhir, cab = "ALL", status = "ALL" } = query;
+// User pusat (HO- atau tanpa cabang) boleh semua; lainnya hanya cabangnya.
+const cabangUser = (req) => {
+  const cab = req.user?.cabang || "";
+  return cab === "HO-" ? "" : cab;
+};
+
+const parseFilter = (req) => {
+  const { tglAwal, tglAkhir, cab = "ALL", status = "ALL" } = req.query;
   if (!tglAwal || !tglAkhir) {
     throw new Error("Parameter tglAwal dan tglAkhir wajib diisi.");
   }
-  return { tglAwal, tglAkhir, cab, status };
+  return { tglAwal, tglAkhir, cab: cabangUser(req) || cab, status };
 };
 
 const getBrowse = async (req, res) => {
   try {
-    const data = await svc.getBrowse(parseFilter(req.query));
+    const data = await svc.getBrowse(parseFilter(req));
     res.json({ success: true, data });
   } catch (err) {
     res.status(400).json({ success: false, message: err.message });
@@ -19,7 +26,7 @@ const getBrowse = async (req, res) => {
 
 const getDetail = async (req, res) => {
   try {
-    const data = await svc.getDetail(req.params.id);
+    const data = await svc.getDetail(req.params.id, cabangUser(req));
     res.json({ success: true, data });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });
@@ -28,7 +35,7 @@ const getDetail = async (req, res) => {
 
 const getDetailByFilter = async (req, res) => {
   try {
-    const data = await svc.getDetailByFilter(parseFilter(req.query));
+    const data = await svc.getDetailByFilter(parseFilter(req));
     res.json({ success: true, data });
   } catch (err) {
     res.status(400).json({ success: false, message: err.message });
@@ -37,11 +44,51 @@ const getDetailByFilter = async (req, res) => {
 
 const tolak = async (req, res) => {
   try {
-    await svc.tolak(req.params.id, req.body?.alasan, req.user.kode);
+    await svc.tolak(
+      req.params.id,
+      req.body?.alasan,
+      req.user.kode,
+      cabangUser(req),
+    );
     res.json({ success: true, message: "Pra-LHK ditolak." });
   } catch (err) {
     res.status(400).json({ success: false, message: err.message });
   }
 };
 
-module.exports = { getBrowse, getDetail, getDetailByFilter, tolak };
+const getValidasi = async (req, res) => {
+  try {
+    const data = await formSvc.getValidasi({
+      ...req.query,
+      cab: cabangUser(req) || req.query.cab,
+    });
+    res.json({ success: true, data });
+  } catch (err) {
+    res.status(400).json({ success: false, message: err.message });
+  }
+};
+
+const validasi = async (req, res) => {
+  try {
+    const nomor = await formSvc.validasi(
+      { ...req.body, cab: cabangUser(req) || req.body?.cab },
+      req.user.kode,
+    );
+    res.json({
+      success: true,
+      data: { nomor },
+      message: `Berhasil divalidasi menjadi ${nomor}.`,
+    });
+  } catch (err) {
+    res.status(400).json({ success: false, message: err.message });
+  }
+};
+
+module.exports = {
+  getBrowse,
+  getDetail,
+  getDetailByFilter,
+  tolak,
+  getValidasi,
+  validasi,
+};

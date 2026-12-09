@@ -1257,7 +1257,7 @@ const cekBolehUbah = async (nomor) => {
 // Insert/Update header + delete+insert detail
 // xminta5='ACC' → update pin_dipakai='Y'
 // ─────────────────────────────────────────────────────────
-const save = async (data, userKode, isNewMode) => {
+const save = async (data, userKode, isNewMode, sebelumCommit) => {
   // Sanitasi field NOT NULL
   data.SupplierKain = data.SupplierKain || "";
   data.SupKode = data.SupKode || "";
@@ -1499,6 +1499,9 @@ const save = async (data, userKode, isNewMode) => {
         [nomor, pin5Urut],
       );
     }
+
+    // Pekerjaan tambahan yang harus satu transaksi dengan simpan mutasi
+    if (sebelumCommit) await sebelumCommit(conn, nomor);
 
     await conn.commit();
     return nomor;

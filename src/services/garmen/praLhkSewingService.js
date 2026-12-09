@@ -66,13 +66,15 @@ const SELECT_DETAIL = `
   d.plsd_mph_nomor       AS NomorMutasi
 `;
 
-const getDetail = async (id) => {
+// cabUser kosong = user pusat (boleh semua cabang)
+const getDetail = async (id, cabUser) => {
   const [rows] = await db.query(
     `SELECT ${SELECT_DETAIL}
      FROM tpralhk_sewing_dtl d
-     WHERE d.plsd_pls_id = ?
+     INNER JOIN tpralhk_sewing_hdr h ON h.pls_id = d.plsd_pls_id
+     WHERE d.plsd_pls_id = ? AND (? = '' OR h.pls_cab = ?)
      ORDER BY d.plsd_id`,
-    [id],
+    [id, cabUser, cabUser],
   );
   return rows;
 };
@@ -96,21 +98,29 @@ const getDetailByFilter = async (filter) => {
   return rows;
 };
 
-const tolak = async (id, alasan, userKode) => {
+const tolak = async (id, alasan, userKode, cabUser) => {
   const teks = String(alasan || "").trim();
   if (!teks) throw new Error("Alasan tolak harus diisi.");
   if (teks.length > 200) throw new Error("Alasan tolak maksimal 200 karakter.");
 
-  // Syarat status di WHERE: aman bila dua admin memproses data yang sama
+  // Syarat di WHERE: aman bila dua admin memproses data yang sama.
+  // Dokumen yang sebagian SPK-nya sudah jadi mutasi tidak boleh ditolak.
   const [result] = await db.query(
     `UPDATE tpralhk_sewing_hdr
      SET pls_status = 'DITOLAK', pls_alasan_tolak = ?,
          user_validasi = ?, date_validasi = NOW()
-     WHERE pls_id = ? AND pls_status = 'MENUNGGU'`,
-    [teks, userKode, id],
+     WHERE pls_id = ? AND pls_status = 'MENUNGGU'
+       AND (? = '' OR pls_cab = ?)
+       AND NOT EXISTS (
+         SELECT 1 FROM tpralhk_sewing_dtl
+         WHERE plsd_pls_id = pls_id AND plsd_mph_nomor IS NOT NULL
+       )`,
+    [teks, userKode, id, cabUser, cabUser],
   );
   if (!result.affectedRows)
-    throw new Error("Data tidak ditemukan atau sudah diproses.");
+    throw new Error(
+      "Data tidak ditemukan, sudah diproses, atau sebagian sudah divalidasi.",
+    );
 };
 
 module.exports = { getBrowse, getDetail, getDetailByFilter, tolak };
