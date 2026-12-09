@@ -280,7 +280,7 @@ const getSpkDetailsAndMkb = async (
         babaran: r.babaran,
         pcs: pcs,
         butuh: r.butuh,
-        jumlah: hitungJumlahMinta(pcs, r.babaran, r.sat),
+        jumlah: Number(Number(r.butuh).toFixed(2)),
         komponen: spanduk ? "" : r.komponen,
         ket: "",
       };
@@ -369,10 +369,9 @@ const kunciQtyDariMkb = async (conn, payload) => {
 
   const [mkb] = await conn.query(
     `SELECT i.mkbd_bhn_kode AS kode, SUM(i.mkbd_babaran) AS babaran,
-            IFNULL(MAX(b.Bhn_satuan), "") AS sat
+            SUM(i.mkbd_jumlah) AS butuh
      FROM tmkb_hdr j
      INNER JOIN tmkb_dtl i ON i.mkbd_mkb_nomor = j.MKB_NOMOR
-     LEFT JOIN tbahan b ON b.Bhn_kode = i.mkbd_bhn_kode
      WHERE j.MKB_SPK_NOMOR IN (?)
      GROUP BY i.mkbd_bhn_kode`,
     [SoRef ? [payload.spk, SoRef] : [payload.spk]],
@@ -389,7 +388,7 @@ const kunciQtyDariMkb = async (conn, payload) => {
     }
     d.pcs = Number(Jumlah) || 0;
     d.babaran = Number(m.babaran) || 0;
-    d.jumlah = hitungJumlahMinta(d.pcs, m.babaran, m.sat);
+    d.jumlah = Number(Number(m.butuh).toFixed(2));
   }
 };
 
