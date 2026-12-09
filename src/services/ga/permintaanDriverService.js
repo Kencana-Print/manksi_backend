@@ -94,7 +94,8 @@ const getBrowse = async ({ tglAwal, tglAkhir }) => {
           CONCAT('Jadwal H+', DATEDIFF(a.pd_tglkerja, a.pd_tanggal))),
         ''
       ) AS Hari_Kerja,
-      IFNULL(a.pd_noteubah, '') AS Keterangan_Ubah
+      IFNULL(a.pd_noteubah, '') AS Keterangan_Ubah,
+      IFNULL(a.pd_notedriver, '') AS Keterangan_Driver
     FROM bsmcabang.tpermintaandriver a
     WHERE a.pd_tanggal BETWEEN ? AND ?
     ORDER BY a.pd_nomor DESC
