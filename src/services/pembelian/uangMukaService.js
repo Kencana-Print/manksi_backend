@@ -4,6 +4,7 @@ const {
   SQL_NOMINAL_BARIS_PO,
   SQL_SUMBER_FEE,
   SQL_NOMINAL_INSENTIF,
+  SQL_SISA_INSENTIF,
   SQL_PUM_PEGANG_ITEM,
 } = require("./pengajuanUangMukaService");
 
@@ -313,11 +314,11 @@ const getOutstanding = async ({
         h.user_create AS Pemohon,
         '' AS Bagian,
         'HO-' AS Cabang,
-        ${SQL_NOMINAL_INSENTIF} AS Nominal
+        ${SQL_SISA_INSENTIF} AS Nominal
       FROM tpengajuan_fee h
       LEFT JOIN tcustomer c ON c.Cus_kode = h.fee_cus_kode
       WHERE h.fee_tgl_realisasi IS NULL
-        AND NOT EXISTS (${sqlPumAktif("INSENTIF", "h.fee_nomor")})
+        AND ${SQL_SISA_INSENTIF} > 0.005
         ${tglSql("h.fee_tanggal")}
         AND (h.fee_nomor LIKE ? OR c.Cus_nama LIKE ?)
     )

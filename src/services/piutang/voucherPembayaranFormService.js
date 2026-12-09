@@ -2629,6 +2629,32 @@ const NOTA_ITEMS = {
       { key: "keterangan", label: "Keterangan", opsional: true },
     ],
   },
+  BPG: {
+    sql: `
+      SELECT d.bpbd_brg_kode AS kode,
+             (SELECT b.brg_nama FROM tgarmen_brg b
+               WHERE b.brg_kode = d.bpbd_brg_kode LIMIT 1) AS nama,
+             (SELECT b.brg_satuan FROM tgarmen_brg b
+               WHERE b.brg_kode = d.bpbd_brg_kode LIMIT 1) AS satuan,
+             d.bpbd_jumlah AS jumlah,
+             d.bpbd_harga AS harga,
+             d.bpbd_ket AS ket,
+             d.bpbd_kegunaan AS kegunaan,
+             d.bpbd_spk_nomor AS spk
+      FROM tgarmenbpb_dtl d
+      WHERE d.bpbd_nomor = ?
+      ORDER BY d.bpbd_nourut`,
+    kolom: [
+      { key: "kode", label: "Kode" },
+      { key: "nama", label: "Nama Barang" },
+      { key: "satuan", label: "Satuan" },
+      { key: "jumlah", label: "Jumlah", rata: "right" },
+      { key: "harga", label: "Harga", rata: "right", opsional: true },
+      { key: "ket", label: "Keterangan", opsional: true },
+      { key: "kegunaan", label: "Kegunaan", opsional: true },
+      { key: "spk", label: "SPK", opsional: true },
+    ],
+  },
 };
 
 const terisi = (v) => {

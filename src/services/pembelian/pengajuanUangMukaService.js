@@ -55,6 +55,19 @@ const SQL_FEE_SEBELUM_PPH = `
 // Nominal yang dibayarkan = fee sesudah PPh, dibulatkan ke rupiah
 const SQL_NOMINAL_INSENTIF = `ROUND(${SQL_FEE_SEBELUM_PPH} * (1 - ${TARIF_PPH_INSENTIF}), 0)`;
 
+// Insentif yang sedang diajukan atau sudah direalisasi lewat PUM/PD (alias: h = tpengajuan_fee).
+// Boleh dibayar bertahap: nominal per tahap = pumd_nominal_sumber baris INSENTIF.
+const SQL_TERBAYAR_INSENTIF = `
+  IFNULL((
+    SELECT SUM(pd.pumd_nominal_sumber)
+    FROM tpengajuan_uang_muka_dtl pd
+    JOIN tpengajuan_uang_muka_hdr ph ON ph.pum_nomor = pd.pumd_pum_nomor
+    WHERE pd.pumd_sumber = 'INSENTIF' AND pd.pumd_nomor_sumber = h.fee_nomor
+      AND (ph.pum_status = 'DIAJUKAN'
+           OR (ph.pum_status = 'REALISASI' AND pd.pumd_status_acc = 'ACC'))
+  ), 0)`;
+const SQL_SISA_INSENTIF = `(${SQL_NOMINAL_INSENTIF} - ${SQL_TERBAYAR_INSENTIF})`;
+
 // Sumber yang satu dokumennya = satu baris PUM
 const SUMBER_HEADER = ["INSENTIF", "BKK_P04"];
 
@@ -62,6 +75,8 @@ const SUMBER_HEADER = ["INSENTIF", "BKK_P04"];
 // Item permintaan/pengajuan dana dilacak per qty: aturannya sama dengan Outstanding.
 // Sumber lain (insentif, BKK P04, baris PO Lain-lain) habis dipakai begitu direalisasi.
 const sumberSudahDipakai = async (conn, sumber, nomorSumber, itemNourut) => {
+  // Insentif dibayar bertahap: dilacak lewat sisa nominal, bukan kunci per dokumen
+  if (sumber === "INSENTIF") return false;
   const pegang = SUMBER_ITEM_BERQTY.includes(sumber)
     ? SQL_PUM_PEGANG_ITEM
     : `(ph.pum_status = 'DIAJUKAN'
@@ -286,18 +301,40 @@ const createPengajuan = async (
           throw new Error(`Pengajuan insentif ${nomorSumber} tidak ditemukan.`);
         if (fee.fee_tgl_realisasi)
           throw new Error(`Insentif ${nomorSumber} sudah direalisasi.`);
-        if (await sumberSudahDipakai(conn, "INSENTIF", nomorSumber, null))
-          throw new Error(
-            `Insentif ${nomorSumber} sudah ada di pengajuan uang muka lain.`,
-          );
         const [[tot]] = await conn.query(
           `SELECT ${SQL_NOMINAL_INSENTIF} AS total
            FROM tpengajuan_fee h WHERE h.fee_nomor = ?`,
           [nomorSumber],
         );
-        nominalSumber = Number(tot.total);
-        if (nominalSumber <= 0)
+        const totalFee = Number(tot.total);
+        if (totalFee <= 0)
           throw new Error(`Insentif ${nomorSumber} tidak punya nominal fee.`);
+        // Locking read supaya tahap lain yang baru commit ikut terhitung
+        const [[lalu]] = await conn.query(
+          `SELECT IFNULL(SUM(pd.pumd_nominal_sumber), 0) AS terbayar
+           FROM tpengajuan_uang_muka_dtl pd
+           JOIN tpengajuan_uang_muka_hdr ph ON ph.pum_nomor = pd.pumd_pum_nomor
+           WHERE pd.pumd_sumber = 'INSENTIF' AND pd.pumd_nomor_sumber = ?
+             AND (ph.pum_status = 'DIAJUKAN'
+                  OR (ph.pum_status = 'REALISASI' AND pd.pumd_status_acc = 'ACC'))
+           LOCK IN SHARE MODE`,
+          [nomorSumber],
+        );
+        const sisa = r2(totalFee - Number(lalu.terbayar));
+        if (sisa <= 0.005)
+          throw new Error(
+            `Insentif ${nomorSumber} sudah dibayar penuh atau sedang diajukan.`,
+          );
+        const bayar = it.nominalBayar == null ? sisa : r2(it.nominalBayar);
+        if (bayar <= 0)
+          throw new Error(
+            `Nominal insentif ${nomorSumber} harus lebih dari 0.`,
+          );
+        if (bayar > sisa + 0.005)
+          throw new Error(
+            `Nominal ${fmtRp(bayar)} melebihi sisa insentif ${nomorSumber} (${fmtRp(sisa)}).`,
+          );
+        nominalSumber = bayar;
         override = {
           itemNourut: 0,
           nama: `Insentif ${nomorSumber}`,
@@ -1283,6 +1320,8 @@ module.exports = {
   SQL_NOMINAL_BARIS_PO,
   SQL_SUMBER_FEE,
   SQL_NOMINAL_INSENTIF,
+  SQL_TERBAYAR_INSENTIF,
+  SQL_SISA_INSENTIF,
   SQL_PUM_PEGANG_ITEM,
   createPengajuan,
   getBrowse,

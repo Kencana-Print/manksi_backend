@@ -668,13 +668,42 @@ const saveRealisasi = async (pumNomor, payload, user, opsi = {}) => {
       }
 
       if (d.sumber === "INSENTIF" && isAcc) {
-        const [upd] = await conn.query(
-          `UPDATE tpengajuan_fee SET fee_tgl_realisasi = ?
-           WHERE fee_nomor = ? AND fee_tgl_realisasi IS NULL`,
-          [tanggal, d.nomor_header],
+        // Insentif boleh dibayar bertahap: tanggal realisasi baru diisi bila total yang
+        // sudah direalisasi (termasuk baris ini) menutup nilai fee.
+        // require di sini (bukan di atas file) supaya tidak jadi impor melingkar.
+        const { SQL_NOMINAL_INSENTIF } = require("./pengajuanUangMukaService");
+        const [[fee]] = await conn.query(
+          `SELECT h.fee_tgl_realisasi, ${SQL_NOMINAL_INSENTIF} AS total,
+                  IFNULL((
+                    SELECT SUM(pd.pumd_nominal_sumber)
+                    FROM tpengajuan_uang_muka_dtl pd
+                    JOIN tpengajuan_uang_muka_hdr ph ON ph.pum_nomor = pd.pumd_pum_nomor
+                    WHERE pd.pumd_sumber = 'INSENTIF'
+                      AND pd.pumd_nomor_sumber = h.fee_nomor
+                      AND ph.pum_status = 'REALISASI' AND pd.pumd_status_acc = 'ACC'
+                  ), 0) AS selesai
+           FROM tpengajuan_fee h WHERE h.fee_nomor = ?`,
+          [d.nomor_header],
         );
-        if (upd.affectedRows === 0)
+        if (!fee)
+          throw new Error(`Insentif ${d.nomor_header} tidak ditemukan.`);
+        if (fee.fee_tgl_realisasi)
           throw new Error(`Insentif ${d.nomor_header} sudah direalisasi.`);
+        const [[ini]] = await conn.query(
+          `SELECT pumd_nominal_sumber FROM tpengajuan_uang_muka_dtl
+           WHERE pumd_id = ? AND pumd_pum_nomor = ?`,
+          [d.pumd_id, pumNomor],
+        );
+        if (
+          Number(fee.selesai) + (Number(ini?.pumd_nominal_sumber) || 0) >=
+          Number(fee.total) - 0.005
+        ) {
+          await conn.query(
+            `UPDATE tpengajuan_fee SET fee_tgl_realisasi = ?
+             WHERE fee_nomor = ? AND fee_tgl_realisasi IS NULL`,
+            [tanggal, d.nomor_header],
+          );
+        }
       }
 
       await conn.query(
