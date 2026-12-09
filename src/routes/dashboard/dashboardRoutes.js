@@ -366,5 +366,10 @@ router.get(
   controller.getUmurStokLiniSummary,
 );
 router.get("/umur-stok-lini-list", verifyToken, controller.getUmurStokLiniList);
+router.get(
+  "/umur-stok-lini-detail",
+  verifyToken,
+  controller.getUmurStokLiniDetail,
+);
 
 module.exports = router;

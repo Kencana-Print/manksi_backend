@@ -1369,8 +1369,13 @@ const getPoKomitmenKirimList = async (req, res) => {
 
 const getUmurStokLiniSummary = async (req, res) => {
   try {
-    const { jenis = "CORPORATE" } = req.query;
-    const data = await service.getUmurStokLiniSummary(req.user, jenis);
+    const { jenis = "CORPORATE", kategori = "", grup = "UMUR" } = req.query;
+    const data = await service.getUmurStokLiniSummary(
+      req.user,
+      jenis,
+      kategori,
+      grup,
+    );
     res.json({ success: true, data });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });
@@ -1384,6 +1389,8 @@ const getUmurStokLiniList = async (req, res) => {
       lini = "",
       limit = 20,
       offset = 0,
+      kategori = "",
+      grup = "UMUR",
     } = req.query;
     const data = await service.getUmurStokLiniList(
       req.user,
@@ -1391,8 +1398,25 @@ const getUmurStokLiniList = async (req, res) => {
       lini,
       Number(limit),
       Number(offset),
+      kategori,
+      grup,
     );
     res.json({ success: true, data });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+};
+
+const getUmurStokLiniDetail = async (req, res) => {
+  try {
+    const { jenis = "CORPORATE", lini = "", spk = "" } = req.query;
+    const data = await service.getUmurStokLiniDetail(
+      req.user,
+      jenis,
+      lini,
+      spk,
+    );
+    res.json({ success: true, data: data ?? [] });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });
   }
@@ -1504,4 +1528,5 @@ module.exports = {
   getPoKomitmenKirimList,
   getUmurStokLiniSummary,
   getUmurStokLiniList,
+  getUmurStokLiniDetail,
 };
