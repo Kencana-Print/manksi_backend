@@ -362,13 +362,12 @@ const update = async (nomor, payload, userKode, isAdmin = false) => {
       );
     }
 
-    // Validasi kepemilikan jika bukan admin
-    if (
-      !isAdmin &&
-      row.pd_userpeminta &&
-      row.pd_userpeminta.toUpperCase() !== (userKode || "").toUpperCase()
-    ) {
-      throw new Error(
+    // Validasi kepemilikan: HANYA peminta sendiri (tanpa pengecualian admin).
+    // Peminta kosong juga ditolak.
+    const peminta = String(row.pd_userpeminta || "").trim().toUpperCase();
+    const user = String(userKode || "").trim().toUpperCase();
+    if (!peminta || !user || peminta !== user) {
+      throw forbidden(
         "Anda hanya bisa mengubah permintaan driver milik Anda sendiri.",
       );
     }
