@@ -84,6 +84,39 @@ const validasi = async (req, res) => {
   }
 };
 
+const simpan = async (req, res) => {
+  try {
+    const data = await formSvc.simpan(
+      { ...req.body, cab: cabangUser(req) || req.body?.cab },
+      req.user.kode,
+    );
+    res.json({ success: true, data, message: "Pra-LHK terkirim." });
+  } catch (err) {
+    res.status(400).json({ success: false, message: err.message });
+  }
+};
+
+const getKiriman = async (req, res) => {
+  try {
+    const data = await formSvc.getKiriman({
+      ...req.query,
+      cab: cabangUser(req) || req.query.cab,
+    });
+    res.json({ success: true, data });
+  } catch (err) {
+    res.status(400).json({ success: false, message: err.message });
+  }
+};
+
+const getMenunggu = async (req, res) => {
+  try {
+    const data = await svc.getMenunggu(cabangUser(req));
+    res.json({ success: true, data });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+};
+
 module.exports = {
   getBrowse,
   getDetail,
@@ -91,4 +124,7 @@ module.exports = {
   tolak,
   getValidasi,
   validasi,
+  simpan,
+  getKiriman,
+  getMenunggu,
 };

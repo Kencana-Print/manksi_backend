@@ -16,6 +16,23 @@ router.get(
   ctrl.getDetailByFilter,
 );
 
+// Input leader (mobile)
+router.get(
+  "/kiriman",
+  verifyToken,
+  checkPermission(MENU_ID, "insert"),
+  ctrl.getKiriman,
+);
+
+router.post("/", verifyToken, checkPermission(MENU_ID, "insert"), ctrl.simpan);
+
+router.get(
+  "/menunggu",
+  verifyToken,
+  checkPermission(MENU_ID, "view"),
+  ctrl.getMenunggu,
+);
+
 router.get("/", verifyToken, checkPermission(MENU_ID, "view"), ctrl.getBrowse);
 
 router.get(

@@ -135,13 +135,15 @@ const validasi = async (data, userKode) => {
   );
   const infoBahan = new Map(bahan.map((b) => [b.bhn_kode, b]));
 
-  // Sama seperti form web: planning pertama yang tampil dipilih otomatis
-  const [plan] = await mpForm.getPlanningPpic(
+  // Planning pilihan admin; tanpa pilihan, ambil yang pertama seperti form web
+  const planList = await mpForm.getPlanningPpic(
     spk,
     JENIS_JAHIT_LIPAT,
     line,
     info.spk_tanggal,
   );
+  const plan =
+    planList.find((p) => p.no_planning === data.planNomor) || planList[0];
 
   const payload = {
     Tanggal: tanggal,
@@ -171,8 +173,16 @@ const validasi = async (data, userKode) => {
       bslini: angka(d.bsLini),
       bskainsablon: angka(d.bsSablon),
       bskain: angka(d.bsKain),
+      gantibs: angka(d.gantiBs),
     })),
   };
+
+  if (
+    !payload.Detail.some(
+      (d) => d.jumlah + d.bslini + d.bskainsablon + d.bskain + d.gantibs > 0,
+    )
+  )
+    throw new Error("Semua jumlah masih 0. Tolak saja kiriman yang salah.");
 
   // 4. Simpan mutasi dan tandai Pra-LHK dalam SATU transaksi
   const plsIds = [...new Set(sumber.map((r) => r.plsId))];
@@ -212,4 +222,195 @@ const validasi = async (data, userKode) => {
   });
 };
 
-module.exports = { getValidasi, validasi };
+// ── Input leader (mobile) ─────────────────────────────────
+
+const CABANG_JAHIT = ["P01", "P04"];
+
+// Penanda jumlah hasil jahit: Badan Depan, atau Celana untuk SPK celana
+const KOMPONEN_JAHIT = ["LL-000400", "LL-000443"];
+
+// Tabel Pra-LHK latin1: karakter di luar itu (mis. emoji) membuat INSERT gagal
+const teks = (v, maks) =>
+  String(v || "")
+    .replace(/[^\n\x20-\x7E\xA0-\xFF]/g, "")
+    .trim()
+    .slice(0, maks);
+
+const cariUuid = async (uuid, userKode) => {
+  const [[ada]] = await db.query(
+    `SELECT pls_id AS id, user_create AS usr
+     FROM tpralhk_sewing_hdr WHERE pls_uuid = ?`,
+    [uuid],
+  );
+  if (ada && ada.usr !== userKode)
+    throw new Error("ID kiriman sudah dipakai. Ulangi isian.");
+  return ada ? { id: ada.id, duplikat: true } : null;
+};
+
+// Size sah = size SPK untuk komponen itu + size yang pernah masuk gudang Jahit
+const sizeSahKomponen = async (spk, kode, gdgAsal, kodek) => {
+  const hasil = await mpForm.loadKodeBahan(kode, spk, gdgAsal, "", kodek);
+  const masuk = await mpForm.getTerimaSebelumnya(spk, gdgAsal);
+  return new Set([
+    ...(hasil.rows || []).map((r) => r.size || ""),
+    ...masuk.filter((m) => m.kode === kode).map((m) => m.size || ""),
+  ]);
+};
+
+const susunDetail = async (detail, gdgAsal) => {
+  const terpakai = new Set();
+  const cacheSpk = new Map();
+  const cacheKomponen = new Map();
+  const baris = [];
+
+  for (const d of detail) {
+    const spk = String(d.spk || "").trim();
+    const kode = String(d.kode || "").trim();
+    const size = String(d.size || "").trim();
+    const baik = angka(d.baik);
+    const bs = angka(d.bs);
+    if (!baik && !bs) continue;
+
+    if (!KOMPONEN_JAHIT.includes(kode))
+      throw new Error("Komponen hasil jahit hanya Badan Depan atau Celana.");
+
+    const k = `${spk}|${kunci(kode, size)}`;
+    if (terpakai.has(k)) throw new Error("Ada komponen + size yang dobel.");
+    terpakai.add(k);
+
+    if (!cacheSpk.has(spk)) {
+      const info = spk ? await mpForm.getSpkInfo(spk) : null;
+      if (!info)
+        throw new Error(`SPK ${spk} tidak ditemukan atau tidak aktif.`);
+      cacheSpk.set(spk, info);
+    }
+
+    const kk = `${spk}|${kode}`;
+    if (!cacheKomponen.has(kk)) {
+      const [[bahan]] = await db.query(
+        `SELECT bhn_name AS nama FROM tbahan WHERE bhn_kode = ? LIMIT 1`,
+        [kode],
+      );
+      if (!bahan) throw new Error(`Komponen ${kode} tidak ditemukan.`);
+      const sizes = await sizeSahKomponen(
+        spk,
+        kode,
+        gdgAsal,
+        cacheSpk.get(spk).spk_kodek,
+      );
+      cacheKomponen.set(kk, { nama: bahan.nama || "", sizes });
+    }
+    const komponen = cacheKomponen.get(kk);
+    if (!komponen.sizes.has(size))
+      throw new Error(`Size ${size || "-"} tidak ada di SPK ${spk}.`);
+
+    baris.push([spk, kode, teks(komponen.nama, 100), size, baik, bs]);
+  }
+
+  if (!baris.length) throw new Error("Belum ada jumlah yang diisi.");
+  return baris;
+};
+
+const simpan = async (data, userKode) => {
+  const uuid = String(data.uuid || "");
+  if (!/^[0-9a-f-]{36}$/i.test(uuid))
+    throw new Error("ID kiriman tidak valid.");
+
+  // Kirim ulang setelah sinyal putus: jangan simpan dua kali
+  const sudahAda = await cariUuid(uuid, userKode);
+  if (sudahAda) return sudahAda;
+
+  const { tanggal, cab, line } = data;
+  if (!CABANG_JAHIT.includes(cab))
+    throw new Error("Cabang tidak punya lini Jahit.");
+  const [[{ hariIni }]] = await db.query(
+    `SELECT DATE_FORMAT(CURDATE(), '%Y-%m-%d') AS hariIni`,
+  );
+  const tgl = new Date(`${tanggal}T00:00:00Z`);
+  // toISOString menolak tanggal yang tidak ada, mis. 31 Februari
+  if (
+    Number.isNaN(tgl.getTime()) ||
+    tgl.toISOString().slice(0, 10) !== tanggal ||
+    tanggal > hariIni
+  )
+    throw new Error("Tanggal LHK tidak valid atau melebihi hari ini.");
+
+  const lines = await mpForm.getKelompokList("JAHIT", cab);
+  if (!lines.includes(line))
+    throw new Error("Line tidak terdaftar di cabang ini.");
+
+  const nik = teks(data.leaderNik, 20);
+  const nama = teks(data.leaderNama, 100);
+  if (!nik || !nama) throw new Error("Nama leader wajib diisi.");
+
+  const gudang = mpForm.getGudangByMutasi(cab, JENIS_JAHIT_LIPAT);
+  const baris = await susunDetail(data.detail || [], gudang.asal);
+
+  const conn = await db.getConnection();
+  try {
+    await conn.beginTransaction();
+    const [hdr] = await conn.query(
+      `INSERT INTO tpralhk_sewing_hdr
+         (pls_uuid, pls_tanggal, pls_cab, pls_line, pls_leader_nik,
+          pls_leader_nama, pls_keterangan, user_create)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        uuid,
+        tanggal,
+        cab,
+        line,
+        nik,
+        nama,
+        teks(data.keterangan, 200),
+        userKode,
+      ],
+    );
+    await conn.query(
+      `INSERT INTO tpralhk_sewing_dtl
+         (plsd_pls_id, plsd_spk_nomor, plsd_bhn_kode, plsd_nama, plsd_size,
+          plsd_baik, plsd_bs)
+       VALUES ?`,
+      [baris.map((b) => [hdr.insertId, ...b])],
+    );
+    await conn.commit();
+    return { id: hdr.insertId, duplikat: false };
+  } catch (err) {
+    await conn.rollback();
+    // Dua permintaan dengan ID sama datang bersamaan
+    if (err.code === "ER_DUP_ENTRY") {
+      const ada = await cariUuid(uuid, userKode);
+      if (ada) return ada;
+    }
+    throw err;
+  } finally {
+    conn.release();
+  }
+};
+
+// Kiriman satu line pada satu tanggal, untuk ditampilkan di tablet
+const getKiriman = async ({ tanggal, cab, line }) => {
+  if (!tanggal || !cab || !line)
+    throw new Error("Tanggal, cabang, dan line wajib diisi.");
+  const [rows] = await db.query(
+    `SELECT h.pls_id AS id, DATE_FORMAT(h.date_create, '%H:%i') AS jam,
+            h.pls_leader_nama AS leader, h.pls_status AS status,
+            h.pls_alasan_tolak AS alasanTolak, d.plsd_spk_nomor AS spk,
+            d.plsd_bhn_kode AS kode, d.plsd_nama AS nama, d.plsd_size AS size,
+            d.plsd_baik AS baik, d.plsd_bs AS bs
+     FROM tpralhk_sewing_hdr h
+     INNER JOIN tpralhk_sewing_dtl d ON d.plsd_pls_id = h.pls_id
+     WHERE h.pls_tanggal = ? AND h.pls_cab = ? AND h.pls_line = ?
+     ORDER BY h.pls_id DESC, d.plsd_id`,
+    [tanggal, cab, line],
+  );
+  const map = new Map();
+  for (const r of rows) {
+    const { id, jam, leader, status, alasanTolak, ...detail } = r;
+    if (!map.has(id))
+      map.set(id, { id, jam, leader, status, alasanTolak, detail: [] });
+    map.get(id).detail.push(detail);
+  }
+  return [...map.values()];
+};
+
+module.exports = { getValidasi, validasi, simpan, getKiriman };

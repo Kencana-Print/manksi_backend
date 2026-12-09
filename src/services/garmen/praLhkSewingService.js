@@ -123,4 +123,34 @@ const tolak = async (id, alasan, userKode, cabUser) => {
     );
 };
 
-module.exports = { getBrowse, getDetail, getDetailByFilter, tolak };
+// Antrean validasi: satu baris per tanggal + cabang + line + SPK
+const getMenunggu = async (cabUser) => {
+  const [rows] = await db.query(
+    `SELECT
+       DATE_FORMAT(h.pls_tanggal, '%Y-%m-%d') AS tanggal,
+       h.pls_cab                              AS cab,
+       h.pls_line                             AS line,
+       d.plsd_spk_nomor                       AS spk,
+       ${NAMA_SPK}                            AS namaSpk,
+       GROUP_CONCAT(DISTINCT h.pls_leader_nama SEPARATOR ', ') AS leader,
+       COUNT(DISTINCT h.pls_id)               AS kiriman,
+       CAST(SUM(d.plsd_baik) AS SIGNED)       AS baik,
+       CAST(SUM(d.plsd_bs) AS SIGNED)         AS bs
+     FROM tpralhk_sewing_hdr h
+     INNER JOIN tpralhk_sewing_dtl d ON d.plsd_pls_id = h.pls_id
+     WHERE h.pls_status = 'MENUNGGU' AND d.plsd_mph_nomor IS NULL
+       AND (? = '' OR h.pls_cab = ?)
+     GROUP BY h.pls_tanggal, h.pls_cab, h.pls_line, d.plsd_spk_nomor
+     ORDER BY h.pls_tanggal, h.pls_line, d.plsd_spk_nomor`,
+    [cabUser, cabUser],
+  );
+  return rows;
+};
+
+module.exports = {
+  getBrowse,
+  getDetail,
+  getDetailByFilter,
+  tolak,
+  getMenunggu,
+};
