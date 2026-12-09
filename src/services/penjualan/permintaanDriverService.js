@@ -23,13 +23,13 @@ const getBrowse = async ({ tglAwal, tglAkhir }) => {
       IFNULL(a.pd_tipejadwal, 'Terjadwal') AS Tipe,
       DATE_FORMAT(a.pd_tglkerja, '%Y-%m-%d') AS TglKerja,
       IFNULL(a.pd_jamkerja, '') AS JamKerja,
-      IF(a.pd_iscancel = 1, 'Cancel', 
-        IF(a.pd_isclosed = 1, 'Sudah', 
-          IF(a.pd_isclosed = 2, 'Proses', 
-            IF(a.pd_isclosed = 4, 'Batal', 'Belum')
-          )
-        )
-      ) AS IsClosed,
+      CASE IFNULL(a.pd_isclosed, 0)
+        WHEN 0 THEN 'Belum'
+        WHEN 2 THEN 'Proses'
+        WHEN 1 THEN 'Close'
+        WHEN 4 THEN 'Batal'
+        ELSE ''
+      END AS IsClosed,
       a.pd_isclosed,
       a.pd_iscancel,
       IFNULL(a.pd_driver, '') AS Driver,
