@@ -2,6 +2,7 @@
 
 const pool = require("../../../config/database");
 const { format, parseISO } = require("date-fns");
+const { normalizeSatuanHarga, hitungTotalBaris } = require("../transaksi-khusus/satuan-harga/satuanHarga");
 
 // --- Helper: Penanganan Error Database ---
 const throwDbError = (message, error) => {
@@ -269,7 +270,18 @@ const getPoMmtData = async (startDate, endDate, supplier) => {
   }
 };
 
-const PO_IS_HARGA_M2_SQL = `UPPER(TRIM(IFNULL(b.brg_satuan_harga, ''))) = 'M2'`;
+// Rumus total mengikuti brg_satuan_harga di master: M2 -> qty x pod_m2 x harga,
+// selain itu qty x harga. Kode di luar tbarang_mmt (mis. obat) dihitung PCS,
+// master kosong dianggap ROLL.
+// shortcut: mengubah satuan master ikut mengubah total PO lama, upgrade dengan
+// kolom beku per baris bila finance perlu riwayat.
+const PO_SATUAN_SQL = `CASE
+  WHEN b.brg_kode IS NULL THEN 'PCS'
+  WHEN UPPER(TRIM(IFNULL(b.brg_satuan_harga, ''))) IN ('M2', 'PCS') THEN UPPER(TRIM(b.brg_satuan_harga))
+  ELSE 'ROLL'
+END`;
+const PO_SATUAN_SELECT_SQL = `${PO_SATUAN_SQL} AS satuanHarga, ${PO_SATUAN_SQL} AS brg_satuan_harga, UPPER(TRIM(IFNULL(b.brg_satuan_harga, ''))) AS masterSatuanHarga`;
+const PO_IS_HARGA_M2_SQL = `${PO_SATUAN_SQL} = 'M2'`;
 const PO_M2_VALUE_SQL = `CASE WHEN ${PO_IS_HARGA_M2_SQL} THEN IFNULL(d.pod_m2, 0) ELSE 0 END`;
 const PO_M2_FACTOR_SQL = `CASE WHEN ${PO_IS_HARGA_M2_SQL} THEN COALESCE(NULLIF(d.pod_m2, 0), 1) ELSE 1 END`;
 
@@ -281,7 +293,7 @@ const getPoDetailByNomor = async (nomor) => {
       d.pod_keterangan AS namaext, d.pod_brg_satuan AS Satuan, d.pod_qty AS QTY,
       d.pod_qty_terima AS QtyBPB, d.pod_harga AS harga, d.pod_discpr AS diskon, d.pod_spk_nomor AS spk,
       ${PO_M2_VALUE_SQL} AS m2,
-      COALESCE(b.brg_satuan_harga, '') AS brg_satuan_harga,
+      ${PO_SATUAN_SELECT_SQL},
       d.pod_qty * ${PO_M2_FACTOR_SQL} * d.pod_harga * (1 - IFNULL(d.pod_discpr, 0) / 100) AS total
     FROM tpo_mmt_dtl d
     LEFT JOIN tbarang_mmt b ON d.pod_brg_kode = b.brg_kode
@@ -334,7 +346,7 @@ const getPOById = async (nomor) => {
       d.pod_mb_nomor AS mb_nomor, 
       COALESCE(b.brg_panjang, 0) AS panjang, 
       COALESCE(b.brg_lebar, 0) AS lebar,
-      COALESCE(b.brg_satuan_harga, '') AS brg_satuan_harga,
+      ${PO_SATUAN_SELECT_SQL},
       d.pod_qty * ${PO_M2_FACTOR_SQL} * d.pod_harga * (1 - IFNULL(d.pod_discpr, 0) / 100) AS total
     FROM tpo_mmt_dtl d
     LEFT JOIN tbarang_mmt b ON d.pod_brg_kode = b.brg_kode
@@ -384,28 +396,63 @@ const savePoMmt = async (data, nomorToEdit, currentUser) => {
 
     const validItems = detail.filter((d) => d.kode);
     const kodeList = [...new Set(validItems.map((d) => d.kode))];
-    const satuanHargaMap = new Map();
+    // Satuan harga + luas per roll dari master. Master menang bila sudah terisi;
+    // bila kosong, pilihan user di baris PO mengisi master (isian pertama).
+    const masterMap = new Map();
     if (kodeList.length > 0) {
       const [brgRows] = await connection.query(
-        `SELECT brg_kode, brg_satuan_harga FROM tbarang_mmt WHERE brg_kode IN (?)`,
+        `SELECT brg_kode, brg_satuan_harga, brg_panjang, brg_lebar FROM tbarang_mmt WHERE brg_kode IN (?)`,
         [kodeList],
       );
       for (const r of brgRows) {
-        satuanHargaMap.set(
-          r.brg_kode,
-          String(r.brg_satuan_harga || "").trim().toUpperCase(),
-        );
+        masterMap.set(r.brg_kode, {
+          satuan: normalizeSatuanHarga(r.brg_satuan_harga),
+          luas: (Number(r.brg_panjang) || 0) * (Number(r.brg_lebar) || 0),
+        });
       }
     }
 
-    const totalAmount = validItems.reduce((sum, item) => {
-      const qty = parseFloat(item.jumlah) || 0;
-      const isHargaM2 = satuanHargaMap.get(item.kode) === "M2";
-      const m2Value = isHargaM2 ? parseFloat(item.m2 ?? item.M2) || 0 : 0;
-      const harga = parseFloat(item.harga) || 0;
-      const diskon = Number(item.diskon) || 0;
-      const qtyHitung = isHargaM2 && m2Value > 0 ? qty * m2Value : qty;
-      return sum + qtyHitung * harga * (1 - diskon / 100);
+    const hitungan = new Map(); // index baris -> { satuan, m2 }
+    const isiMaster = new Map(); // kode -> satuan (master masih kosong)
+    validItems.forEach((item, idx) => {
+      const master = masterMap.get(item.kode);
+      const pilihan = normalizeSatuanHarga(item.satuanHarga);
+      // Kode di luar tbarang_mmt (mis. obat dari tgarmen_brg) selalu PCS.
+      const satuan = master ? master.satuan || pilihan : "PCS";
+      if (!satuan) {
+        throw new Error(
+          `Satuan harga bahan ${item.kode} belum diisi (M2 / ROLL / PCS).`,
+        );
+      }
+      let m2 = 0;
+      if (satuan === "M2") {
+        m2 = master ? master.luas : parseFloat(item.m2 ?? item.M2) || 0;
+        if (!(m2 > 0)) {
+          throw new Error(
+            `Bahan ${item.kode}: panjang x lebar kosong, tidak bisa dihitung per m2.`,
+          );
+        }
+      }
+      // Master kosong ikut terisi dari pilihan user, supaya tampilan PO sama
+      // dengan yang dihitung saat simpan.
+      if (master && !master.satuan) {
+        isiMaster.set(item.kode, satuan);
+      }
+      hitungan.set(idx, { satuan, m2 });
+    });
+
+    const totalAmount = validItems.reduce((sum, item, idx) => {
+      const h = hitungan.get(idx);
+      return (
+        sum +
+        hitungTotalBaris({
+          satuanHarga: h.satuan,
+          qty: parseFloat(item.jumlah) || 0,
+          m2: h.m2,
+          harga: parseFloat(item.harga) || 0,
+          diskon: Number(item.diskon) || 0,
+        })
+      );
     }, 0);
     const isTaxInt = isPpn ? 1 : 0;
 
@@ -465,8 +512,7 @@ const savePoMmt = async (data, nomorToEdit, currentUser) => {
     }
 
     for (const [index, item] of validItems.entries()) {
-      const isHargaM2 = satuanHargaMap.get(item.kode) === "M2";
-      const m2Value = isHargaM2 ? parseFloat(item.m2 ?? item.M2) || 0 : 0;
+      const { m2: m2Value } = hitungan.get(index);
       await connection.query(
         `INSERT INTO tpo_mmt_dtl (
           pod_po_nomor, pod_nourut, pod_mb_nomor, pod_brg_kode, pod_brg_satuan,
@@ -485,6 +531,15 @@ const savePoMmt = async (data, nomorToEdit, currentUser) => {
           String(item.namaext || item.nama || ""),
           item.spk || null,
         ],
+      );
+    }
+
+    // Isian pertama: master yang masih kosong ikut terisi dari pilihan di PO.
+    for (const [kode, satuan] of isiMaster) {
+      await connection.query(
+        `UPDATE tbarang_mmt SET brg_satuan_harga = ?, user_modified = ?, date_modified = NOW()
+         WHERE brg_kode = ? AND (brg_satuan_harga IS NULL OR TRIM(brg_satuan_harga) = '')`,
+        [satuan, currentUser, kode],
       );
     }
 
@@ -603,17 +658,34 @@ const toggleCloseStatus = async (nomor, action, user) => {
 
 const loadMkbDetail = async (nomorMkb) => {
   const sql = `SELECT d.mkbd_bhn_kode AS kode, b.brg_nama AS nama, d.mkbd_bhn_satuan AS satuan,
-      d.mkbd_jumlah_po AS jumlah, b.brg_hargabeli AS harga, 0 AS diskon, d.mkbd_spk_nomor AS spk, ? AS mkb
+      d.mkbd_jumlah_po AS jumlah, b.brg_hrgbeli AS harga, 0 AS diskon, d.mkbd_spk_nomor AS spk, ? AS mkb,
+      b.brg_satuan_harga AS brg_satuan_harga, b.brg_panjang AS panjang, b.brg_lebar AS lebar
       FROM tmkb_dtl d LEFT JOIN tbarang_mmt b ON b.brg_kode = d.mkbd_bhn_kode WHERE d.mkbd_mkb_nomor = ?`;
   const [rows] = await pool.query(sql, [nomorMkb, nomorMkb]);
   if (rows.length === 0) throw new Error("MKB tidak ditemukan.");
   return {
-    Detail: rows.map((i) => ({
-      ...i,
-      total: i.jumlah * i.harga,
-      namaext: i.nama,
-      roll: 0,
-    })),
+    Detail: rows.map((i) => {
+      const satuanHarga = normalizeSatuanHarga(i.brg_satuan_harga);
+      const panjang = Number(i.panjang) || 0;
+      const lebar = Number(i.lebar) || 0;
+      const m2 = satuanHarga === "M2" ? panjang * lebar : 0;
+      return {
+        ...i,
+        panjang,
+        lebar,
+        m2,
+        brg_satuan_harga: satuanHarga || null,
+        total: hitungTotalBaris({
+          satuanHarga,
+          qty: i.jumlah,
+          m2,
+          harga: i.harga,
+          diskon: 0,
+        }),
+        namaext: i.nama,
+        roll: 0,
+      };
+    }),
   };
 };
 
@@ -653,6 +725,9 @@ const getPoDataForPrint = async (nomor) => {
       Quantity: qty,
       Satuan: d.satuan,
       UnitPrice: harga,
+      SatuanHarga: isHargaM2
+        ? "M2"
+        : normalizeSatuanHarga(d.brg_satuan_harga) || "ROLL",
       Diskon: diskon,
       Total: total,
       _qty: qty,
@@ -764,7 +839,7 @@ const getUnfulfilledMbDetail = async (mbNomor) => {
         Panjang: panjang,
         Lebar: lebar,
         M2: m2 > 0 ? m2 : 0,
-        brg_satuan_harga: item.brg_satuan_harga,
+        brg_satuan_harga: normalizeSatuanHarga(item.brg_satuan_harga) || null,
 
         Harga: harga, // Ambil harga master sebagai default
         Diskon: 0,
@@ -846,6 +921,7 @@ const getPODetail = async (poNomor) => {
         d.pod_harga AS harga, d.pod_discpr AS diskon, d.pod_spk_nomor AS spk,
         d.pod_mb_nomor AS mb_nomor, 
         COALESCE(b.brg_panjang, 0) AS panjang, COALESCE(b.brg_lebar, 0) AS lebar,
+        ${PO_SATUAN_SELECT_SQL},
         d.pod_qty_terima AS qty_terima_po,
         -- Qty yang sudah diterima: ambil dari realisasi penerimaan (rec_memo = PO),
         -- lalu bandingkan dengan kolom pod_qty_terima agar data lama tetap terhitung.

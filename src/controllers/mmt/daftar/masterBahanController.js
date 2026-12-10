@@ -85,7 +85,7 @@ exports.saveMasterBahan = async (req, res) => {
                 req.user?.user ||
                 "SYSTEM",
         );
-        const result = await bahanService.saveBahan(req.body, userLogin);
+        const result = await bahanService.saveBahan(req.body, userLogin, req.user);
         return res
             .status(200)
             .json({ message: "Simpan berhasil", kode: result.kode });

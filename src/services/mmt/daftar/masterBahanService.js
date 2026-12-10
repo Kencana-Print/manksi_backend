@@ -1,4 +1,8 @@
 const pool = require("../../../config/database");
+const {
+  normalizeSatuanHarga,
+  bolehUbahSatuanHarga,
+} = require("../transaksi-khusus/satuan-harga/satuanHarga");
 const throwDbError = (message, error) => {
   throw new Error(message + ": " + error.message);
 };
@@ -149,7 +153,7 @@ exports.getBahanByKode = async (kode) => {
   }
 };
 
-exports.saveBahan = async (payload = {}, userLogin = "SYSTEM") => {
+exports.saveBahan = async (payload = {}, userLogin = "SYSTEM", user = null) => {
   try {
     const {
       Kode,
@@ -170,6 +174,7 @@ exports.saveBahan = async (payload = {}, userLogin = "SYSTEM") => {
       Jenis,
       Divisi,
       isEditMode,
+      SatuanHarga,
     } = payload;
 
     const kode = String(Kode || "").trim();
@@ -185,6 +190,28 @@ exports.saveBahan = async (payload = {}, userLogin = "SYSTEM") => {
     const conn = await pool.getConnection();
     try {
       await conn.beginTransaction();
+
+      // Satuan harga: kosong boleh diisi siapa saja; yang sudah terisi hanya
+      // boleh diubah bagian EDP/FINANCE. Tidak dikirim (undefined) = jangan disentuh.
+      let satuanHargaBaru = null;
+      if (SatuanHarga !== undefined) {
+        const [cur] = await conn.query(
+          "SELECT brg_satuan_harga FROM tbarang_mmt WHERE brg_kode = ? FOR UPDATE",
+          [kode],
+        );
+        const lama = normalizeSatuanHarga(cur[0]?.brg_satuan_harga);
+        const baru = normalizeSatuanHarga(SatuanHarga);
+        if (String(SatuanHarga || "").trim() && !baru) {
+          throw new Error("Satuan harga harus M2, ROLL, atau PCS.");
+        }
+        if (lama && baru && lama !== baru && !bolehUbahSatuanHarga(user)) {
+          throw new Error(
+            "Satuan harga yang sudah terisi hanya bisa diubah oleh bagian EDP atau FINANCE.",
+          );
+        }
+        // Tidak boleh dikosongkan kembali.
+        satuanHargaBaru = baru || lama || null;
+      }
 
       const commonValues = [
         nama,
@@ -226,6 +253,7 @@ exports.saveBahan = async (payload = {}, userLogin = "SYSTEM") => {
                         brg_divisi = ?,
                         brg_isexpired = ?,
                         brg_status = ?,
+                        brg_satuan_harga = COALESCE(?, brg_satuan_harga),
                         date_modified = NOW(),
                         user_modified = ?
                     WHERE brg_kode = ?
@@ -233,6 +261,7 @@ exports.saveBahan = async (payload = {}, userLogin = "SYSTEM") => {
 
         const [result] = await conn.query(sqlUpdate, [
           ...commonValues,
+          satuanHargaBaru,
           userLogin,
           kode,
         ]);
@@ -247,8 +276,8 @@ exports.saveBahan = async (payload = {}, userLogin = "SYSTEM") => {
                         brg_lebar, brg_stok, brg_ktg_kode, brg_gdg_default, brg_sup_kode,
                         brg_hrgjual, brg_hrgbeli, brg_isaktif, brg_isstok,
                         brg_isexpired, date_create, user_create, brg_status,
-                        brg_jenis, brg_divisi
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), ?, ?, ?, ?)
+                        brg_jenis, brg_divisi, brg_satuan_harga
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), ?, ?, ?, ?, ?)
                 `;
 
         await conn.query(sqlInsert, [
@@ -271,6 +300,7 @@ exports.saveBahan = async (payload = {}, userLogin = "SYSTEM") => {
           normalizeStatus(Status),
           String(Jenis || "").trim(),
           Number(Divisi || 0),
+          satuanHargaBaru,
         ]);
       }
 
@@ -381,7 +411,8 @@ exports.getBahanDetailByKodeMmt = async (kode) => {
                 brg_ktg_kode AS KtgKode,
                 brg_divisi AS Divisi,
                 brg_gdg_default AS GdgDefault,
-                brg_sup_kode AS SupKode
+                brg_sup_kode AS SupKode,
+                brg_satuan_harga
             FROM tbarang_mmt 
             WHERE brg_kode = ? ;
         `;

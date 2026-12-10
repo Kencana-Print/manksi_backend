@@ -2,13 +2,16 @@
 const poService = require("../../../services/mmt/finance/poJasaMmtService");
 const tutupBukuService = require("../../../services/tutupBukuService");
 
+const { cabScope: scopeDari } = require("../../../middleware/cabangScope");
+const cabScope = (req) => scopeDari(req.user);
+
 const browse = async (req, res) => {
   try {
     const { startDate, endDate } = req.query;
     const data = await poService.getPoJasaBrowse(
       startDate,
       endDate,
-      req.user?.cab,
+      cabScope(req),
     );
     res.json(data);
   } catch (error) {
@@ -20,10 +23,41 @@ const browse = async (req, res) => {
 const remove = async (req, res) => {
   try {
     const { nomor } = req.params;
-    await poService.deletePoJasa(nomor, req.user?.cab);
+    await poService.deletePoJasa(nomor, cabScope(req));
     res.json({ success: true, message: "Berhasil dihapus" });
   } catch (error) {
     res.status(400).json({ success: false, message: error.message });
+  }
+};
+
+const pengajuanHapus = async (req, res) => {
+  try {
+    const { nomor, tanggal, keterangan = "", alasan } = req.body;
+    if (!nomor || !alasan) {
+      return res
+        .status(400)
+        .json({ success: false, message: "nomor dan alasan wajib." });
+    }
+    const urut = await poService.pengajuanHapus(
+      nomor,
+      tanggal,
+      keterangan,
+      alasan,
+      req.user?.kode || req.user?.user_kode || "",
+    );
+    res.json({ success: true, data: { urut }, message: "Berhasil diajukkan. Nunggu ACC." });
+  } catch (error) {
+    res.status(400).json({ success: false, message: error.message });
+  }
+};
+
+const exportDetail = async (req, res) => {
+  try {
+    const { startDate, endDate } = req.query;
+    const data = await poService.getExportDetail(startDate, endDate, cabScope(req));
+    res.json({ success: true, data });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
   }
 };
 
@@ -146,7 +180,7 @@ const getDateClose = async (req, res) => {
 const getById = async (req, res) => {
   try {
     const { nomor } = req.params;
-    const data = await poService.getPoJasaById(nomor);
+    const data = await poService.getPoJasaById(nomor, req.user);
 
     if (!data) {
       return res
@@ -164,7 +198,7 @@ const getById = async (req, res) => {
 const printData = async (req, res) => {
   try {
     const { nomor } = req.params;
-    const data = await poService.getPoJasaById(nomor);
+    const data = await poService.getPoJasaById(nomor, req.user);
 
     if (!data) {
       return res.status(404).json({
@@ -175,10 +209,9 @@ const printData = async (req, res) => {
 
     res.json({
       header: data.header,
-      items: data.custom || [],
-      alokasi: data.alokasi || [],
-      bahanList: data.bahanList || [],
-      bahan: data.bahan || [],
+      kerja: data.kerja || [],
+      komponen: data.komponen || [],
+      rekening: data.rekening || [],
     });
   } catch (error) {
     console.error("ERROR API PRINT PO JASA:", error.message);
@@ -200,6 +233,8 @@ const syncSpk = async (req, res) => {
 module.exports = {
   browse,
   remove,
+  pengajuanHapus,
+  exportDetail,
   submitPin,
   checkPin,
   getLookupBpb,
