@@ -42,10 +42,11 @@ const getMessaging = () => {
   if (messaging) return messaging;
   const path = process.env.FCM_SERVICE_ACCOUNT_PATH;
   if (!path) return null;
-  const admin = require("firebase-admin");
+  const { initializeApp, cert } = require("firebase-admin/app");
+  const { getMessaging: ambilMessaging } = require("firebase-admin/messaging");
   const cred = JSON.parse(fs.readFileSync(path, "utf8"));
-  admin.initializeApp({ credential: admin.credential.cert(cred) });
-  messaging = admin.messaging();
+  const app = initializeApp({ credential: cert(cred) });
+  messaging = ambilMessaging(app);
   return messaging;
 };
 
