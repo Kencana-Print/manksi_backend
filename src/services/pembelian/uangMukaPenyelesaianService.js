@@ -1639,8 +1639,13 @@ const getDetailPengajuanGA = async (pjhNomor) => {
     WHERE h.pmt_pjh_nomor = ?
       AND d.pmd_bon = ''
       AND IFNULL(d.pmd_status_finance, '') NOT IN ('CANCEL', 'CLOSE')
+    AND NOT EXISTS (
+      SELECT 1 FROM finance.tjurnalitem ji
+      WHERE ji.jurd_trs IN ('BBK', 'BKK')
+      AND ji.jurd_ref = CONCAT('PGJ|', ?, '|', d.pmd_nourut)
+    )      
     ORDER BY d.pmd_nourut`,
-    [pjhNomor],
+    [pjhNomor, pjhNomor],
   );
   return rows.map((r) => {
     const isGabrg =

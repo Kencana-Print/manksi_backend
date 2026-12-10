@@ -6554,7 +6554,7 @@ const buildOutstandingPD = (cabang) => {
         d.pjd_satuan AS Satuan,
         'PENGAJUAN_DANA' AS Jenis,
         d.pjd_qty AS QtyMinta,
-        IFNULL(r.Qty, 0) AS QtyBeli
+        IF(j.jurd_ref IS NULL, IFNULL(r.Qty, 0), d.pjd_qty) AS QtyBeli
       FROM ga2.tpengajuan2_hdr a
       JOIN ga2.tpengajuan2_dtl d ON d.pjd_pjh_nomor = a.pjh_nomor
       LEFT JOIN ga2.peminta c ON c.nik = a.pjh_nik
@@ -6566,6 +6566,11 @@ const buildOutstandingPD = (cabang) => {
         WHERE td.pmd_verified_buyed <> 0
         GROUP BY th.pmt_pjh_nomor, td.pmd_nourut
       ) r ON r.Nomor = a.pjh_nomor AND r.Nourut = d.pjd_nourut
+      LEFT JOIN (
+        SELECT DISTINCT jurd_ref
+        FROM finance.tjurnalitem
+        WHERE jurd_trs IN ('BBK', 'BKK') AND jurd_ref LIKE 'PGJ|%'
+      ) j ON j.jurd_ref = CONCAT('PGJ|', a.pjh_nomor, '|', d.pjd_nourut)       
       WHERE d.pjd_nama <> '' AND d.pjd_closed_manual = 0
         AND a.pjh_tanggal >= ?${c.sql}
     ) x
@@ -6986,11 +6991,25 @@ const setStatusPengajuanDana = async ({
           `Item sedang diajukan di Pengajuan Transfer ${ditahan[0].ptd_nomor}. Hapus atau batalkan barisnya dulu.`,
         );
 
+      const [diUangMuka] = await conn.query(
+        `SELECT d.pmd_bon
+         FROM ga2.tpermintaan_dtl d
+         JOIN ga2.tpermintaan_hdr h ON h.pmt_nomor = d.pmd_pmt_nomor
+         JOIN finance.tkasbon k ON k.bon_nomor = d.pmd_bon
+         WHERE h.pmt_pjh_nomor = ? AND d.pmd_nourut = ? AND k.bon_selesai = 0
+         LIMIT 1`,
+        [nomor, nourut],
+      );
+      if (diUangMuka.length)
+        throw new Error(
+          `Item sedang diproses di uang muka ${diUangMuka[0].pmd_bon}. Selesaikan dulu.`,
+        );
+
       // Sudah dibayar (BBK manual atau jurnal realisasi Pengajuan Transfer)
       if (status === "CANCEL") {
         const [dibayar] = await conn.query(
           `SELECT jurd_jur_no FROM finance.tjurnalitem
-           WHERE jurd_trs = 'BBK' AND jurd_ref = ? LIMIT 1`,
+           WHERE jurd_trs IN ('BBK', 'BKK') AND jurd_ref = ? LIMIT 1`,
           [`PGJ|${kunci}`],
         );
         if (dibayar.length)
