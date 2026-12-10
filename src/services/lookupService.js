@@ -98,7 +98,7 @@ const searchSpk = async (
       whereSearch = ` AND (Nomor LIKE ? OR Nama LIKE ? OR Nama2 LIKE ?)`;
       params.push(`%${keyword}%`, `%${keyword}%`, `%${keyword}%`);
     }
-  } else if (filterMode === "mutasi") {
+  } else if (filterMode === "mutasi" || filterMode === "pralhk") {
     // STBJ Garmen: hanya SPK (tspk), bukan MAP/memo SPK. Aktif dan sudah
     // ber-CMO, selaras dengan F1 Delphi dan syarat getSpkDetail di
     // stbjFormService. Divisi dikirim dari form (3,4,6).
@@ -116,6 +116,24 @@ const searchSpk = async (
     if (divisi) {
       baseQuery += ` AND FIND_IN_SET(Divisi, ?)`;
       params.push(String(divisi));
+    }
+    // Pra-LHK Sewing (mobile): P04 hanya SPK yang ada di Planning SPK PPIC
+    // (belum close, divisi SEWING) dengan periode beririsan minggu berjalan
+    // (Senin-Minggu). P01 tidak punya planning PPIC, jadi tidak difilter.
+    if (filterMode === "pralhk" && options?.cab === "P04") {
+      baseQuery += ` AND EXISTS (
+        SELECT 1
+        FROM tplan_ppic_dtl2 d
+        INNER JOIN tplan_ppic_hdr h ON h.pl_nomor = d.plan_pl_nomor
+        WHERE h.pl_close = 'N'
+          AND h.pl_cab = ?
+          AND d.plan_spk = a.Nomor
+          AND d.plan_divisi = 'SEWING'
+          AND d.plan_qty_jadwal <> 0
+          AND h.pl_tgl1 <= DATE_ADD(DATE_SUB(CURDATE(), INTERVAL WEEKDAY(CURDATE()) DAY), INTERVAL 6 DAY)
+          AND h.pl_tgl2 >= DATE_SUB(CURDATE(), INTERVAL WEEKDAY(CURDATE()) DAY)
+      )`;
+      params.push(options.cab);
     }
     if (keyword) {
       whereSearch = ` AND (Nomor LIKE ? OR Nama LIKE ?)`;

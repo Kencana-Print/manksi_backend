@@ -11,12 +11,14 @@ const searchSpk = async (req, res) => {
       cusKode = "",
       perushKode = "",
       divisi = "",
+      cab = "",
     } = req.query;
 
     const data = await lookupService.searchSpk(q, page, limit, filterMode, {
       cusKode,
       perushKode,
       divisi,
+      cab,
     });
     res.status(200).json({ success: true, data });
   } catch (error) {
