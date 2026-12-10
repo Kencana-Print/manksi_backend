@@ -1355,7 +1355,7 @@ const PILIH_NORMAL_FILTER = `
 
 const INV_SALES_SUBQUERY = `
   SELECT d.invd_inv_nomor AS nota,
-         MAX(COALESCE(s.spk_sal_kode, so.so_sal_kode)) AS sal_kode
+         MAX(COALESCE(NULLIF(s.spk_sal_kode, ''), NULLIF(so.so_sal_kode, ''))) AS sal_kode
   FROM tinv_dtl d
   LEFT JOIN tspk s ON s.spk_nomor = d.invd_spk_nomor
   LEFT JOIN tsalesorder so ON so.so_nomor = d.invd_spk_nomor
@@ -1685,8 +1685,14 @@ const getTargetCollectionDetail = async (user, salKode, bulan, tahun) => {
   const tglAwalTarget = `${targetBulanKey}-01`;
   const akhirBulanLalu = toLocalDateStr(new Date(thn, bln - 1, 0));
 
+  // tambahkan sebelum getInvoiceTargetRows
+  const mtdEndCandidate = toLocalDateStr(new Date(thn, bln, 0));
+  const todayStr = toLocalDateStr(now);
+  const mtdEnd = mtdEndCandidate < todayStr ? mtdEndCandidate : todayStr;
+
   const rows = await getInvoiceTargetRows({
     cutoffLalu: akhirBulanLalu,
+    cutoffKini: mtdEnd,
     sal: salKode || null,
   });
 
@@ -1717,7 +1723,10 @@ const getTargetCollectionDetail = async (user, salKode, bulan, tahun) => {
   const lama = rows
     .filter((r) => r.tgl < tglAwalTarget && sisaEfektif(r.debet, r.krLalu) > 0)
     .sort(urut)
-    .map((r) => bentuk("LAMA", r, sisaEfektif(r.debet, r.krLalu)));
+    .map((r) => ({
+      ...bentuk("LAMA", r, sisaEfektif(r.debet, r.krKini)),
+      targetAwal: sisaEfektif(r.debet, r.krLalu),
+    }));
 
   const items = [...baru, ...lama];
 
@@ -1745,6 +1754,7 @@ const getTargetCollectionDetail = async (user, salKode, bulan, tahun) => {
       lama: {
         debet: jumlah(lama, (i) => i.debet),
         sisa: jumlah(lama, (i) => i.sisa),
+        target: jumlah(lama, (i) => i.targetAwal),
       },
     },
   };
