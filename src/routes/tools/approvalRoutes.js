@@ -229,4 +229,8 @@ router.post(
   controller.submitRealisasiBedaBahanOtorisasi,
 );
 
+// --- PERANGKAT NOTIFIKASI (FCM): cukup login, tanpa hak menu ---
+router.post("/perangkat", verifyToken, controller.daftarPerangkat);
+router.post("/perangkat/hapus", verifyToken, controller.hapusPerangkat);
+
 module.exports = router;

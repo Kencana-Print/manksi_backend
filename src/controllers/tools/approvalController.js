@@ -1,4 +1,5 @@
 const service = require("../../services/tools/approvalService");
+const notifikasiService = require("../../services/tools/notifikasiService");
 
 const getMasterData = async (req, res) => {
   try {
@@ -573,6 +574,28 @@ const submitRealisasiBedaBahanOtorisasi = async (req, res) => {
   }
 };
 
+// =========================================================================
+// PERANGKAT NOTIFIKASI (FCM)
+// =========================================================================
+
+const daftarPerangkat = async (req, res) => {
+  try {
+    await notifikasiService.daftarPerangkat(req.user.kode, req.body?.token);
+    res.status(200).json({ success: true });
+  } catch (error) {
+    res.status(400).json({ success: false, message: error.message });
+  }
+};
+
+const hapusPerangkat = async (req, res) => {
+  try {
+    await notifikasiService.hapusPerangkat(req.user.kode, req.body?.token);
+    res.status(200).json({ success: true });
+  } catch (error) {
+    res.status(400).json({ success: false, message: error.message });
+  }
+};
+
 module.exports = {
   getMasterData,
   getPengajuanDtl,
@@ -604,4 +627,6 @@ module.exports = {
   getRealisasiBedaBahanList,
   getRealisasiBedaBahanDetail,
   submitRealisasiBedaBahanOtorisasi,
+  daftarPerangkat,
+  hapusPerangkat,
 };

@@ -1565,6 +1565,7 @@ const PORT = process.env.PORT || 3088;
 httpServer.listen(PORT, () => {
   console.log(`Server Manksi running on port ${PORT}`);
 });
+require("./services/tools/notifikasiService").mulaiPengirim();
 
 // ── Scheduler Komitmen Kirim Kaosan ──
 const cron = require("node-cron");
