@@ -116,7 +116,9 @@ const deleteData = async (req, res) => {
       req.user?.bagian?.toUpperCase() === "IT" ||
       ["ADMIN", "DEVELOPER"].includes(req.user?.kode?.toUpperCase());
 
-    await service.deleteData(nomor, userKode, isAdmin);
+    const alasanBatal = req.body?.alasanBatal ?? "";
+
+    await service.deleteData(nomor, userKode, isAdmin, alasanBatal);
     res.json({
       success: true,
       message: `Permintaan Driver ${nomor} berhasil dibatalkan.`,
