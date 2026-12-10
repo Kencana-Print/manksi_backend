@@ -166,6 +166,36 @@ const getBrowseList = async (filters) => {
   const custNameCol = canLihatCus
     ? "c.cus_nama AS Customer,"
     : "NULL AS Customer,";
+  // Customer prioritas = aturan checkHakTopUrgent (omzet ATAU flag cus_* per divisi).
+  // Omzet dihitung sekali per grup customer lewat JOIN omzetJoin di bawah,
+  // bukan getOmzet() per baris. JOIN hanya dipasang kalau kolom Customer boleh dilihat.
+  const custPrioCol = canLihatCus
+    ? `IF(
+         IFNULL(om.ini, 0) > 250000000 OR IFNULL(om.lalu, 0) > 100000000
+         OR (c.cus_prioritas = 'Y' AND (
+              (LEFT(y.spk_divisi, 1) = '1' AND c.cus_spanduk = 'Y')
+           OR (LEFT(y.spk_divisi, 1) = '5' AND c.cus_mmt = 'Y')
+           OR (LEFT(y.spk_divisi, 1) IN ('4', '6') AND c.cus_garmen = 'Y')
+         )),
+         1, 0) AS CusPrioritas,`
+    : "0 AS CusPrioritas,";
+  const omzetJoin = canLihatCus
+    ? `LEFT JOIN (
+        SELECT m.root,
+               SUM(IF(pd.tanggal >= CONCAT(YEAR(CURDATE()), '-01-01'), pd.debet, 0)) AS ini,
+               SUM(IF(pd.tanggal <  CONCAT(YEAR(CURDATE()), '-01-01'), pd.debet, 0)) AS lalu
+        FROM (
+          SELECT cus_kode, cus_kodei AS root FROM tcustomer WHERE IFNULL(cus_kodei, '') <> ''
+          UNION
+          SELECT cus_kode, cus_kode AS root FROM tcustomer
+        ) m
+        INNER JOIN piutang_debet pd ON pd.customer = m.cus_kode
+        WHERE pd.flag = 0
+          AND pd.tanggal >= CONCAT(YEAR(CURDATE()) - 1, '-01-01')
+          AND pd.tanggal <  CONCAT(YEAR(CURDATE()) + 1, '-01-01')
+        GROUP BY m.root
+      ) om ON om.root = IFNULL(NULLIF(c.cus_kodei, ''), y.spk_cus_kode)`
+    : "";
   const groupCusCol = canLihatCus
     ? 'IFNULL(c1.cus_nama, "") AS GroupCustomer,'
     : "NULL AS GroupCustomer,";
@@ -180,7 +210,7 @@ const getBrowseList = async (filters) => {
         y.spk_tanggal AS Tanggal, y.spk_dateline AS Dateline,
         y.spk_statuskerja AS Kepentingan, v.divisi AS Divisi,
         IF(LEFT(y.spk_divisi, 1) = '3' AND IFNULL(y.spk_cmo, '') <> '', 1, 0) AS KunciCmo,
-        y.spk_cus_kode AS KodeCustomer, ${custNameCol}
+        y.spk_cus_kode AS KodeCustomer, ${custNameCol} ${custPrioCol}
         y.spk_nama AS Nama, y.spk_ukuran AS Ukuran,
         y.spk_cab AS Cab, TRIM(y.spk_workshop) AS Workshop,
         y.spk_pending AS Pending, y.spk_ketpending AS KetPending,
@@ -217,7 +247,12 @@ const getBrowseList = async (filters) => {
 
         IFNULL(ppic.spk_jumlah_jadi, 0) AS Jadi,
         IFNULL(ppic.spk_cetak_count, 0) AS CetakCount,
-        IFNULL(pinCetak.status, "") AS CetakApprovalStatus
+        IFNULL(pinCetak.status, "") AS CetakApprovalStatus,
+
+        CONCAT_WS(',',
+          NULLIF(apv.jenis, ''),
+          IF(y.spk_ketbatal = 'PENGAJUAN', 'BATAL', NULL)
+        ) AS PerluApproval
 
       FROM (
         SELECT
@@ -324,6 +359,41 @@ const getBrowseList = async (filters) => {
         FROM vlink_desain GROUP BY so_map_nomor
       ) pdMap ON y.spk_memo IS NOT NULL AND y.spk_memo <> ''
         AND pdMap.so_map_nomor = CONVERT(y.spk_memo USING utf8mb4)
+            -- SO yang masih menunggu approval (pending = acc kosong), 1 baris per SO.
+      -- Definisi sama dengan approvalService.refreshSoAktif.
+      LEFT JOIN (
+        SELECT nomor, GROUP_CONCAT(DISTINCT jenis ORDER BY jenis SEPARATOR ',') AS jenis
+        FROM (
+          SELECT CONVERT(cusp_nomor USING utf8mb4) AS nomor, 'PIUTANG' AS jenis
+          FROM (
+            SELECT cusp_nomor, cusp_acc,
+                   ROW_NUMBER() OVER (PARTITION BY cusp_nomor ORDER BY cusp_tgl_minta DESC) AS rn
+            FROM tcustomer_pin
+          ) t1 WHERE rn = 1 AND cusp_acc = ''
+          UNION ALL
+          SELECT CONVERT(pin_nomor USING utf8mb4), 'HARGA0'
+          FROM tspk_pin WHERE pin_acc = ''
+          UNION ALL
+          SELECT CONVERT(pin_nomor USING utf8mb4), 'PRIORITAS'
+          FROM tspk_pin_prioritas WHERE pin_acc = ''
+          UNION ALL
+          SELECT CONVERT(pin_nomor USING utf8mb4), 'NOPO'
+          FROM (
+            SELECT pin_nomor, pin_acc,
+                   ROW_NUMBER() OVER (PARTITION BY pin_nomor ORDER BY pin_urut DESC) AS rn
+            FROM tspk_pin5 WHERE pin_trs = 'SO' AND pin_jenis = 'NOPO'
+          ) t2 WHERE rn = 1 AND pin_acc = ''
+          UNION ALL
+          SELECT CONVERT(pin_nomor USING utf8mb4), 'GANTI'
+          FROM (
+            SELECT pin_nomor, pin_acc, pin_dipakai,
+                   ROW_NUMBER() OVER (PARTITION BY pin_nomor ORDER BY pin_urut DESC) AS rn
+            FROM tspk_pin5 WHERE pin_trs = 'SO' AND pin_jenis = 'GANTI'
+          ) t3 WHERE rn = 1 AND pin_acc = '' AND pin_dipakai = ''
+        ) u
+        GROUP BY nomor
+      ) apv ON apv.nomor = CONVERT(y.spk_nomor USING utf8mb4)
+      ${omzetJoin}
       ${whereClause}
     ) x
     ORDER BY x.Tanggal DESC, x.Nomor DESC

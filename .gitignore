@@ -5,3 +5,5 @@ node_modules/
 public/images/
 
 db-tunnel.ps1
+
+public/updates/

@@ -98,7 +98,7 @@ const searchSpk = async (
       whereSearch = ` AND (Nomor LIKE ? OR Nama LIKE ? OR Nama2 LIKE ?)`;
       params.push(`%${keyword}%`, `%${keyword}%`, `%${keyword}%`);
     }
-  } else if (filterMode === "mutasi") {
+  } else if (filterMode === "mutasi" || filterMode === "pralhk") {
     // STBJ Garmen: hanya SPK (tspk), bukan MAP/memo SPK. Aktif dan sudah
     // ber-CMO, selaras dengan F1 Delphi dan syarat getSpkDetail di
     // stbjFormService. Divisi dikirim dari form (3,4,6).
@@ -116,6 +116,24 @@ const searchSpk = async (
     if (divisi) {
       baseQuery += ` AND FIND_IN_SET(Divisi, ?)`;
       params.push(String(divisi));
+    }
+    // Pra-LHK Sewing (mobile): P04 hanya SPK yang ada di Planning SPK PPIC
+    // (belum close, divisi SEWING) dengan periode beririsan minggu berjalan
+    // (Senin-Minggu). P01 tidak punya planning PPIC, jadi tidak difilter.
+    if (filterMode === "pralhk" && options?.cab === "P04") {
+      baseQuery += ` AND EXISTS (
+        SELECT 1
+        FROM tplan_ppic_dtl2 d
+        INNER JOIN tplan_ppic_hdr h ON h.pl_nomor = d.plan_pl_nomor
+        WHERE h.pl_close = 'N'
+          AND h.pl_cab = ?
+          AND d.plan_spk = a.Nomor
+          AND d.plan_divisi = 'SEWING'
+          AND d.plan_qty_jadwal <> 0
+          AND h.pl_tgl1 <= DATE_ADD(DATE_SUB(CURDATE(), INTERVAL WEEKDAY(CURDATE()) DAY), INTERVAL 6 DAY)
+          AND h.pl_tgl2 >= DATE_SUB(CURDATE(), INTERVAL WEEKDAY(CURDATE()) DAY)
+      )`;
+      params.push(options.cab);
     }
     if (keyword) {
       whereSearch = ` AND (Nomor LIKE ? OR Nama LIKE ?)`;
@@ -2684,7 +2702,12 @@ const searchPoGarmenBuka = async (keyword, jenis, page = 1, limit = 50) => {
   };
 };
 
-const searchKaryawan = async (keyword, page = 1, limit = 20) => {
+const searchKaryawan = async (
+  keyword,
+  page = 1,
+  limit = 20,
+  { jabatan, pabrik, bagian } = {},
+) => {
   const offset = (Number(page) - 1) * Number(limit);
   let where = `WHERE kar_status_aktif = 1`;
   const params = [];
@@ -2692,6 +2715,19 @@ const searchKaryawan = async (keyword, page = 1, limit = 20) => {
   if (keyword) {
     where += ` AND (kar_Nik LIKE ? OR kar_nama LIKE ?)`;
     params.push(`%${keyword}%`, `%${keyword}%`);
+  }
+  if (jabatan) {
+    where += ` AND kar_jab_kode = ?`;
+    params.push(jabatan);
+  }
+  if (pabrik) {
+    where += ` AND kar_pab_kode = ?`;
+    params.push(pabrik);
+  }
+  if (bagian) {
+    // Awalan: "JAHIT" cocok dengan "JAHIT A", tidak dengan "QC JAHIT"
+    where += ` AND kar_bagian LIKE ?`;
+    params.push(`${bagian}%`);
   }
 
   const [[{ total }]] = await db.query(
@@ -2701,7 +2737,7 @@ const searchKaryawan = async (keyword, page = 1, limit = 20) => {
 
   params.push(Number(limit), offset);
   const [rows] = await db.query(
-    `SELECT kar_Nik AS Nik, kar_nama AS Nama 
+    `SELECT kar_Nik AS Nik, kar_nama AS Nama, kar_bagian AS Bagian
      FROM hrd2.tkaryawan ${where} 
      ORDER BY kar_nama ASC 
      LIMIT ? OFFSET ?`,

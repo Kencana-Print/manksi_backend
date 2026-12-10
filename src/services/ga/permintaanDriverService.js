@@ -7,6 +7,68 @@ const pool = require("../../config/database");
  * - ufrmPermintaanDriver.pas
  */
 
+// ── Helper Tanggal (Zona WIB) ──────────────────────────────────────────
+const getWIBDateStr = (date = new Date()) => {
+  const d = new Date(date.toLocaleString("en-US", { timeZone: "Asia/Jakarta" }));
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+};
+
+const addDaysStr = (dateStr, days) => {
+  const [y, m, d] = String(dateStr).slice(0, 10).split("-").map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  dt.setUTCDate(dt.getUTCDate() + days);
+  return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, "0")}-${String(dt.getUTCDate()).padStart(2, "0")}`;
+};
+
+// Jam sekarang menurut SERVER (WIB), format HH:mm:ss
+const getWIBTimeStr = (date = new Date()) => {
+  const d = new Date(date.toLocaleString("en-US", { timeZone: "Asia/Jakarta" }));
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}:${String(d.getSeconds()).padStart(2, "0")}`;
+};
+
+// Tentukan tanggal kerja (pd_tglkerja).
+// Mendukung payload baru (tglKerja) dan payload lama (hariKerja: "Besok").
+const resolveTglKerja = ({ tanggal, tglKerja, hariKerja }) => {
+  const tgl = tanggal ? String(tanggal).slice(0, 10) : getWIBDateStr();
+  if (tglKerja) return String(tglKerja).slice(0, 10);
+  if (hariKerja === "Besok") return addDaysStr(tgl, 1);
+  return tgl;
+};
+
+// Error dengan HTTP status (dibaca controller lewat err.statusCode)
+const notFound = (message) => {
+  const err = new Error(message);
+  err.statusCode = 404;
+  return err;
+};
+
+const forbidden = (message) => {
+  const err = new Error(message);
+  err.statusCode = 403;
+  return err;
+};
+
+// Validasi tanggal kerja: hanya boleh hari ini (H) s.d. H+7 berdasarkan tanggal SERVER (WIB)
+const getAllowedTglKerjaRange = () => {
+  const today = getWIBDateStr();
+  return { today, minTgl: today, maxTgl: addDaysStr(today, 7), nowTime: getWIBTimeStr() };
+};
+
+const validateTglKerja = (tglKerja) => {
+  const tgl = tglKerja ? String(tglKerja).slice(0, 10) : "";
+  if (!tgl) throw new Error("Tanggal permintaan wajib diisi.");
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(tgl)) {
+    throw new Error("Format tanggal permintaan tidak valid.");
+  }
+  const { today, maxTgl } = getAllowedTglKerjaRange();
+  if (tgl < today || tgl > maxTgl) {
+    throw new Error(
+      `Tanggal permintaan hanya boleh antara hari ini (${today}) s.d. H+7 (${maxTgl}).`,
+    );
+  }
+  return tgl;
+};
+
 // ── GET BROWSE ─────────────────────────────────────────────────────────
 const getBrowse = async ({ tglAwal, tglAkhir }) => {
   const query = `
@@ -23,23 +85,33 @@ const getBrowse = async ({ tglAwal, tglAkhir }) => {
       IFNULL(a.pd_tipejadwal, 'Terjadwal') AS Tipe,
       DATE_FORMAT(a.pd_tglkerja, '%Y-%m-%d') AS TglKerja,
       IFNULL(a.pd_jamkerja, '') AS JamKerja,
-      IF(a.pd_iscancel = 1, 'Cancel', 
-        IF(a.pd_isclosed = 1, 'Sudah', 
-          IF(a.pd_isclosed = 2, 'Proses', 
-            IF(a.pd_isclosed = 4, 'Batal', 'Belum')
-          )
-        )
-      ) AS IsClosed,
+      CASE IFNULL(a.pd_isclosed, 0)
+        WHEN 0 THEN 'Belum'
+        WHEN 2 THEN 'Proses'
+        WHEN 1 THEN 'Close'
+        WHEN 4 THEN 'Batal'
+        ELSE ''
+      END AS IsClosed,
       a.pd_isclosed,
       a.pd_iscancel,
       IFNULL(a.pd_driver, '') AS Driver,
-      IF(a.pd_tanggal <> a.pd_tglkerja, 'Jadwal Besok', '') AS Hari_Kerja
+      IF(a.pd_tanggal <> a.pd_tglkerja,
+        IF(DATEDIFF(a.pd_tglkerja, a.pd_tanggal) = 1, 'Jadwal Besok',
+          CONCAT('Jadwal H+', DATEDIFF(a.pd_tglkerja, a.pd_tanggal))),
+        ''
+      ) AS Hari_Kerja,
+      IFNULL(a.pd_noteubah, '') AS Keterangan_Ubah,
+      IFNULL(a.pd_notedriver, '') AS Keterangan_Driver,
+      IFNULL(a.pd_notebatal, '') AS Alasan_Batal,
+      IFNULL(DATE_FORMAT(a.pd_notedriver_time, '%Y-%m-%d %H:%i:%s'), '') AS Jam_Ket_Driver,
+      -- Tanggal kerja = hari ini (tanggal server WIB) -> tidak bisa diubah
+      IF(DATE(IFNULL(a.pd_tglkerja, a.pd_tanggal)) = ?, 1, 0) AS TglKerjaHariIni
     FROM bsmcabang.tpermintaandriver a
     WHERE a.pd_tanggal BETWEEN ? AND ?
     ORDER BY a.pd_nomor DESC
   `;
 
-  const [rows] = await pool.query(query, [tglAwal, tglAkhir]);
+  const [rows] = await pool.query(query, [getWIBDateStr(), tglAwal, tglAkhir]);
   return rows;
 };
 
@@ -79,14 +151,16 @@ const getById = async (nomor) => {
       IFNULL(pd_jamkerja, '') AS jamKerja,
       pd_isclosed AS isClosed,
       pd_iscancel AS isCancel,
-      IFNULL(pd_driver, '') AS driver
+      IFNULL(pd_driver, '') AS driver,
+      IFNULL(pd_noteubah, '') AS noteUbah,
+      IF(DATE(IFNULL(pd_tglkerja, pd_tanggal)) = ?, 1, 0) AS tglKerjaHariIni
     FROM bsmcabang.tpermintaandriver
     WHERE pd_nomor = ?`,
-    [nomor],
+    [getWIBDateStr(), nomor],
   );
 
   if (!headerRows.length) {
-    throw new Error(
+    throw notFound(
       `Data Permintaan Driver dengan nomor ${nomor} tidak ditemukan.`,
     );
   }
@@ -166,7 +240,6 @@ const create = async (payload, userKode) => {
     await conn.beginTransaction();
 
     const {
-      tanggal,
       jamMinta,
       tipeJadwal = "Terjadwal",
       customer,
@@ -175,7 +248,8 @@ const create = async (payload, userKode) => {
       uraian = "",
       jamKerja,
       status = "Tidak",
-      hariKerja = "Hari Ini", // "Hari Ini" atau "Besok"
+      hariKerja = "Hari Ini", // payload lama: "Hari Ini" atau "Besok"
+      tglKerja, // payload baru: tanggal kerja (YYYY-MM-DD)
       items = [],
     } = payload;
 
@@ -184,16 +258,16 @@ const create = async (payload, userKode) => {
     if (!pic?.trim()) throw new Error("PIC wajib diisi.");
     if (!jamKerja?.trim()) throw new Error("Estimasi jam kerja wajib diisi.");
 
-    // Hitung tgl kerja
-    let tglKerja = tanggal;
-    if (hariKerja === "Besok") {
-      const dt = new Date(tanggal);
-      dt.setDate(dt.getDate() + 1);
-      tglKerja = dt.toISOString().split("T")[0];
-    }
+    // Tanggal permintaan (pd_tanggal) SELALU dari server, bukan dari device user
+    const tanggalFinal = getWIBDateStr();
+
+    // Hitung & validasi tanggal kerja (kolom pd_tglkerja): H s.d. H+7
+    const tglKerjaFinal = validateTglKerja(
+      resolveTglKerja({ tanggal: tanggalFinal, tglKerja, hariKerja }),
+    );
 
     // Auto-generate nomor
-    const nomor = await generateNomor(tanggal, conn);
+    const nomor = await generateNomor(tanggalFinal, conn);
 
     // Hitung jam minta aktual jika belum disediakan
     const nowTime = jamMinta || new Date().toTimeString().split(" ")[0]; // HH:mm:ss
@@ -207,7 +281,7 @@ const create = async (payload, userKode) => {
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0)`,
       [
         nomor,
-        tanggal,
+        tanggalFinal,
         tipeJadwal,
         customer.trim(),
         pengambilan.trim(),
@@ -217,7 +291,7 @@ const create = async (payload, userKode) => {
         status,
         nowTime,
         (userKode || "").toUpperCase(),
-        tglKerja,
+        tglKerjaFinal,
       ],
     );
 
@@ -255,43 +329,63 @@ const update = async (nomor, payload, userKode, isAdmin = false) => {
   try {
     await conn.beginTransaction();
 
-    // Cek apakah data ada dan cek status closed
+    // Cek apakah data ada, status pengerjaan, dan apakah sudah pernah diubah
     const [existing] = await conn.query(
-      `SELECT pd_nomor, pd_userpeminta, pd_isclosed, pd_iscancel 
-       FROM bsmcabang.tpermintaandriver 
+      `SELECT pd_nomor, pd_userpeminta, pd_isclosed, pd_iscancel,
+              IFNULL(pd_noteubah, '') AS pd_noteubah,
+              DATE_FORMAT(IFNULL(pd_tglkerja, pd_tanggal), '%Y-%m-%d') AS tgl_kerja
+       FROM bsmcabang.tpermintaandriver
        WHERE pd_nomor = ? FOR UPDATE`,
       [nomor],
     );
 
     if (!existing.length) {
-      throw new Error(`Data ${nomor} tidak ditemukan.`);
+      throw notFound(`Data ${nomor} tidak ditemukan.`);
     }
 
+    // Aturan Ubah: hanya status pengerjaan "Belum" (pd_isclosed = 0)
+    // dan belum pernah diubah (pd_noteubah kosong). Perubahan hanya boleh 1x.
+    // Tanggal kerja (pd_tglkerja) = hari ini juga tidak boleh diubah.
     const row = existing[0];
-    if (row.pd_isclosed === 1) {
+    const isClosed = Number(row.pd_isclosed ?? 0);
+    if (isClosed === 1) {
       throw new Error(
-        "Permintaan driver ini sudah selesai (closed), tidak dapat diubah.",
+        "Permintaan driver ini sudah selesai (close), tidak dapat diubah.",
       );
     }
-    if (row.pd_isclosed === 4 || row.pd_iscancel === 1) {
+    if (isClosed === 4) {
       throw new Error(
         "Permintaan driver ini sudah dibatalkan, tidak dapat diubah.",
       );
     }
-
-    // Validasi kepemilikan jika bukan admin
-    if (
-      !isAdmin &&
-      row.pd_userpeminta &&
-      row.pd_userpeminta.toUpperCase() !== (userKode || "").toUpperCase()
-    ) {
+    if (isClosed !== 0) {
       throw new Error(
+        "Permintaan driver ini sedang diproses, tidak dapat diubah.",
+      );
+    }
+    if (String(row.pd_noteubah).trim() !== "") {
+      throw new Error(
+        "Permintaan driver ini sudah pernah diubah, tidak dapat diubah lagi.",
+      );
+    }
+    // Tanggal kerja = hari ini (tanggal server WIB) -> tidak boleh diubah
+    if (row.tgl_kerja === getWIBDateStr()) {
+      throw new Error(
+        "Tanggal kerja permintaan driver ini adalah hari ini, tidak dapat diubah.",
+      );
+    }
+
+    // Validasi kepemilikan: HANYA peminta sendiri (tanpa pengecualian admin).
+    // Peminta kosong juga ditolak.
+    const peminta = String(row.pd_userpeminta || "").trim().toUpperCase();
+    const user = String(userKode || "").trim().toUpperCase();
+    if (!peminta || !user || peminta !== user) {
+      throw forbidden(
         "Anda hanya bisa mengubah permintaan driver milik Anda sendiri.",
       );
     }
 
     const {
-      tanggal,
       tipeJadwal = "Terjadwal",
       customer,
       pengambilan,
@@ -300,6 +394,8 @@ const update = async (nomor, payload, userKode, isAdmin = false) => {
       jamKerja,
       status = "Tidak",
       hariKerja = "Hari Ini",
+      tglKerja,
+      noteUbah = "",
       items = [],
     } = payload;
 
@@ -307,18 +403,22 @@ const update = async (nomor, payload, userKode, isAdmin = false) => {
     if (!pengambilan?.trim()) throw new Error("Pengambilan wajib diisi.");
     if (!pic?.trim()) throw new Error("PIC wajib diisi.");
     if (!jamKerja?.trim()) throw new Error("Estimasi jam kerja wajib diisi.");
-
-    let tglKerja = tanggal;
-    if (hariKerja === "Besok") {
-      const dt = new Date(tanggal);
-      dt.setDate(dt.getDate() + 1);
-      tglKerja = dt.toISOString().split("T")[0];
+    if (!String(noteUbah).trim()) {
+      throw new Error("Alasan Ubah Data wajib diisi.");
     }
+    if (String(noteUbah).trim().length > 100) {
+      throw new Error("Alasan Ubah Data maksimal 100 karakter.");
+    }
+
+    // Hitung & validasi tanggal kerja (kolom pd_tglkerja): H s.d. H+7
+    // pd_tanggal (tanggal permintaan) TIDAK diubah: tetap tanggal saat dibuat.
+    const tglKerjaFinal = validateTglKerja(
+      resolveTglKerja({ tanggal: getWIBDateStr(), tglKerja, hariKerja }),
+    );
 
     // Update Header
     await conn.query(
-      `UPDATE bsmcabang.tpermintaandriver SET 
-        pd_tanggal = ?,
+      `UPDATE bsmcabang.tpermintaandriver SET
         pd_tipejadwal = ?,
         pd_customer = ?,
         pd_pengambilan = ?,
@@ -326,10 +426,10 @@ const update = async (nomor, payload, userKode, isAdmin = false) => {
         pd_uraian = ?,
         pd_jamkerja = ?,
         pd_status = ?,
-        pd_tglkerja = ?
+        pd_tglkerja = ?,
+        pd_noteubah = ?
       WHERE pd_nomor = ?`,
       [
-        tanggal,
         tipeJadwal,
         customer.trim(),
         pengambilan.trim(),
@@ -337,7 +437,8 @@ const update = async (nomor, payload, userKode, isAdmin = false) => {
         uraian.trim(),
         jamKerja.trim(),
         status,
-        tglKerja,
+        tglKerjaFinal,
+        String(noteUbah).trim(),
         nomor,
       ],
     );
@@ -376,7 +477,16 @@ const update = async (nomor, payload, userKode, isAdmin = false) => {
 };
 
 // ── HAPUS / BATALKAN (DELETE) ──────────────────────────────────────────
-const deleteData = async (nomor, userKode, isAdmin = false) => {
+const deleteData = async (nomor, userKode, isAdmin = false, alasanBatal = "") => {
+  // Alasan Batal wajib diisi, maks 100 karakter (kolom pd_notebatal varchar(100))
+  const alasan = String(alasanBatal ?? "").trim();
+  if (!alasan) {
+    throw new Error("Alasan Batal wajib diisi.");
+  }
+  if (alasan.length > 100) {
+    throw new Error("Alasan Batal maksimal 100 karakter.");
+  }
+
   const [existing] = await pool.query(
     `SELECT pd_nomor, pd_userpeminta, pd_isclosed 
      FROM bsmcabang.tpermintaandriver 
@@ -385,29 +495,51 @@ const deleteData = async (nomor, userKode, isAdmin = false) => {
   );
 
   if (!existing.length) {
-    throw new Error(`Data ${nomor} tidak ditemukan.`);
+    throw notFound(`Data ${nomor} tidak ditemukan.`);
   }
 
   const row = existing[0];
 
-  if (
-    !isAdmin &&
-    row.pd_userpeminta &&
-    row.pd_userpeminta.toUpperCase() !== (userKode || "").toUpperCase()
-  ) {
-    throw new Error("Anda hanya bisa menghapus permintaan Anda sendiri.");
-  }
-
-  if (row.pd_isclosed === 1) {
-    throw new Error(
-      "Permintaan driver ini sudah selesai, tidak bisa dihapus/dibatalkan.",
+  // Aturan Batal: HANYA peminta sendiri (tanpa pengecualian admin)
+  // dan HANYA jika status pengerjaan Belum (pd_isclosed = 0 / NULL).
+  const peminta = String(row.pd_userpeminta || "").trim().toUpperCase();
+  const user = String(userKode || "").trim().toUpperCase();
+  if (!peminta || !user || peminta !== user) {
+    throw forbidden(
+      "Anda hanya bisa membatalkan permintaan driver milik Anda sendiri.",
     );
   }
 
-  await pool.query(
-    `UPDATE bsmcabang.tpermintaandriver SET pd_isclosed = 4 WHERE pd_nomor = ?`,
-    [nomor],
+  const isClosed = Number(row.pd_isclosed ?? 0);
+  if (isClosed === 1) {
+    throw new Error("Permintaan driver ini sudah close, tidak bisa dibatalkan.");
+  }
+  if (isClosed === 2) {
+    throw new Error(
+      "Permintaan driver ini sedang diproses, tidak bisa dibatalkan.",
+    );
+  }
+  if (isClosed === 4) {
+    throw new Error("Permintaan driver ini sudah dibatalkan.");
+  }
+  if (isClosed !== 0) {
+    throw new Error("Status permintaan driver ini tidak bisa dibatalkan.");
+  }
+
+  // Update bersyarat: jika status berubah di antara cek & update
+  // (mis. GA memproses), update tidak terjadi.
+  const [result] = await pool.query(
+    `UPDATE bsmcabang.tpermintaandriver
+        SET pd_isclosed = 4, pd_notebatal = ?
+     WHERE pd_nomor = ? AND IFNULL(pd_isclosed, 0) = 0
+       AND UPPER(TRIM(pd_userpeminta)) = ?`,
+    [alasan, nomor, user],
   );
+  if (!result.affectedRows) {
+    throw new Error(
+      "Status permintaan driver ini baru saja berubah, tidak bisa dibatalkan. Silakan refresh data.",
+    );
+  }
 
   return { success: true };
 };
@@ -418,6 +550,7 @@ module.exports = {
   getById,
   generateNomor,
   searchSpk,
+  getAllowedTglKerjaRange,
   create,
   update,
   deleteData,

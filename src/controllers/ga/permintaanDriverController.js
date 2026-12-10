@@ -36,7 +36,7 @@ const getById = async (req, res) => {
     const data = await service.getById(nomor);
     res.json({ success: true, data });
   } catch (err) {
-    res.status(500).json({ success: false, message: err.message });
+    res.status(err.statusCode || 500).json({ success: false, message: err.message });
   }
 };
 
@@ -56,6 +56,16 @@ const searchSpk = async (req, res) => {
   try {
     const { q } = req.query;
     const data = await service.searchSpk(q || "");
+    res.json({ success: true, data });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+};
+
+// ── GET RANGE TANGGAL YANG DIIZINKAN (dari SERVER, WIB) ─────────────────
+const getDateRange = async (req, res) => {
+  try {
+    const data = service.getAllowedTglKerjaRange();
     res.json({ success: true, data });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });
@@ -93,7 +103,7 @@ const update = async (req, res) => {
       data: result,
     });
   } catch (err) {
-    res.status(500).json({ success: false, message: err.message });
+    res.status(err.statusCode || 500).json({ success: false, message: err.message });
   }
 };
 
@@ -106,13 +116,15 @@ const deleteData = async (req, res) => {
       req.user?.bagian?.toUpperCase() === "IT" ||
       ["ADMIN", "DEVELOPER"].includes(req.user?.kode?.toUpperCase());
 
-    await service.deleteData(nomor, userKode, isAdmin);
+    const alasanBatal = req.body?.alasanBatal ?? "";
+
+    await service.deleteData(nomor, userKode, isAdmin, alasanBatal);
     res.json({
       success: true,
       message: `Permintaan Driver ${nomor} berhasil dibatalkan.`,
     });
   } catch (err) {
-    res.status(500).json({ success: false, message: err.message });
+    res.status(err.statusCode || 500).json({ success: false, message: err.message });
   }
 };
 
@@ -122,6 +134,7 @@ module.exports = {
   getById,
   generateNomor,
   searchSpk,
+  getDateRange,
   create,
   update,
   deleteData,

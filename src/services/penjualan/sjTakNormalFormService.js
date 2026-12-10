@@ -43,7 +43,10 @@ const checkNomor = async (nomor) => {
     `SELECT
        d.sjd_spk_nomor, d.sjd_ukuran, d.sjd_jumlah, d.sjd_koli, d.sjd_keterangan,
        IFNULL(s.spk_nama, b.brg_name) AS nama_barang,
-       IFNULL(s.spk_jo_kode, '') AS jenis_order
+       IFNULL(s.spk_jo_kode, IFNULL((
+         SELECT t.spk_jo_kode FROM tspk t
+         WHERE t.spk_so_ref = d.sjd_spk_nomor AND t.spk_aktif = 'Y' LIMIT 1
+       ), '')) AS jenis_order
      FROM tsj_dtl_bayangan d
      LEFT JOIN tspk s ON s.spk_nomor = d.sjd_spk_nomor
      LEFT JOIN tbarang b ON b.brg_kode = d.sjd_spk_nomor
@@ -60,25 +63,53 @@ const checkNomor = async (nomor) => {
 // Tidak ada Harga sama sekali di modul ini.
 // ─────────────────────────────────────────────────────────
 const loadBarangDetail = async (kode, divisi) => {
-  const [[row]] = await db.query(
-    `SELECT b.brg_kode, IFNULL(s.spk_nama2, b.brg_name) AS nama,
-            b.brg_ukuran, IFNULL(s.spk_jo_kode, '') AS jenis_order
-     FROM tbarang b
-     LEFT JOIN tspk s ON s.spk_nomor = b.brg_kode AND s.spk_aktif = 'Y'
-     WHERE b.brg_kode = ?`,
+  // kode bisa nomor SO atau nomor SPK
+  const [[spk]] = await db.query(
+    `SELECT spk_nomor, IFNULL(NULLIF(spk_nama2, ''), spk_nama) AS nama,
+            spk_jo_kode, spk_divisi
+     FROM tspk
+     WHERE spk_aktif = 'Y'
+       AND (spk_so_ref = ? OR spk_nomor = ?)
+     ORDER BY spk_is_so, spk_nomor
+     LIMIT 1`,
+    [kode, kode],
+  );
+
+  // Garmen/Kaosan: satu baris per size
+  if (spk && ["3", "4"].includes(String(spk.spk_divisi).charAt(0))) {
+    const [sizes] = await db.query(
+      `SELECT spks_size FROM tspk_size WHERE spks_nomor = ?`,
+      [spk.spk_nomor],
+    );
+    if (sizes.length) {
+      return sizes.map((z) => ({
+        Kode: kode,
+        Nama: spk.nama,
+        Ukuran: z.spks_size,
+        JenisOrder: spk.spk_jo_kode,
+        Jumlah: 0,
+        Koli: 0,
+      }));
+    }
+  }
+
+  // Selain itu: satu baris
+  const [[brg]] = await db.query(
+    `SELECT brg_name, brg_ukuran FROM tbarang WHERE brg_kode = ?`,
     [kode],
   );
-  if (!row) throw new Error("Barang Tidak di temukan");
+  if (!spk && !brg) throw new Error("Barang Tidak di temukan");
 
-  const divisiStr = String(divisi).charAt(0);
-  return {
-    Kode: row.brg_kode,
-    Nama: row.nama,
-    Ukuran: divisiStr === "1" ? row.brg_ukuran : "",
-    JenisOrder: row.jenis_order,
-    Jumlah: 0,
-    Koli: 0,
-  };
+  return [
+    {
+      Kode: kode,
+      Nama: spk?.nama || brg.brg_name,
+      Ukuran: String(divisi).charAt(0) === "1" ? brg?.brg_ukuran || "" : "",
+      JenisOrder: spk?.spk_jo_kode || "",
+      Jumlah: 0,
+      Koli: 0,
+    },
+  ];
 };
 
 // ─────────────────────────────────────────────────────────
@@ -286,7 +317,7 @@ const save = async (data, userKode, isNew) => {
   if (!GudangKode) throw new Error("Gudang tidak boleh kosong");
   if (!KodeCus) throw new Error("Customer belum di isi");
 
-  const validDetail = Detail.filter((r) => r.Kode);
+  const validDetail = Detail.filter((r) => r.Kode && Number(r.Jumlah) !== 0);
   if (!validDetail.length)
     throw new Error("Surat Jalan tidak ada detail,tidak dapat di simpan");
 

@@ -12,127 +12,109 @@ const SPK_LEGACY_CUTOFF = "2026-08-06";
 // salesOrderService.getBrowseList — supaya SELECT/WHERE di bawah
 // tidak perlu tahu asal barisnya dari tabel mana.
 // ─────────────────────────────────────────────────────────
-const buildMasterWhere = (query) => {
+const key = (v) =>
+  String(v || "")
+    .trimEnd()
+    .toUpperCase();
+
+const fetchMaster = async (query, canLihatCus) => {
   const today = new Date().toISOString().substring(0, 10);
-  const startDate = query.startDate || today;
-  const endDate = query.endDate || today;
-  const customerKode = query.customerKode || "";
-  const perushKode = query.perushKode || "";
-  const salesKode = query.salesKode || "";
-  const divisi = query.divisi || "0";
-  const status = query.status || "0";
+  const { divisi = "0", status = "0" } = query;
+  const pakaiDivisi = divisi && divisi !== "0";
 
-  const params = [
-    startDate,
-    endDate,
-    `${customerKode}%`,
-    `${perushKode}%`,
-    `${salesKode}%`,
+  const filter = [
+    query.startDate || today,
+    query.endDate || today,
+    `${query.customerKode || ""}%`,
+    `${query.perushKode || ""}%`,
+    `${query.salesKode || ""}%`,
+    ...(pakaiDivisi ? [divisi] : []),
   ];
+  const where = (p) => `
+    ${p}_aktif = 'Y'
+    AND ${p}_tanggal >= ? AND ${p}_tanggal <= CONCAT(?, ' 23:59:59')
+    AND ${p}_cus_kode LIKE ?
+    AND ${p}_perush_kode LIKE ?
+    AND ${p}_sal_kode LIKE ?
+    ${pakaiDivisi ? `AND ${p}_divisi = ?` : ""}`;
 
-  let where = `
-    WHERE s.spk_aktif = 'Y'
-      AND s.spk_tanggal >= ?
-      AND s.spk_tanggal <= ?
-      AND s.spk_cus_kode LIKE ?
-      AND s.spk_perush_kode LIKE ?
-      AND s.spk_sal_kode LIKE ?
-  `;
+  const [rows] = await db.query(
+    `SELECT s.spk_nomor AS Nomor,
+            DATE_FORMAT(s.spk_tanggal, '%Y-%m-%d') AS Tanggal,
+            v.divisi AS Divisi,
+            ${canLihatCus ? "c.cus_nama" : "''"} AS NamaCustomer,
+            s.spk_nama AS Nama, s.spk_ukuran AS Ukuran, s.spk_jo_kode AS Jenis,
+            s.spk_jumlah AS Jumlah, s.spk_prasj AS Prasj,
+            DATE_FORMAT(s.spk_dateline, '%Y-%m-%d') AS Dateline,
+            s.spk_nomor_po AS NomorPO
+     FROM (
+       SELECT spk_nomor, spk_tanggal, spk_divisi, spk_cus_kode, spk_nama,
+              spk_ukuran, spk_jo_kode, spk_jumlah, spk_prasj, spk_dateline,
+              spk_nomor_po
+       FROM tspk
+       WHERE (spk_is_so = 1
+              OR (spk_is_so = 0 AND (spk_so_ref IS NULL OR spk_so_ref = '')))
+         AND ${where("spk")}
+       UNION ALL
+       SELECT so_nomor, so_tanggal, so_divisi, so_cus_kode, so_nama,
+              so_ukuran, so_jo_kode, so_jumlah, 0, so_dateline, so_nomor_po
+       FROM tsalesorder
+       WHERE ${where("so")}
+     ) s
+     INNER JOIN tcustomer c ON c.cus_kode = s.spk_cus_kode
+     LEFT JOIN tdivisi v ON v.kode = s.spk_divisi
+     ORDER BY s.spk_tanggal`,
+    [...filter, ...filter],
+  );
 
-  // ⚠️ FIX: bandingkan terhadap Kirim yang sekarang dihitung live
-  // (alias "kirim.total" dari LEFT JOIN), bukan kolom cache
-  // spk_jumlah_kirim yang sudah tidak ada di subquery s.
-  if (status === "1") {
-    where += ` AND s.spk_jumlah > IFNULL(kirim.total, 0)`;
-  } else if (status === "2") {
-    where += ` AND s.spk_jumlah <= IFNULL(kirim.total, 0)`;
+  const nomorList = rows.map((r) => r.Nomor);
+  const { ppicToSo, ppicNomorList } = await getPpicMapForSoList(nomorList);
+  const targets = [...new Set([...nomorList, ...ppicNomorList])];
+
+  const indukDari = {};
+  const spkBySo = {};
+  for (const [ppic, so] of Object.entries(ppicToSo)) {
+    indukDari[key(ppic)] = key(so);
+    (spkBySo[key(so)] ||= []).push(ppic);
   }
 
-  if (divisi && divisi !== "0") {
-    where += ` AND s.spk_divisi = ?`;
-    params.push(divisi);
+  const kirim = {};
+  if (targets.length) {
+    const [sj] = await db.query(
+      `SELECT d.sjd_spk_nomor AS Nomor, SUM(d.sjd_jumlah) AS total
+       FROM tsj_dtl d
+       INNER JOIN tsj_hdr h ON h.sj_nomor = d.sjd_sj_nomor
+       WHERE h.sj_approve <> 2 AND d.sjd_spk_nomor IN (?)
+       GROUP BY d.sjd_spk_nomor`,
+      [targets],
+    );
+    for (const r of sj) {
+      const so = indukDari[key(r.Nomor)] || key(r.Nomor);
+      kirim[so] = (kirim[so] || 0) + Number(r.total);
+    }
   }
 
-  return { where, params };
-};
+  const master = rows
+    .map((r) => ({
+      ...r,
+      Kirim: kirim[key(r.Nomor)] || 0,
+      Spk: (spkBySo[key(r.Nomor)] || []).join(", "),
+    }))
+    .filter((r) => {
+      if (status !== "1" && status !== "2") return true;
+      if (r.Jumlah === null) return false;
+      const kurang = Number(r.Jumlah) > r.Kirim;
+      return status === "1" ? kurang : !kurang;
+    });
 
-const buildMasterSelect = (canLihatCus) => {
-  const custCol = canLihatCus
-    ? "c.cus_nama AS NamaCustomer,"
-    : `"" AS NamaCustomer,`;
-  return `
-    SELECT
-      s.spk_nomor AS Nomor,
-      DATE_FORMAT(s.spk_tanggal, '%Y-%m-%d') AS Tanggal,
-      v.divisi AS Divisi,
-      ${custCol}
-      s.spk_nama AS Nama,
-      s.spk_ukuran AS Ukuran,
-      s.spk_jo_kode AS Jenis,
-      s.spk_jumlah AS Jumlah,
-      s.spk_prasj AS Prasj,
-      IFNULL(kirim.total, 0) AS Kirim,
-      DATE_FORMAT(s.spk_dateline, '%Y-%m-%d') AS Dateline,
-      s.spk_nomor_po AS NomorPO,
-      -- ⚠️ Kolom SPK: hanya diisi untuk SO format lama (sebelum
-      -- SPK_LEGACY_CUTOFF), diambil dari turunan SPK PPIC via
-      -- spk_so_ref. Untuk SO format baru (sesudah cutoff), kolom
-      -- ini sengaja dikosongkan — skema penomoran baru tidak lagi
-      -- punya turunan SPK PPIC terpisah dengan pola yang sama.
-      IFNULL(spkref.SpkNomor, '') AS Spk
-    FROM (
-      SELECT
-        spk_nomor, spk_tanggal, spk_divisi, spk_cus_kode, spk_nama, spk_ukuran,
-        spk_jo_kode, spk_jumlah, spk_prasj, spk_dateline,
-        spk_nomor_po, spk_perush_kode, spk_sal_kode, spk_aktif
-      FROM tspk
-      WHERE spk_is_so = 1 
-         OR (spk_is_so = 0 AND (spk_so_ref IS NULL OR spk_so_ref = ''))
-      UNION ALL
-      SELECT
-        so_nomor AS spk_nomor, so_tanggal AS spk_tanggal, so_divisi AS spk_divisi,
-        so_cus_kode AS spk_cus_kode, so_nama AS spk_nama, so_ukuran AS spk_ukuran,
-        so_jo_kode AS spk_jo_kode, so_jumlah AS spk_jumlah, 0 AS spk_prasj,
-        so_dateline AS spk_dateline,
-        so_nomor_po AS spk_nomor_po, so_perush_kode AS spk_perush_kode,
-        so_sal_kode AS spk_sal_kode, so_aktif AS spk_aktif
-      FROM tsalesorder
-    ) s
-    INNER JOIN tcustomer c ON s.spk_cus_kode = c.cus_kode
-    LEFT JOIN tdivisi v ON v.kode = s.spk_divisi
-    LEFT JOIN (
-      SELECT 
-        IFNULL(NULLIF(ppic.spk_so_ref, ''), d.sjd_spk_nomor) AS SoNomor, 
-        SUM(d.sjd_jumlah) AS total
-      FROM tsj_dtl d
-      INNER JOIN tsj_hdr h ON h.sj_nomor = d.sjd_sj_nomor
-      LEFT JOIN tspk ppic ON ppic.spk_nomor = d.sjd_spk_nomor AND ppic.spk_is_so = 0
-      WHERE h.sj_approve <> 2
-      GROUP BY IFNULL(NULLIF(ppic.spk_so_ref, ''), d.sjd_spk_nomor)
-    ) kirim ON kirim.SoNomor = s.spk_nomor
-    -- ⚠️ BARU: turunan SPK PPIC lama (format sebelum migrasi),
-    -- dipetakan dari spk_so_ref sama seperti join "kirim" di atas.
-    -- 1 SO idealnya cuma punya 1 turunan; GROUP_CONCAT sebagai
-    -- pengaman kalau ada lebih dari 1.
-    LEFT JOIN (
-      SELECT ppic.spk_so_ref AS SoNomor,
-        GROUP_CONCAT(ppic.spk_nomor SEPARATOR ', ') AS SpkNomor
-      FROM tspk ppic
-      WHERE ppic.spk_is_so = 0
-      GROUP BY ppic.spk_so_ref
-    ) spkref ON spkref.SoNomor = s.spk_nomor
-  `;
+  return { master, ppicToSo, ppicNomorList };
 };
 
 // ─────────────────────────────────────────────────────────
 // BROWSE — buat tabel di layar (master doang, tanpa detail)
 // ─────────────────────────────────────────────────────────
-const getBrowseList = async (query, canLihatCus = false) => {
-  const { where, params } = buildMasterWhere(query);
-  const sql = `${buildMasterSelect(canLihatCus)} ${where} ORDER BY s.spk_tanggal`;
-  const [rows] = await db.query(sql, params);
-  return rows;
-};
+const getBrowseList = async (query, canLihatCus = false) =>
+  (await fetchMaster(query, canLihatCus)).master;
 
 // ─────────────────────────────────────────────────────────
 // Ambil peta SO Nomor -> SPK PPIC turunan(nya). SJ mereferensikan
@@ -162,22 +144,16 @@ const getPpicMapForSoList = async (soNomorList) => {
 // sekaligus dalam 1 request biar gak N+1 query per baris SO.
 // ─────────────────────────────────────────────────────────
 const getExportData = async (query, canLihatCus = false) => {
-  const { where, params } = buildMasterWhere(query);
-  const masterSql = `${buildMasterSelect(canLihatCus)} ${where} ORDER BY s.spk_tanggal`;
-  const [master] = await db.query(masterSql, params);
+  const { master, ppicToSo, ppicNomorList } = await fetchMaster(
+    query,
+    canLihatCus,
+  );
 
   if (master.length === 0) {
     return { master: [], sjDetails: [], invDetails: [] };
   }
 
   const nomorList = master.map((m) => m.Nomor);
-
-  // ⚠️ FIX: SJ join sekarang lewat SPK PPIC turunan (spk_so_ref),
-  // bukan match langsung ke nomor SO seperti kode lama. Hack
-  // MID(...)=MID(...) yang dulu jadi cross-check "kira-kira" sudah
-  // tidak diperlukan — join sekarang presisi via relasi terstruktur.
-  const { ppicToSo, ppicNomorList } = await getPpicMapForSoList(nomorList);
-
   const targetNomorList = Array.from(new Set([...nomorList, ...ppicNomorList]));
 
   let sjDetails = [];

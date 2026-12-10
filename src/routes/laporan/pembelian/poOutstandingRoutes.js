@@ -14,4 +14,11 @@ router.get(
   controller.getPoOutstanding,
 );
 
+router.get(
+  "/detail",
+  verifyToken,
+  checkPermission(975, "view"),
+  controller.getPoOutstandingDetail,
+);
+
 module.exports = router;

@@ -1545,6 +1545,7 @@ const submitRealisasiBedaBahanOtorisasi = async (
 };
 
 module.exports = {
+  APPROVER_PLAFON,
   refreshSoAktif,
   getApprovalPiutangMaster,
   getPengajuanByCustomer,

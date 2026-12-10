@@ -6,9 +6,11 @@ const tutupBukuService = require("../tutupBukuService");
 // Format: MP/NNNNN/YYYY
 // max(mid(mph_nomor,4,5)) per tahun
 // ─────────────────────────────────────────────────────────
-const generateNomor = async (tanggal) => {
+const LOCK_NOMOR = "mutasi_produksi_nomor";
+
+const generateNomor = async (tanggal, conn = db) => {
   const tahun = new Date(tanggal).getFullYear();
-  const [[row]] = await db.query(
+  const [[row]] = await conn.query(
     `SELECT IFNULL(MAX(CAST(MID(mph_nomor, 4, 5) AS UNSIGNED)), 0) AS max_val
      FROM tmutasiproduksi_hdr
      WHERE RIGHT(mph_nomor, 4) = ?`,
@@ -1226,12 +1228,36 @@ const getById = async (nomor) => {
   };
 };
 
+const cekBolehUbah = async (nomor) => {
+  const [[hdr]] = await db.query(
+    `SELECT mph_tanggal FROM tmutasiproduksi_hdr WHERE mph_nomor = ?`,
+    [nomor],
+  );
+  if (!hdr) throw new Error("Data tidak ditemukan.");
+
+  const batasManual =
+    await tutupBukuService.getManualTutupBuku("MUTASI PRODUKSI");
+  const batas = batasManual || (await tutupBukuService.getTanggalTutupBuku());
+  if (!(new Date(hdr.mph_tanggal) < batas)) return;
+
+  const [[pin]] = await db.query(
+    `SELECT pin_acc, pin_dipakai FROM tspk_pin5
+     WHERE pin_trs = 'MUTASI PRODUKSI' AND pin_nomor = ?
+     ORDER BY pin_urut DESC LIMIT 1`,
+    [nomor],
+  );
+  if (!pin || pin.pin_acc !== "Y" || pin.pin_dipakai !== "")
+    throw new Error(
+      "Transaksi sudah diclose. Silahkan minta approve untuk menyimpan.",
+    );
+};
+
 // ─────────────────────────────────────────────────────────
 // SAVE (simpandata Delphi)
 // Insert/Update header + delete+insert detail
 // xminta5='ACC' → update pin_dipakai='Y'
 // ─────────────────────────────────────────────────────────
-const save = async (data, userKode, isNewMode) => {
+const save = async (data, userKode, isNewMode, sebelumCommit) => {
   // Sanitasi field NOT NULL
   data.SupplierKain = data.SupplierKain || "";
   data.SupKode = data.SupKode || "";
@@ -1303,14 +1329,36 @@ const save = async (data, userKode, isNewMode) => {
   // hormati nilai dari frontend kalau sudah terisi, isi dari detail hanya saat 0
   const jumlahHeader = Number(Jumlah) > 0 ? Number(Jumlah) : jumlahDetail;
 
+  if (isNewMode) {
+    const hariIni = new Date().toLocaleDateString("en-CA", {
+      timeZone: "Asia/Jakarta",
+    });
+    if (String(Tanggal).slice(0, 10) > hariIni)
+      throw new Error("Tanggal tidak boleh maju.");
+    if (!GdgAsal || !GdgTujuan || GdgAsal === GdgTujuan)
+      throw new Error("Gudang asal/tujuan belum benar.");
+    if (!validDetail.length) throw new Error("Detail bahan harus diisi.");
+    const pesanPending = await cekPendingSpk(NomorSpk, GdgAsal);
+    if (pesanPending) throw new Error(pesanPending);
+  } else {
+    await cekBolehUbah(data.Nomor);
+  }
+
   const conn = await db.getConnection();
+  let adaKunci = false;
   try {
     await conn.beginTransaction();
 
     let nomor = isNewMode ? null : data.Nomor;
 
     if (isNewMode) {
-      nomor = await generateNomor(Tanggal);
+      const [[kunci]] = await conn.query("SELECT GET_LOCK(?, 10) AS ok", [
+        LOCK_NOMOR,
+      ]);
+      if (Number(kunci.ok) !== 1)
+        throw new Error("Penomoran sedang dipakai. Silakan simpan ulang.");
+      adaKunci = true;
+      nomor = await generateNomor(Tanggal, conn);
       await conn.query(
         `INSERT INTO tmutasiproduksi_hdr
            (MPH_nomor, MPH_tanggal, mph_cab, MPH_keterangan, MPH_SPK_nomor,
@@ -1452,12 +1500,17 @@ const save = async (data, userKode, isNewMode) => {
       );
     }
 
+    // Pekerjaan tambahan yang harus satu transaksi dengan simpan mutasi
+    if (sebelumCommit) await sebelumCommit(conn, nomor);
+
     await conn.commit();
     return nomor;
   } catch (err) {
     await conn.rollback();
     throw err;
   } finally {
+    if (adaKunci)
+      await conn.query("SELECT RELEASE_LOCK(?)", [LOCK_NOMOR]).catch(() => {});
     conn.release();
   }
 };

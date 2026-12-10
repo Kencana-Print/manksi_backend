@@ -11,12 +11,14 @@ const searchSpk = async (req, res) => {
       cusKode = "",
       perushKode = "",
       divisi = "",
+      cab = "",
     } = req.query;
 
     const data = await lookupService.searchSpk(q, page, limit, filterMode, {
       cusKode,
       perushKode,
       divisi,
+      cab,
     });
     res.status(200).json({ success: true, data });
   } catch (error) {
@@ -796,8 +798,12 @@ const getMkbDetail = async (req, res) => {
 
 const searchKaryawan = async (req, res) => {
   try {
-    const { q, page, limit } = req.query;
-    const data = await lookupService.searchKaryawan(q, page, limit);
+    const { q, page, limit, jabatan, pabrik, bagian } = req.query;
+    const data = await lookupService.searchKaryawan(q, page, limit, {
+      jabatan,
+      pabrik,
+      bagian,
+    });
     res.status(200).json({ success: true, data });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });

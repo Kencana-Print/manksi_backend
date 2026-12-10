@@ -181,10 +181,9 @@ const inputPlanningSpkRoutes = require("./routes/garmen/inputPlanningSpkRoutes")
 const inputPlanningSpkFormRoutes = require("./routes/garmen/inputPlanningSpkFormRoutes");
 const planningPerTanggalRoutes = require("./routes/garmen/planningPerTanggalRoutes");
 const planSpkVsRealisasiRoutes = require("./routes/garmen/planSpkVsRealisasiRoutes");
-
 const mutasiProduksiRoutes = require("./routes/garmen/mutasiProduksiRoutes");
 const mutasiProduksiFormRoutes = require("./routes/garmen/mutasiProduksiFormRoutes");
-
+const praLhkSewingRoutes = require("./routes/garmen/praLhkSewingRoutes");
 const pemakaianObatRoutes = require("./routes/garmen/pemakaianObatRoutes");
 const pemakaianObatFormRoutes = require("./routes/garmen/pemakaianObatFormRoutes");
 const soDtfRoutes = require("./routes/garmen/soDtfRoutes");
@@ -445,6 +444,7 @@ const notulensiMeetingFormRoutes = require("./routes/tools/notulensiMeetingFormR
 const memoInternalRoutes = require("./routes/tools/memoInternalRoutes");
 
 const versionRoutes = require("./routes/system/versionRoutes");
+const appMobileRoutes = require("./routes/system/appMobileRoutes");
 const settingHargaBahanRoutes = require("./routes/pembelian/settingHargaBahanRoutes");
 
 // ==========================================
@@ -864,10 +864,9 @@ app.use(
   "/api/garmen/planning-per-spk/plan-vs-realisasi",
   planSpkVsRealisasiRoutes,
 );
-
 app.use("/api/garmen/mutasi-produksi", mutasiProduksiRoutes);
 app.use("/api/garmen/mutasi-produksi-form", mutasiProduksiFormRoutes);
-
+app.use("/api/garmen/pra-lhk-sewing", praLhkSewingRoutes);
 app.use("/api/garmen/pemakaian-obat", pemakaianObatRoutes);
 app.use("/api/garmen/pemakaian-obat/form", pemakaianObatFormRoutes);
 app.use("/api/garmen/dtf/so-dtf", soDtfRoutes);
@@ -1253,6 +1252,7 @@ app.use("/api/tools/notulensi-meeting-form", notulensiMeetingFormRoutes);
 app.use("/api/tools/memo-internal", memoInternalRoutes);
 
 app.use("/api/system/version", versionRoutes);
+app.use("/api/mobile/update", appMobileRoutes);
 
 // ── MMT LHK Routes ──
 app.use("/api/mmt/lhk/mesin-cetak", mmtLhkMesinCetakRoutes);
@@ -1567,6 +1567,7 @@ const PORT = process.env.PORT || 3088;
 httpServer.listen(PORT, () => {
   console.log(`Server Manksi running on port ${PORT}`);
 });
+require("./services/tools/notifikasiService").mulaiPengirim();
 
 // ── Scheduler Komitmen Kirim Kaosan ──
 const cron = require("node-cron");
