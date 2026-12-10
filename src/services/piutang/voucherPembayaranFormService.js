@@ -804,7 +804,7 @@ const getNotaDetail = async (
              ), 0) AS SudahDibayar
       FROM tpoexternal_hdr h
       WHERE h.poe_nomor = ?`;
-  } else if (prefix === "POJ" || resolvedType === "POJ") {
+  } else if (prefix === "PJM" || resolvedType === "POJ") {
     sql = `
       SELECT 'POJ' AS Tipe, h.poe_nomor AS Nomor,
              DATE_FORMAT(h.poe_tanggal, '%Y-%m-%d') AS Tanggal,

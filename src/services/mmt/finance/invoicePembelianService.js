@@ -121,7 +121,8 @@ exports.getInvoicePembelianData = async (startDate, endDate) => {
                 (
                     SELECT IFNULL(SUM(
                         CASE 
-                            WHEN b2.brg_satuan_harga = 'M2' THEN (d2.invpd_jumlah * (b2.brg_panjang * b2.brg_lebar) * d2.invpd_harga)
+                            WHEN UPPER(TRIM(IFNULL(b2.brg_satuan_harga, ''))) = 'M2'
+                                THEN (d2.invpd_jumlah * b2.brg_panjang * b2.brg_lebar * d2.invpd_harga)
                             ELSE (d2.invpd_jumlah * d2.invpd_harga)
                         END
                     ), 0)
@@ -149,12 +150,13 @@ exports.getInvoicePembelianData = async (startDate, endDate) => {
                 d.invpd_brg_kode AS Kode,
                 d.invpd_brg_nama AS Nama,
                 d.invpd_satuan AS Satuan,
-                b.brg_satuan_harga AS SatuanHarga,
-                (b.brg_panjang * b.brg_lebar) AS M2,
+                UPPER(TRIM(IFNULL(b.brg_satuan_harga, ''))) AS SatuanHarga,
+                b.brg_panjang * b.brg_lebar AS M2,
                 d.invpd_jumlah AS Jumlah,
                 d.invpd_harga AS Harga,
                 CASE 
-                    WHEN b.brg_satuan_harga = 'M2' THEN (d.invpd_jumlah * (b.brg_panjang * b.brg_lebar) * d.invpd_harga)
+                    WHEN UPPER(TRIM(IFNULL(b.brg_satuan_harga, ''))) = 'M2'
+                        THEN (d.invpd_jumlah * b.brg_panjang * b.brg_lebar * d.invpd_harga)
                     ELSE (d.invpd_jumlah * d.invpd_harga)
                 END AS SubTotal
             FROM tinvp_dtl d
@@ -247,7 +249,7 @@ exports.saveInvoicePembelian = async (data, nomorToEdit, userLogin) => {
         await connection.query('DELETE FROM tinvp_dtl WHERE invpd_inv_nomor = ?', [currentNomor]);
 
         if (data.detail && data.detail.length > 0) {
-            const detailValues = data.detail.map((d, index) => ([
+            const detailValues = data.detail.map((d, index) => [
                 currentNomor, 
                 data.inv_rekening, 
                 d.kode_barang || '',    // Menyesuaikan payload frontend
@@ -255,8 +257,8 @@ exports.saveInvoicePembelian = async (data, nomorToEdit, userLogin) => {
                 d.satuan || '',         // Menyesuaikan payload frontend
                 d.invd_jumlah || 0,
                 d.invd_harga || 0, 
-                index + 1
-            ]));
+                index + 1,
+            ]);
 
             const sqlDetail = `
                 INSERT INTO tinvp_dtl
@@ -337,10 +339,11 @@ exports.getInvoicePembelianForPrint = async (nomor) => {
                 d.invpd_satuan AS Satuan,
                 d.invpd_jumlah AS Qty,
                 d.invpd_harga AS Harga,
-                b.brg_satuan_harga AS SatuanHarga,
-                (b.brg_panjang * b.brg_lebar) AS LuasM2,
+                UPPER(TRIM(IFNULL(b.brg_satuan_harga, ''))) AS SatuanHarga,
+                b.brg_panjang * b.brg_lebar AS LuasM2,
                 CASE 
-                    WHEN b.brg_satuan_harga = 'M2' THEN (d.invpd_jumlah * (b.brg_panjang * b.brg_lebar) * d.invpd_harga)
+                    WHEN UPPER(TRIM(IFNULL(b.brg_satuan_harga, ''))) = 'M2'
+                        THEN (d.invpd_jumlah * b.brg_panjang * b.brg_lebar * d.invpd_harga)
                     ELSE (d.invpd_jumlah * d.invpd_harga)
                 END AS SubTotalItem
             FROM tinvp_dtl d

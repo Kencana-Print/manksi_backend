@@ -1,5 +1,9 @@
 const express = require("express");
 const router = express.Router();
+const { verifyToken: _vt } = require("../../middleware/authMiddleware");
+const { batasCabangIzin } = require("../../middleware/cabangScope");
+// Cabang P05 memakai jalur PO Bahan MMT; user non-HQ P05 tidak boleh ke sini.
+router.use(_vt, batasCabangIzin((c) => c !== "P05"));
 const poBahanController = require("../../controllers/pembelian/poBahanController");
 const {
   verifyToken,

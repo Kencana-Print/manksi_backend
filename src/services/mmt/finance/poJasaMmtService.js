@@ -1,6 +1,7 @@
 // backend/src/services/mmt/finance/poJasaMmtService.js
 const pool = require("../../../config/database");
 const tutupBukuService = require("../../tutupBukuService");
+const { bolehLihatRekening } = require("../../master/supplierService");
 
 const PIN_TRS = "PO JASA MMT";
 
@@ -34,12 +35,17 @@ const getPoJasaBrowse = async (startDate, endDate, userCab) => {
         FROM tspk_pin5 
         WHERE pin_trs = "PO JASA MMT" AND pin_nomor = x.Nomor 
         ORDER BY pin_urut DESC LIMIT 1
-      ), "") AS Ngedit
+      ), "") AS Ngedit,
+      IFNULL((
+        SELECT 'Y' FROM tspk_pin5
+        WHERE pin_acc = '' AND pin_trs = 'PO JASA MMT HAPUS' AND pin_nomor = x.Nomor
+        ORDER BY pin_urut DESC LIMIT 1
+      ), '') AS hapus
     FROM (
       SELECT 
         h.poe_nomor AS Nomor, h.poe_tanggal AS Tanggal, h.poe_dateline AS DateLinePO,
         h.poe_cab AS Cab, h.poe_spk_nomor AS SPK, s.spk_nama AS NamaSPK,
-        h.poe_sup AS KdSup, u.Sup_nama AS Supplier, h.poe_jumlah AS QtyPO,
+        h.poe_sup AS KdSup, IFNULL(u.Sup_nama, h.poe_sup) AS Supplier, h.poe_jumlah AS QtyPO,
         (SELECT IFNULL(SUM(hh.bpe_jumlah), 0) FROM tbpbpoexternal_hdr hh WHERE hh.bpe_po = h.poe_nomor) AS QtyBPB,
         h.poe_bahansendiri AS BahanSendiri,
         IFNULL(h.poe_potongan_bahan, 0) AS PotonganBahan,
@@ -80,6 +86,7 @@ const deletePoJasa = async (nomor, userCab) => {
 
     const [rows] = await connection.query(
       `SELECT poe_tanggal, poe_status, poe_cab,
+        DATE_FORMAT(date_create, '%Y-%m-%d') AS tgl_create,
         (SELECT IFNULL(SUM(bpe_jumlah), 0) FROM tbpbpoexternal_hdr WHERE bpe_po = poe_nomor) as QtyBPB,
         (SELECT IFNULL(SUM(voud_total), 0) FROM tvoucher_dtl WHERE voud_nota = poe_nomor) as Voucher
        FROM tpojasa_mmt_hdr WHERE poe_nomor = ?`,
@@ -95,6 +102,15 @@ const deletePoJasa = async (nomor, userCab) => {
 
     if (await tutupBukuService.isPeriodeTutup(data.poe_tanggal, PIN_TRS)) {
       throw new Error("Transaksi tsb sudah close periode. Tidak bisa dihapus.");
+    }
+
+    // Sama dengan PO Jasa garmen: hapus langsung hanya bila dibuat hari ini (WIB).
+    const d = new Date(
+      new Date().toLocaleString("en-US", { timeZone: "Asia/Jakarta" }),
+    );
+    const todayWIB = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    if (data.tgl_create !== todayWIB) {
+      throw new Error("Perlu Pengajuan Hapus Data.");
     }
 
     if (data.poe_status !== "OPEN") {
@@ -124,6 +140,57 @@ const deletePoJasa = async (nomor, userCab) => {
 };
 
 /**
+ * Pengajuan Penghapusan Data (PIN) — sama dengan PO Jasa garmen, pin_trs "PO JASA MMT HAPUS"
+ */
+const pengajuanHapus = async (nomor, tanggal, keterangan, alasan, userKode) => {
+  const [[lastPin]] = await pool.query(
+    `SELECT pin_urut FROM tspk_pin5
+     WHERE pin_trs = 'PO JASA MMT HAPUS' AND pin_acc = '' AND pin_nomor = ?`,
+    [nomor],
+  );
+  const urut = lastPin ? lastPin.pin_urut : 1;
+
+  await pool.query(
+    `INSERT INTO tspk_pin5
+       (pin_trs, pin_nomor, pin_urut, pin_tgl_trs, pin_ket, pin_jenis,
+        pin_tgl_minta, pin_user_minta, pin_alasan)
+     VALUES ('PO JASA MMT HAPUS', ?, ?, ?, ?, 'HAPUS', NOW(), ?, ?)
+     ON DUPLICATE KEY UPDATE
+       pin_tgl_trs = ?, pin_ket = ?,
+       pin_acc = '', pin_tgl_minta = NOW(),
+       pin_user_minta = ?, pin_alasan = ?`,
+    [nomor, urut, tanggal, keterangan || "", userKode, alasan,
+     tanggal, keterangan || "", userKode, alasan],
+  );
+  return urut;
+};
+
+/**
+ * Export detail: satu baris per item kerja per PO, dalam rentang tanggal
+ */
+const getExportDetail = async (startDate, endDate, userCab) => {
+  const params = [startDate, endDate];
+  const [rows] = await pool.query(
+    `SELECT h.poe_nomor AS Nomor, h.poe_cab AS Cab, h.poe_tanggal AS Tanggal,
+            IFNULL(u.Sup_nama, h.poe_sup) AS Supplier,
+            h.poe_spk_nomor AS SPK, s.spk_nama AS NamaSPK,
+            d.poeb_nama AS Item, d.poeb_satuan AS Satuan,
+            d.poeb_est_pakai AS Basis, d.poeb_harga AS Tarif,
+            d.poeb_qty_keluar AS Output, d.poeb_potongan AS Upah
+     FROM tpojasa_mmt_hdr h
+     JOIN tpojasa_mmt_dtl_bahan d ON d.poeb_nomor = h.poe_nomor AND d.poeb_ket = 'KERJA'
+     LEFT JOIN tspk s ON s.spk_nomor = h.poe_spk_nomor
+     LEFT JOIN tsupplier u ON u.Sup_kode = h.poe_sup
+     WHERE h.poe_tanggal >= ? AND h.poe_tanggal <= ?
+       AND h.poe_cab IN ('P02', 'P04', 'P05', 'MT1')
+       ${userCab ? "AND h.poe_cab = ?" : ""}
+     ORDER BY h.poe_nomor DESC, d.poeb_nourut`,
+    userCab ? [...params, userCab] : params,
+  );
+  return rows;
+};
+
+/**
  * Pengajuan Perubahan Data (PIN)
  */
 const ajukanPerubahan = async (nomor, alasan, currentUser) => {
@@ -149,9 +216,10 @@ const ajukanPerubahan = async (nomor, alasan, currentUser) => {
 
   const sql = `
     INSERT INTO tspk_pin5 
-    (pin_trs, pin_nomor, pin_urut, pin_tgl_trs, pin_ket, pin_tgl_minta, pin_user_minta, pin_alasan)
-    VALUES ("PO JASA MMT", ?, ?, ?, ?, NOW(), ?, ?)
-    ON DUPLICATE KEY UPDATE 
+    (pin_trs, pin_nomor, pin_urut, pin_tgl_trs, pin_ket, pin_jenis, pin_tgl_minta, pin_user_minta, pin_alasan)
+    VALUES ("PO JASA MMT", ?, ?, ?, ?, 'UBAH', NOW(), ?, ?)
+    ON DUPLICATE KEY UPDATE
+    pin_tgl_trs=VALUES(pin_tgl_trs), pin_ket=VALUES(pin_ket),
     pin_acc="", pin_tgl_minta=NOW(), pin_user_minta=VALUES(pin_user_minta), pin_alasan=VALUES(pin_alasan)
   `;
 
@@ -273,8 +341,38 @@ const getSudahTerima = async (noPo) => {
   return rows[0].totalTerima;
 };
 
+// Satuan dasar upah: M2 (panjang x lebar SPK), PCS (per lembar) atau TITIK (mata ayam).
+const SATUAN_KERJA = ["M2", "PCS", "TITIK"];
+const KET_KERJA = "KERJA"; // penanda baris kerja di tpojasa_mmt_dtl_bahan
+const KET_KOMPONEN = "KOMPONEN"; // penanda baris komponen kwitansi
+const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+const normSatuanKerja = (v) => {
+  const s = String(v ?? "").trim().toUpperCase();
+  return SATUAN_KERJA.includes(s) ? s : "";
+};
+
+// upah = output (lembar) x basis x tarif. Basis: M2 -> P x L, TITIK -> jumlah titik, PCS -> 1.
+const hitungUpahKerja = ({ satuan, panjang, lebar, titik, tarif, output }) => {
+  const s = normSatuanKerja(satuan);
+  const basis =
+    s === "M2"
+      ? (Number(panjang) || 0) * (Number(lebar) || 0)
+      : s === "TITIK"
+        ? Number(titik) || 0
+        : 1;
+  return { basis, upah: round2((Number(output) || 0) * basis * (Number(tarif) || 0)) };
+};
+
+// Sama dengan ROUNDUP(total, -2) di Excel.
+const bulatkanRatusan = (n) => Math.ceil(round2(n) / 100) * 100;
+
 /**
- * Simpan / Ubah PO Jasa MMT (tpojasa_mmt_*)
+ * Simpan / Ubah PO Jasa MMT. Satu PO satu SPK (poe_spk_nomor).
+ * Baris kerja dan komponen disimpan di tpojasa_mmt_dtl_bahan, dibedakan lewat poeb_ket:
+ *   KERJA    : poeb_nama=jenis, poeb_satuan=M2/PCS/TITIK, poeb_est_pakai=basis,
+ *              poeb_qty_keluar=output (lembar), poeb_harga=tarif, poeb_potongan=upah
+ *   KOMPONEN : poeb_nama=nama, poeb_satuan=satuan, poeb_qty_keluar=banyaknya
+ * Total dihitung ulang di server.
  */
 const savePoJasa = async (payload, currentUser) => {
   const connection = await pool.getConnection();
@@ -283,11 +381,33 @@ const savePoJasa = async (payload, currentUser) => {
 
     const userAktif = currentUser || payload.currentUser || "SYSTEM";
     let nomorPo = payload.poe_nomor;
-    const isEditMode = Boolean(payload.isEditMode);
-    const isNewMode = !isEditMode || !nomorPo || nomorPo === "AUTO";
+    const isNewMode =
+      !payload.isEditMode || !nomorPo || nomorPo === "AUTO";
     let approvedPinUrut = 0;
 
-    // 1. Cek pembayaran voucher & Tutup Buku Sisi Server
+    if (!String(payload.poe_sup || "").trim()) {
+      throw new Error("Mitra / vendor wajib diisi.");
+    }
+    // Mitra boleh teks bebas (tanpa master supplier): nama tersimpan di poe_sup (varchar 30).
+    if (String(payload.poe_sup).trim().length > 30) {
+      throw new Error("Nama mitra maksimal 30 karakter.");
+    }
+    const spkNomor = String(payload.poe_spk_nomor || "").trim();
+    if (!spkNomor) throw new Error("Nomor SPK wajib diisi.");
+
+    // Panjang x lebar selalu dari master SPK
+    const [spkRows] = await connection.query(
+      `SELECT spk_panjang, spk_lebar FROM tspk WHERE spk_nomor = ?
+       UNION ALL
+       SELECT mspk_panjang, mspk_lebar FROM tmemospk WHERE mspk_nomor = ?
+       LIMIT 1`,
+      [spkNomor, spkNomor],
+    );
+    if (spkRows.length === 0) throw new Error(`SPK ${spkNomor} tidak ditemukan.`);
+    const panjang = Number(spkRows[0].spk_panjang) || 0;
+    const lebar = Number(spkRows[0].spk_lebar) || 0;
+
+    // 1. Cek voucher & tutup buku sisi server
     if (isNewMode) {
       if (await tutupBukuService.isPeriodeTutup(payload.poe_tanggal, PIN_TRS)) {
         throw new Error(
@@ -342,214 +462,121 @@ const savePoJasa = async (payload, currentUser) => {
       }
     }
 
-    // 2. Generate Nomor Otomatis POJ.<tahun><urut 5 digit>
+    // 2. Hitung ulang baris kerja di server
+    let totalUpah = 0;
+    let maxOutput = 0;
+    const rows = [];
+    let urut = 0;
+    for (const k of Array.isArray(payload.kerja) ? payload.kerja : []) {
+      const jenis = String(k.jenis || "").trim();
+      if (!jenis) continue;
+      const satuan = normSatuanKerja(k.satuan);
+      if (!satuan) {
+        throw new Error(`${jenis}: satuan harus M2, PCS, atau TITIK.`);
+      }
+      const output = Number(k.output) || 0;
+      const tarif = Number(k.tarif) || 0;
+      const { basis, upah } = hitungUpahKerja({
+        satuan,
+        panjang,
+        lebar,
+        titik: k.titik,
+        tarif,
+        output,
+      });
+      if (output > 0 && !(basis > 0)) {
+        throw new Error(
+          satuan === "M2"
+            ? `${jenis}: panjang x lebar SPK belum diisi.`
+            : `${jenis}: jumlah titik belum diisi.`,
+        );
+      }
+      if (output > 0 && !(tarif > 0)) {
+        throw new Error(`${jenis}: tarif belum diisi.`);
+      }
+      totalUpah += upah;
+      maxOutput = Math.max(maxOutput, output);
+      urut += 1;
+      rows.push([urut, "", jenis, satuan, round2(basis), output, 0, 0, round2(tarif), upah, KET_KERJA]);
+    }
+    totalUpah = round2(totalUpah);
+    if (!(totalUpah > 0)) {
+      throw new Error("Total upah masih 0. Isi output (lembar) dan tarif.");
+    }
+
+    for (const c of Array.isArray(payload.komponen) ? payload.komponen : []) {
+      const nama = String(c.nama || "").trim();
+      const qty = Number(c.qty) || 0;
+      if (!nama || !(qty > 0)) continue;
+      urut += 1;
+      rows.push([urut, "", nama, String(c.satuan || "").trim(), 0, qty, 0, 0, 0, 0, KET_KOMPONEN]);
+    }
+
+    // 3. Nomor otomatis PJM/<urut 5 digit>/<tahun>. Deret global (tanpa filter cabang)
+    // karena PK hanya poe_nomor; 3 huruf pertama dipakai voucher untuk menentukan tipe nota.
     if (isNewMode) {
       const currentYear = new Date(payload.poe_tanggal).getFullYear();
       const isTrial = process.env.DATA_MODE === "trial";
-      const prefix = isTrial ? `TRL.POJ.${currentYear}` : `POJ.${currentYear}`;
+      const prefix = isTrial ? "TRL.PJM/" : "PJM/";
+      const suffix = `/${currentYear}`;
 
       const [maxRows] = await connection.query(
-        `SELECT IFNULL(MAX(CAST(SUBSTRING(poe_nomor, ?) AS UNSIGNED)), 0) AS max_urut 
-         FROM tpojasa_mmt_hdr 
-         WHERE LEFT(poe_nomor, ?) = ? FOR UPDATE`,
-        [prefix.length + 1, prefix.length, prefix],
+        `SELECT IFNULL(MAX(CAST(SUBSTRING(poe_nomor, ?, 5) AS UNSIGNED)), 0) AS max_urut
+         FROM tpojasa_mmt_hdr
+         WHERE LEFT(poe_nomor, ?) = ? AND RIGHT(poe_nomor, ?) = ? FOR UPDATE`,
+        [prefix.length + 1, prefix.length, prefix, suffix.length, suffix],
       );
 
       const nextUrut = (Number(maxRows[0]?.max_urut) || 0) + 1;
-      nomorPo = `${prefix}${String(nextUrut).padStart(5, "0")}`;
+      nomorPo = `${prefix}${String(nextUrut).padStart(5, "0")}${suffix}`;
     }
 
-    // Hitung total potongan dan selisih bahan
-    const bahanArray = Array.isArray(payload.bahanList) ? payload.bahanList : [];
-    let totPotonganBahan = 0;
-    let totSelisihBahan = 0;
-    bahanArray.forEach((b) => {
-      const k = Number(b.qtyKeluar || b.poeb_qty_keluar || 0);
-      const m = Number(b.qtyKembali || b.poeb_qty_kembali || 0);
-      const diff = Math.max(0, k - m);
-      const harga = Number(b.hargaSatuan || b.poeb_harga || 0);
-      totSelisihBahan += diff;
-      totPotonganBahan += Math.round(diff * harga);
-    });
-
-    const totalHeader = Number(payload.poe_total) || 0;
-    const totalBersih = Math.max(0, totalHeader - totPotonganBahan);
-
-    // 3. UPSERT Header tpojasa_mmt_hdr
-    const sqlHeader = `
-      INSERT INTO tpojasa_mmt_hdr (
-        poe_nomor, poe_tanggal, poe_dateline, poe_spk_nomor, poe_cab, 
-        poe_sup, poe_ket, poe_finishing, poe_jumlah, poe_tarif, 
-        poe_total, poe_potongan_bahan, poe_total_bersih, poe_selisih_bahan,
-        poe_bahansendiri, poe_status, user_create, date_create,
-        poe_tipe_hitung
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OPEN', ?, NOW(), ?)
+    // 4. Header. poe_total = total upah, poe_total_bersih = hasil pembulatan ratusan.
+    const totalBulat = bulatkanRatusan(totalUpah);
+    await connection.query(
+      `INSERT INTO tpojasa_mmt_hdr (
+        poe_nomor, poe_tanggal, poe_dateline, poe_cab, poe_spk_nomor, poe_sup, poe_ket,
+        poe_jumlah, poe_total, poe_total_bersih, poe_bahansendiri, poe_status, user_create, date_create
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'N', 'OPEN', ?, NOW())
       ON DUPLICATE KEY UPDATE
         poe_tanggal = VALUES(poe_tanggal),
         poe_dateline = VALUES(poe_dateline),
-        poe_spk_nomor = VALUES(poe_spk_nomor),
         poe_cab = VALUES(poe_cab),
+        poe_spk_nomor = VALUES(poe_spk_nomor),
         poe_sup = VALUES(poe_sup),
         poe_ket = VALUES(poe_ket),
-        poe_finishing = VALUES(poe_finishing),
         poe_jumlah = VALUES(poe_jumlah),
-        poe_tarif = VALUES(poe_tarif),
         poe_total = VALUES(poe_total),
-        poe_potongan_bahan = VALUES(poe_potongan_bahan),
         poe_total_bersih = VALUES(poe_total_bersih),
-        poe_selisih_bahan = VALUES(poe_selisih_bahan),
-        poe_bahansendiri = VALUES(poe_bahansendiri),
-        poe_tipe_hitung = VALUES(poe_tipe_hitung),
         user_modified = ?,
-        date_modified = NOW()
-    `;
+        date_modified = NOW()`,
+      [
+        nomorPo,
+        payload.poe_tanggal,
+        payload.poe_dateline || payload.poe_tanggal,
+        payload.poe_cab || "P05",
+        spkNomor,
+        String(payload.poe_sup).trim(),
+        payload.poe_ket || "",
+        maxOutput,
+        totalUpah,
+        totalBulat,
+        userAktif,
+        userAktif,
+      ],
+    );
 
-    await connection.query(sqlHeader, [
-      nomorPo,
-      payload.poe_tanggal,
-      payload.poe_dateline,
-      payload.poe_spk_nomor,
-      payload.poe_cab || "P05",
-      payload.poe_sup || "",
-      payload.poe_ket || "",
-      payload.poe_finishing || "",
-      Number(payload.poe_jumlah) || 0,
-      Number(payload.poe_tarif) || 0,
-      totalHeader,
-      totPotonganBahan,
-      totalBersih,
-      totSelisihBahan,
-      payload.poe_bahansendiri || "Y",
-      userAktif,
-      payload.poe_tipe_hitung === "pcs" ? "pcs" : "meter",
-      userAktif,
-    ]);
-
-    // 4. Bersihkan detail lama
-    await connection.query("DELETE FROM tpojasa_mmt_dtl_alokasi WHERE poeda_nomor = ?", [nomorPo]);
-    await connection.query("DELETE FROM tpojasa_mmt_dtl2 WHERE poed2_nomor = ?", [nomorPo]);
-    await connection.query("DELETE FROM tpojasa_mmt_custom WHERE poed_nomor = ?", [nomorPo]);
+    // 5. Detail: hapus lalu isi ulang
     await connection.query("DELETE FROM tpojasa_mmt_dtl_bahan WHERE poeb_nomor = ?", [nomorPo]);
+    await connection.query(
+      `INSERT INTO tpojasa_mmt_dtl_bahan
+       (poeb_nomor, poeb_nourut, poeb_kode, poeb_nama, poeb_satuan, poeb_est_pakai,
+        poeb_qty_keluar, poeb_qty_kembali, poeb_selisih, poeb_harga, poeb_potongan, poeb_ket)
+       VALUES ?`,
+      [rows.map((r) => [nomorPo, ...r])],
+    );
 
-    // 5. Simpan Rincian Penggunaan Bahan (tpojasa_mmt_dtl_bahan)
-    if (bahanArray.length > 0) {
-      const validBahan = bahanArray.filter(
-        (b) => (b.nama || b.poeb_nama) && (b.nama || b.poeb_nama).trim() !== "",
-      );
-
-      if (validBahan.length > 0) {
-        const valuesBahan = validBahan.map((b, idx) => {
-          const keluar = Number(b.qtyKeluar || b.poeb_qty_keluar || 0);
-          const kembali = Number(b.qtyKembali || b.poeb_qty_kembali || 0);
-          const diff = Math.max(0, keluar - kembali);
-          const harga = Number(b.hargaSatuan || b.poeb_harga || 0);
-          const pot = Math.round(diff * harga);
-
-          return [
-            nomorPo,
-            idx + 1,
-            b.kode || b.poeb_kode || "",
-            (b.nama || b.poeb_nama || "").trim(),
-            b.satuan || b.poeb_satuan || "m²",
-            Number(b.estPakai || b.poeb_est_pakai || 0),
-            keluar,
-            kembali,
-            diff,
-            harga,
-            pot,
-            b.keterangan || b.poeb_ket || "",
-          ];
-        });
-
-        await connection.query(
-          `INSERT INTO tpojasa_mmt_dtl_bahan 
-           (poeb_nomor, poeb_nourut, poeb_kode, poeb_nama, poeb_satuan, 
-            poeb_est_pakai, poeb_qty_keluar, poeb_qty_kembali, poeb_selisih, 
-            poeb_harga, poeb_potongan, poeb_ket) 
-           VALUES ?`,
-          [valuesBahan],
-        );
-      }
-    }
-
-    // 6. Simpan Detail Alokasi Kota (tpojasa_mmt_dtl_alokasi)
-    if (Array.isArray(payload.alokasi) && payload.alokasi.length > 0) {
-      const validAlokasi = payload.alokasi.filter(
-        (item) =>
-          (item.alokasi === true || item.alokasi === "Y") &&
-          item.kota &&
-          item.kota.trim() !== "",
-      );
-
-      if (validAlokasi.length > 0) {
-        const valuesAlokasi = validAlokasi.map((item, index) => [
-          nomorPo,
-          item.kota.trim(),
-          Number(item.jumlah) || 0,
-          index + 1,
-        ]);
-
-        await connection.query(
-          `INSERT INTO tpojasa_mmt_dtl_alokasi 
-           (poeda_nomor, poeda_kota, poeda_jumlah, poeda_nourut) 
-           VALUES ?`,
-          [valuesAlokasi],
-        );
-      }
-    }
-
-    // 7. Simpan Detail DP (tpojasa_mmt_dtl2)
-    if (Array.isArray(payload.dp) && payload.dp.length > 0) {
-      const validDp = payload.dp.filter(
-        (item) => item.tanggal && Number(item.nominal) > 0,
-      );
-
-      if (validDp.length > 0) {
-        const valuesDp = validDp.map((item) => [
-          nomorPo,
-          item.tanggal,
-          Number(item.nominal) || 0,
-          item.akun || "",
-          item.link || "",
-        ]);
-
-        await connection.query(
-          `INSERT INTO tpojasa_mmt_dtl2 
-           (poed2_nomor, poed2_tanggal, poed2_nominal, poed2_akun, poed2_link) 
-           VALUES ?`,
-          [valuesDp],
-        );
-      }
-    }
-
-    // 8. Simpan Detail Custom Item (tpojasa_mmt_custom)
-    if (Array.isArray(payload.custom) && payload.custom.length > 0) {
-      const validCustom = payload.custom.filter(
-        (item) =>
-          item.nama && item.nama.trim() !== "" && Number(item.total) !== 0,
-      );
-
-      if (validCustom.length > 0) {
-        const valuesCustom = validCustom.map((item) => [
-          nomorPo,
-          item.nama.trim(),
-          Number(item.panjang) || 0,
-          Number(item.lebar) || 0,
-          Number(item.jumlah) || 0,
-          Number(item.harga) || 0,
-          Number(item.total) || 0,
-        ]);
-
-        await connection.query(
-          `INSERT INTO tpojasa_mmt_custom 
-           (poed_nomor, poed_nama, poed_panjang, poed_lebar, poed_jumlah, poed_harga, poed_total) 
-           VALUES ?`,
-          [valuesCustom],
-        );
-      }
-    }
-
-    // 9. Update Status Lock PIN Approval jika ACC
+    // 6. Tandai PIN approval sebagai terpakai
     const urutDipakai =
       approvedPinUrut ||
       (payload.xminta5 === "ACC" ? Number(payload.xurut5) || 0 : 0);
@@ -563,7 +590,7 @@ const savePoJasa = async (payload, currentUser) => {
     }
 
     await connection.commit();
-    return { success: true, nomor: nomorPo };
+    return { success: true, nomor: nomorPo, total: totalBulat };
   } catch (error) {
     await connection.rollback();
     console.error("Error pada savePoJasa Service:", error);
@@ -574,68 +601,70 @@ const savePoJasa = async (payload, currentUser) => {
 };
 
 /**
- * Detail PO Jasa berdasarkan Nomor (tpojasa_mmt_*)
+ * Detail PO Jasa MMT berdasarkan nomor
  */
-const getPoJasaById = async (nomorPo) => {
+const getPoJasaById = async (nomorPo, user) => {
   try {
-    const sqlHeader = `
-      SELECT h.*, 
-        s.spk_nama, s.spk_kain, s.spk_ukuran, s.spk_jumlah, s.spk_jo_kode, 
-        s.spk_divisi, s.spk_panjang, s.spk_lebar, s.spk_memo,
-        v.divisi, 
-        j.jo_nama,
-        u.Sup_nama, u.Sup_alamat, u.Sup_kota
-      FROM tpojasa_mmt_hdr h
-      LEFT JOIN tspk s ON s.spk_nomor = h.poe_spk_nomor
-      LEFT JOIN tdivisi v ON v.kode = s.spk_divisi
-      LEFT JOIN tjenisorder j ON j.jo_kode = s.spk_jo_kode
-      LEFT JOIN tsupplier u ON u.Sup_kode = h.poe_sup
-      WHERE h.poe_nomor = ?
-    `;
-    const [headerRows] = await pool.query(sqlHeader, [nomorPo]);
+    const [headerRows] = await pool.query(
+      `SELECT h.*,
+        COALESCE(s.spk_nama, m.mspk_nama) AS spk_nama,
+        COALESCE(s.spk_ukuran, m.mspk_ukuran) AS spk_ukuran,
+        COALESCE(s.spk_jumlah, m.mspk_jumlah) AS spk_jumlah,
+        COALESCE(s.spk_panjang, m.mspk_panjang) AS spk_panjang,
+        COALESCE(s.spk_lebar, m.mspk_lebar) AS spk_lebar,
+        COALESCE(s.spk_tanggal, m.mspk_tanggal) AS spk_tanggal,
+        IFNULL(u.Sup_nama, h.poe_sup) AS Sup_nama, u.sup_alamat, u.sup_kota
+       FROM tpojasa_mmt_hdr h
+       LEFT JOIN tspk s ON s.spk_nomor = h.poe_spk_nomor
+       LEFT JOIN tmemospk m ON m.mspk_nomor = h.poe_spk_nomor
+       LEFT JOIN tsupplier u ON u.Sup_kode = h.poe_sup
+       WHERE h.poe_nomor = ?`,
+      [nomorPo],
+    );
     if (headerRows.length === 0) return null;
 
-    const headerData = headerRows[0];
-
-    const [alokasiRows] = await pool.query(
-      `SELECT poeda_kota, poeda_jumlah 
-       FROM tpojasa_mmt_dtl_alokasi 
-       WHERE poeda_nomor = ? ORDER BY poeda_nourut`,
-      [nomorPo],
-    );
-
-    const [customRows] = await pool.query(
-      `SELECT poed_nama, poed_panjang, poed_lebar, poed_jumlah, poed_harga, poed_total 
-       FROM tpojasa_mmt_custom 
-       WHERE poed_nomor = ? ORDER BY poed_nourut`,
-      [nomorPo],
-    );
-
-    const [dpRows] = await pool.query(
-      `SELECT d.poed2_tanggal, d.poed2_nominal, d.poed2_akun, d.poed2_link, r.rek_nama
-       FROM tpojasa_mmt_dtl2 d
-       LEFT JOIN finance.trekening r ON r.rek_kode = d.poed2_akun
-       WHERE d.poed2_nomor = ? ORDER BY d.poed2_nomor`,
-      [nomorPo],
-    );
-
-    const [bahanRows] = await pool.query(
-      `SELECT poeb_kode, poeb_nama, poeb_satuan, poeb_est_pakai, 
-              poeb_qty_keluar, poeb_qty_kembali, poeb_selisih, 
+    const [detail] = await pool.query(
+      `SELECT poeb_nourut, poeb_nama, poeb_satuan, poeb_est_pakai, poeb_qty_keluar,
               poeb_harga, poeb_potongan, poeb_ket
-       FROM tpojasa_mmt_dtl_bahan 
-       WHERE poeb_nomor = ? ORDER BY poeb_nourut`,
+       FROM tpojasa_mmt_dtl_bahan WHERE poeb_nomor = ? ORDER BY poeb_nourut`,
       [nomorPo],
     );
 
-    return {
-      header: headerData,
-      alokasi: alokasiRows,
-      custom: customRows,
-      dp: dpRows,
-      bahanList: bahanRows,
-      bahan: bahanRows,
-    };
+    const kerja = detail
+      .filter((d) => d.poeb_ket === KET_KERJA)
+      .map((d) => ({
+        jenis: d.poeb_nama,
+        satuan: d.poeb_satuan,
+        basis: Number(d.poeb_est_pakai) || 0,
+        output: Number(d.poeb_qty_keluar) || 0,
+        tarif: Number(d.poeb_harga) || 0,
+        upah: Number(d.poeb_potongan) || 0,
+      }));
+    const komponen = detail
+      .filter((d) => d.poeb_ket === KET_KOMPONEN)
+      .map((d) => ({
+        nama: d.poeb_nama,
+        satuan: d.poeb_satuan,
+        qty: Number(d.poeb_qty_keluar) || 0,
+      }));
+
+    // Rekening mitra dari master (tsupplieritem), hanya untuk bagian yang berhak.
+    let rekening = [];
+    if (bolehLihatRekening(user)) {
+      const [rek] = await pool.query(
+        `SELECT supd_bank AS Bank, supd_rekening AS Rekening, supd_atasnama AS AtasNama
+         FROM tsupplieritem WHERE supd_kode = ? ORDER BY supd_rekening`,
+        [headerRows[0].poe_sup],
+      );
+      rekening = rek;
+    }
+
+    // Sama dengan PO Jasa garmen: FE memakai isClose untuk menentukan perlu pengajuan ubah.
+    const isClose = await tutupBukuService.isPeriodeTutup(
+      headerRows[0].poe_tanggal,
+      PIN_TRS,
+    );
+    return { header: headerRows[0], kerja, komponen, rekening, isClose };
   } catch (error) {
     console.error("Database Error (getPoJasaById):", error);
     throw error;
@@ -889,6 +918,8 @@ const syncSpk = async (nomorSpk) => {
 module.exports = {
   getPoJasaBrowse,
   deletePoJasa,
+  pengajuanHapus,
+  getExportDetail,
   ajukanPerubahan,
   getLookupPoForBpb,
   getPoDetailForBpb,
@@ -896,4 +927,6 @@ module.exports = {
   savePoJasa,
   getPoJasaById,
   syncSpk,
+  hitungUpahKerja,
+  bulatkanRatusan,
 };

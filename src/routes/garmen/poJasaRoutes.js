@@ -5,6 +5,17 @@ const {
   checkPermission,
 } = require("../../middleware/authMiddleware");
 const ctrl = require("../../controllers/garmen/poJasaController");
+const {
+  batasCabangQuery,
+  batasCabangBody,
+  batasCabangNomor,
+} = require("../../middleware/cabangScope");
+
+// Batas cabang: user non-HQ hanya boleh data cabangnya sendiri.
+const nomorReq = (r) =>
+  r.params?.nomor || r.query?.nomor || r.body?.nomor || r.body?.Nomor;
+const cabNomor = batasCabangNomor("tpojasa_hdr", "pojh_nomor", "pojh_cab", nomorReq);
+const cabBody = batasCabangBody((r) => r.body?.Cab);
 
 const MENU_ID = 102;
 
@@ -16,13 +27,13 @@ router.get("/lookup/gudang", verifyToken, ctrl.getGudangList);
 router.get(
   "/export",
   verifyToken,
-  checkPermission(MENU_ID, "view"),
+  checkPermission(MENU_ID, "view"), batasCabangQuery,
   ctrl.exportData,
 );
 router.get(
   "/export-detail",
   verifyToken,
-  checkPermission(MENU_ID, "view"),
+  checkPermission(MENU_ID, "view"), batasCabangQuery,
   ctrl.exportDetail,
 );
 
@@ -30,13 +41,13 @@ router.get(
 router.get(
   "/cetak/:nomor",
   verifyToken,
-  checkPermission(MENU_ID, "view"),
+  checkPermission(MENU_ID, "view"), cabNomor,
   ctrl.getDataCetak,
 );
 router.get(
   "/cetak-sj/:nomor",
   verifyToken,
-  checkPermission(MENU_ID, "view"),
+  checkPermission(MENU_ID, "view"), cabNomor,
   ctrl.getDataCetakSJ,
 );
 
@@ -44,7 +55,7 @@ router.get(
 router.get(
   "/detail-all",
   verifyToken,
-  checkPermission(MENU_ID, "view"),
+  checkPermission(MENU_ID, "view"), batasCabangQuery,
   ctrl.getBrowseDetail,
 );
 
@@ -52,13 +63,13 @@ router.get(
 router.post(
   "/pengajuan-ubah",
   verifyToken,
-  checkPermission(MENU_ID, "edit"),
+  checkPermission(MENU_ID, "edit"), cabNomor,
   ctrl.pengajuanUbah,
 );
 router.post(
   "/pengajuan-hapus",
   verifyToken,
-  checkPermission(MENU_ID, "delete"),
+  checkPermission(MENU_ID, "delete"), cabNomor,
   ctrl.pengajuanHapus,
 );
 
@@ -67,23 +78,38 @@ router.get(
   "/by-nomor",
   verifyToken,
   checkPermission(MENU_ID, "view"),
+  cabNomor,
   ctrl.getById,
 );
 router.put(
   "/by-nomor",
   verifyToken,
   checkPermission(MENU_ID, "edit"),
+  cabBody,
+  cabNomor,
   ctrl.update,
 );
 
 // ── BROWSE ────────────────────────────────────────────────────────────
-router.get("/", verifyToken, checkPermission(MENU_ID, "view"), ctrl.getBrowse);
-router.post("/", verifyToken, checkPermission(MENU_ID, "insert"), ctrl.save);
+router.get(
+  "/",
+  verifyToken,
+  checkPermission(MENU_ID, "view"),
+  batasCabangQuery,
+  ctrl.getBrowse,
+);
+router.post(
+  "/",
+  verifyToken,
+  checkPermission(MENU_ID, "insert"),
+  cabBody,
+  ctrl.save,
+);
 
 router.post(
   "/approve",
   verifyToken,
-  checkPermission(MENU_ID, "edit"),
+  checkPermission(MENU_ID, "edit"), cabNomor,
   ctrl.approveData,
 );
 
@@ -91,19 +117,21 @@ router.post(
 router.get(
   "/:nomor/detail",
   verifyToken,
-  checkPermission(MENU_ID, "view"),
+  checkPermission(MENU_ID, "view"), cabNomor,
   ctrl.getDetailByNomor,
 );
 router.get(
   "/:nomor",
   verifyToken,
   checkPermission(MENU_ID, "view"),
+  cabNomor,
   ctrl.getById,
 );
 router.delete(
   "/:nomor",
   verifyToken,
   checkPermission(MENU_ID, "delete"),
+  cabNomor,
   ctrl.deleteData,
 );
 
