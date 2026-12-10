@@ -60,7 +60,7 @@ const cariPerangkat = async (cfg) => {
      INNER JOIN tnotif_device d ON d.nd_user = h.hak_user_kode
      WHERE h.hak_men_id = ? AND h.hak_men_edit = 'Y'
        AND u.user_aktif = 0 AND u.user_tipe_akun = 'PRIBADI'
-       AND UPPER(h.hak_user_kode) NOT IN ('ADMIN', 'DEVELOPER')`,
+       AND UPPER(h.hak_user_kode) <> 'DEVELOPER'`,
     [cfg.menuId],
   );
   if (!cfg.approver) return rows;
