@@ -77,7 +77,12 @@ const kirim = async (baris) => {
   if (!cfg || !fcm) return "X";
 
   const perangkat = await cariPerangkat(cfg);
-  if (perangkat.length === 0) return "Y";
+  if (perangkat.length === 0) {
+    console.log(
+      `[notif] ${baris.nob_jenis} ${baris.nob_nomor}: tidak ada penerima`,
+    );
+    return "Y";
+  }
 
   const mati = [];
   for (let i = 0; i < perangkat.length; i += 500) {
@@ -95,6 +100,12 @@ const kirim = async (baris) => {
         nomor: baris.nob_nomor,
       },
       android: { priority: "high", notification: { channelId: "approval" } },
+    });
+    console.log(
+      `[notif] ${baris.nob_jenis} ${baris.nob_nomor}: berhasil ${res.successCount}, gagal ${res.failureCount}`,
+    );
+    res.responses.forEach((r) => {
+      if (!r.success) console.error("[notif] gagal kirim:", r.error?.code);
     });
     res.responses.forEach((r, idx) => {
       if (!r.success && TOKEN_MATI.includes(r.error?.code)) {
