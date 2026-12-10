@@ -444,6 +444,7 @@ const notulensiMeetingFormRoutes = require("./routes/tools/notulensiMeetingFormR
 const memoInternalRoutes = require("./routes/tools/memoInternalRoutes");
 
 const versionRoutes = require("./routes/system/versionRoutes");
+const appMobileRoutes = require("./routes/system/appMobileRoutes");
 const settingHargaBahanRoutes = require("./routes/pembelian/settingHargaBahanRoutes");
 
 // ==========================================
@@ -1251,6 +1252,7 @@ app.use("/api/tools/notulensi-meeting-form", notulensiMeetingFormRoutes);
 app.use("/api/tools/memo-internal", memoInternalRoutes);
 
 app.use("/api/system/version", versionRoutes);
+app.use("/api/mobile/update", appMobileRoutes);
 
 // ── MMT LHK Routes ──
 app.use("/api/mmt/lhk/mesin-cetak", mmtLhkMesinCetakRoutes);
