@@ -101,13 +101,17 @@ const getBrowse = async ({ tglAwal, tglAkhir }) => {
         ''
       ) AS Hari_Kerja,
       IFNULL(a.pd_noteubah, '') AS Keterangan_Ubah,
-      IFNULL(a.pd_notedriver, '') AS Keterangan_Driver
+      IFNULL(a.pd_notedriver, '') AS Keterangan_Driver,
+      IFNULL(a.pd_notebatal, '') AS Alasan_Batal,
+      IFNULL(DATE_FORMAT(a.pd_notedriver_time, '%Y-%m-%d %H:%i:%s'), '') AS Jam_Ket_Driver,
+      -- Tanggal kerja = hari ini (tanggal server WIB) -> tidak bisa diubah
+      IF(DATE(IFNULL(a.pd_tglkerja, a.pd_tanggal)) = ?, 1, 0) AS TglKerjaHariIni
     FROM bsmcabang.tpermintaandriver a
     WHERE a.pd_tanggal BETWEEN ? AND ?
     ORDER BY a.pd_nomor DESC
   `;
 
-  const [rows] = await pool.query(query, [tglAwal, tglAkhir]);
+  const [rows] = await pool.query(query, [getWIBDateStr(), tglAwal, tglAkhir]);
   return rows;
 };
 
@@ -148,10 +152,11 @@ const getById = async (nomor) => {
       pd_isclosed AS isClosed,
       pd_iscancel AS isCancel,
       IFNULL(pd_driver, '') AS driver,
-      IFNULL(pd_noteubah, '') AS noteUbah
+      IFNULL(pd_noteubah, '') AS noteUbah,
+      IF(DATE(IFNULL(pd_tglkerja, pd_tanggal)) = ?, 1, 0) AS tglKerjaHariIni
     FROM bsmcabang.tpermintaandriver
     WHERE pd_nomor = ?`,
-    [nomor],
+    [getWIBDateStr(), nomor],
   );
 
   if (!headerRows.length) {
@@ -327,7 +332,8 @@ const update = async (nomor, payload, userKode, isAdmin = false) => {
     // Cek apakah data ada, status pengerjaan, dan apakah sudah pernah diubah
     const [existing] = await conn.query(
       `SELECT pd_nomor, pd_userpeminta, pd_isclosed, pd_iscancel,
-              IFNULL(pd_noteubah, '') AS pd_noteubah
+              IFNULL(pd_noteubah, '') AS pd_noteubah,
+              DATE_FORMAT(IFNULL(pd_tglkerja, pd_tanggal), '%Y-%m-%d') AS tgl_kerja
        FROM bsmcabang.tpermintaandriver
        WHERE pd_nomor = ? FOR UPDATE`,
       [nomor],
@@ -339,6 +345,7 @@ const update = async (nomor, payload, userKode, isAdmin = false) => {
 
     // Aturan Ubah: hanya status pengerjaan "Belum" (pd_isclosed = 0)
     // dan belum pernah diubah (pd_noteubah kosong). Perubahan hanya boleh 1x.
+    // Tanggal kerja (pd_tglkerja) = hari ini juga tidak boleh diubah.
     const row = existing[0];
     const isClosed = Number(row.pd_isclosed ?? 0);
     if (isClosed === 1) {
@@ -359,6 +366,12 @@ const update = async (nomor, payload, userKode, isAdmin = false) => {
     if (String(row.pd_noteubah).trim() !== "") {
       throw new Error(
         "Permintaan driver ini sudah pernah diubah, tidak dapat diubah lagi.",
+      );
+    }
+    // Tanggal kerja = hari ini (tanggal server WIB) -> tidak boleh diubah
+    if (row.tgl_kerja === getWIBDateStr()) {
+      throw new Error(
+        "Tanggal kerja permintaan driver ini adalah hari ini, tidak dapat diubah.",
       );
     }
 
@@ -464,7 +477,16 @@ const update = async (nomor, payload, userKode, isAdmin = false) => {
 };
 
 // ── HAPUS / BATALKAN (DELETE) ──────────────────────────────────────────
-const deleteData = async (nomor, userKode, isAdmin = false) => {
+const deleteData = async (nomor, userKode, isAdmin = false, alasanBatal = "") => {
+  // Alasan Batal wajib diisi, maks 100 karakter (kolom pd_notebatal varchar(100))
+  const alasan = String(alasanBatal ?? "").trim();
+  if (!alasan) {
+    throw new Error("Alasan Batal wajib diisi.");
+  }
+  if (alasan.length > 100) {
+    throw new Error("Alasan Batal maksimal 100 karakter.");
+  }
+
   const [existing] = await pool.query(
     `SELECT pd_nomor, pd_userpeminta, pd_isclosed 
      FROM bsmcabang.tpermintaandriver 
@@ -507,10 +529,11 @@ const deleteData = async (nomor, userKode, isAdmin = false) => {
   // Update bersyarat: jika status berubah di antara cek & update
   // (mis. GA memproses), update tidak terjadi.
   const [result] = await pool.query(
-    `UPDATE bsmcabang.tpermintaandriver SET pd_isclosed = 4
+    `UPDATE bsmcabang.tpermintaandriver
+        SET pd_isclosed = 4, pd_notebatal = ?
      WHERE pd_nomor = ? AND IFNULL(pd_isclosed, 0) = 0
        AND UPPER(TRIM(pd_userpeminta)) = ?`,
-    [nomor, user],
+    [alasan, nomor, user],
   );
   if (!result.affectedRows) {
     throw new Error(
