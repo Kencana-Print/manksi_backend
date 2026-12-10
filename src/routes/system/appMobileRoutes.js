@@ -1,11 +1,10 @@
 const express = require("express");
 const router = express.Router();
 const controller = require("../../controllers/system/appMobileController");
-const { verifyToken } = require("../../middleware/authMiddleware");
 
-// Info versi tidak sensitif dan dipanggil sebelum login (sama seperti system/version).
+// Keduanya di balik mTLS (nginx menolak request tanpa sertifikat klien),
+// jadi tanpa token: update wajib harus bisa diunduh sebelum login.
 router.get("/versi", controller.getVersi);
-// APK berisi sertifikat klien mTLS: wajib token.
-router.get("/unduh", verifyToken, controller.unduh);
+router.get("/unduh", controller.unduh);
 
 module.exports = router;
