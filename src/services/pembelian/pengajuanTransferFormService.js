@@ -1206,19 +1206,19 @@ const pastikanNominalBkk = async (conn, klaim) => {
   const params = tanpaFilterAkun ? [idBkk] : [sumber, idBkk];
 
   const [jur] = await conn.query(
-    `SELECT jurd_jur_no AS bkk, SUM(jurd_kredit) AS nominal
-     FROM finance.tjurnalitem
+    `SELECT jurd_jur_no AS bkk, ROUND(SUM(jurd_kredit), 2) AS nominal
+      FROM finance.tjurnalitem
      WHERE jurd_nourut = 0 ${filterAkun} AND jurd_jur_no IN (?)
      GROUP BY jurd_jur_no`,
     params,
   );
   const peta = new Map(jur.map((r) => [r.bkk, Number(r.nominal)]));
   const beda = dtl
-    .filter(
-      (d) =>
-        Math.abs((peta.get(d.kkd_jur_no) ?? -1) - Number(d.kkd_nominal)) >
-        0.005,
-    )
+    .filter((d) => {
+      const jurnal = peta.get(d.kkd_jur_no);
+      if (jurnal === undefined) return true; // BKK hilang / akun tidak cocok
+      return Math.abs(jurnal - Number(d.kkd_nominal)) > 0.011;
+    })
     .map((d) => d.kkd_jur_no);
   if (beda.length)
     throw new Error(
