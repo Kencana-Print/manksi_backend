@@ -1,4 +1,5 @@
 const db = require("../../config/database");
+const { getPencariKapasitas } = require("../master/kapasitasMingguanService");
 
 // ── Generate nomor: PJW.2026.00001 ── (tidak berubah)
 const generateNomor = async (tahun, exec = db) => {
@@ -517,48 +518,16 @@ const resolveSourceForPeriod = async (pjwNomor) => {
 // Desember 2026; periode setelah itu dikembalikan operator = null sampai
 // jumlah operator 2027 diisi.
 const KAPASITAS_CABANG = "P04";
-const KAPASITAS_BAGIAN = [
-  "JAHIT A",
-  "JAHIT B",
-  "JAHIT C",
-  "JAHIT G",
-  "JAHIT K",
-  "PREPARATION",
-];
-const OPERATOR_BERLAKU_SAMPAI = "2026-12-31";
-
 const getKapasitasInfo = async (hdr) => {
   if (hdr.pjw_cab !== KAPASITAS_CABANG || hdr.pjw_close !== "N") return null;
 
-  const {
-    getMpByBagian,
-    SEWING_DEFAULT_HARI,
-    SEWING_DEFAULT_JAM,
-  } = require("./planningSpkFormService");
-
-  const [smvRows] = await db.query(
-    `SELECT smv_jo_kode AS jo, smv_menit AS menit
-     FROM tsmv_jenisorder WHERE smv_cab = ?`,
-    [KAPASITAS_CABANG],
-  );
-  const smv = {};
-  for (const r of smvRows) {
-    smv[String(r.jo).toUpperCase()] = r.menit === null ? null : Number(r.menit);
-  }
-
-  let operator = null;
-  let perBagian = {};
-  if (hdr.pjw_tgl1 <= OPERATOR_BERLAKU_SAMPAI) {
-    perBagian = await getMpByBagian(KAPASITAS_BAGIAN);
-    operator = Object.values(perBagian).reduce((s, n) => s + n, 0);
-  }
-
+  const k = (await getPencariKapasitas())(hdr.pjw_tgl1);
   return {
-    hari: SEWING_DEFAULT_HARI,
-    jam: SEWING_DEFAULT_JAM,
-    operator,
-    perBagian,
-    smv,
+    hari: k ? Number(k.Hari) : null,
+    jam: k ? Number(k.Jam) : null,
+    operator: k ? Number(k.Operator) : null,
+    perBagian: {},
+    smv: await getSmvMap(),
   };
 };
 
@@ -658,21 +627,11 @@ const hitungBebanPeriode = async (nomorList, smv, kecuali = {}) => {
 const getKapasitasBrowse = async (periode) => {
   try {
     const target = periode.filter(
-      (p) =>
-        p.Cabang === KAPASITAS_CABANG &&
-        p.Close === "N" &&
-        p.TglAwal <= OPERATOR_BERLAKU_SAMPAI,
+      (p) => p.Cabang === KAPASITAS_CABANG && p.Close === "N",
     );
     if (!target.length) return {};
 
-    const {
-      getMpByBagian,
-      SEWING_DEFAULT_HARI,
-      SEWING_DEFAULT_JAM,
-    } = require("./planningSpkFormService");
-    const perBagian = await getMpByBagian(KAPASITAS_BAGIAN);
-    const operator = Object.values(perBagian).reduce((s, n) => s + n, 0);
-    if (!(operator > 0)) return {};
+    const cari = await getPencariKapasitas();
 
     const smv = await getSmvMap();
     const beban = await hitungBebanPeriode(
@@ -680,10 +639,11 @@ const getKapasitasBrowse = async (periode) => {
       smv,
     );
 
-    const kapasitasMenit =
-      operator * SEWING_DEFAULT_HARI * SEWING_DEFAULT_JAM * 60;
     const hasil = {};
     for (const p of target) {
+      const k = cari(p.TglAwal);
+      if (!k) continue;
+      const kapasitasMenit = Number(k.KapasitasMenit);
       const { bebanMenit, tanpaSmvPcs } = beban[p.Nomor];
       hasil[p.Nomor] = {
         kapasitasMenit,
@@ -734,21 +694,9 @@ const cekKapasitasTanggal = async ({
     [KAPASITAS_CABANG, 4, tgl],
   );
   if (!per) return { status: "PERIODE_TIDAK_ADA" };
-  if (per.tgl1 > OPERATOR_BERLAKU_SAMPAI) {
-    return { status: "KAPASITAS_BELUM_ADA", periode: per };
-  }
-
-  const {
-    getMpByBagian,
-    SEWING_DEFAULT_HARI,
-    SEWING_DEFAULT_JAM,
-  } = require("./planningSpkFormService");
-  const perBagian = await getMpByBagian(KAPASITAS_BAGIAN);
-  const operator = Object.values(perBagian).reduce((s, n) => s + n, 0);
-  if (!(operator > 0)) return { status: "KAPASITAS_BELUM_ADA", periode: per };
-
-  const kapasitasMenit =
-    operator * SEWING_DEFAULT_HARI * SEWING_DEFAULT_JAM * 60;
+  const k = (await getPencariKapasitas())(per.tgl1);
+  if (!k) return { status: "KAPASITAS_BELUM_ADA", periode: per };
+  const kapasitasMenit = Number(k.KapasitasMenit);
 
   const smv = await getSmvMap();
   const beban = await hitungBebanPeriode([per.nomor], smv, {
