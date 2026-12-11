@@ -560,11 +560,13 @@ const getPoExternalById = async (nomorPo) => {
   try {
     // 1. Ambil Data Header PO beserta Join Master SPK (termasuk spk_memo & tmemospk) & Supplier
     const sqlHeader = `
-            SELECT h.*, 
-                   IFNULL(s.spk_nama, m.mspk_nama) AS spk_nama,
-                   IFNULL(s.spk_kain, m.mspk_kain) AS spk_kain,
-                   IFNULL(s.spk_ukuran, m.mspk_ukuran) AS spk_ukuran,
-                   IFNULL(s.spk_memo, m.mspk_nomor) AS spk_memo,
+            SELECT h.*,
+                   -- NULLIF(..., ''): field SPK bisa string kosong (bukan NULL),
+                   -- mis. spk_ukuran='' padahal ukuran ada di memo/MAP (m.mspk_ukuran).
+                   IFNULL(NULLIF(s.spk_nama, ''), m.mspk_nama) AS spk_nama,
+                   IFNULL(NULLIF(s.spk_kain, ''), m.mspk_kain) AS spk_kain,
+                   IFNULL(NULLIF(s.spk_ukuran, ''), m.mspk_ukuran) AS spk_ukuran,
+                   IFNULL(NULLIF(s.spk_memo, ''), m.mspk_nomor) AS spk_memo,
                    s.spk_jumlah, s.spk_jo_kode,
                    s.spk_divisi, s.spk_panjang, s.spk_lebar,
                    s.spk_cab, s.spk_so_ref, s.spk_invdc, s.spk_image, s.spk_perush_kode,
@@ -576,7 +578,7 @@ const getPoExternalById = async (nomorPo) => {
             FROM tpoexternal_hdr h
             LEFT JOIN tspk s ON s.spk_nomor = h.poe_spk_nomor
             -- PO bisa dibuat langsung dari MAP: poe_spk_nomor berisi nomor MAP
-            LEFT JOIN tmemospk m ON m.MSPK_Nomor = IFNULL(s.spk_memo, h.poe_spk_nomor)
+            LEFT JOIN tmemospk m ON m.MSPK_Nomor = IFNULL(NULLIF(s.spk_memo, ''), h.poe_spk_nomor)
             LEFT JOIN tdivisi v ON v.kode = s.spk_divisi
             LEFT JOIN tjenisorder j ON j.jo_kode = s.spk_jo_kode
             LEFT JOIN tsupplier u ON u.Sup_kode = h.poe_sup
