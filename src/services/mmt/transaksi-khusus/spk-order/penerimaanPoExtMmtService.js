@@ -28,7 +28,8 @@ exports.getBrowseData = async (start, end, cab) => {
         sql += ` AND h.bpe_cab = ?`;
         params.push(cab);
     } else {
-        sql += ` AND h.bpe_cab IN ("P02", "P05")`;
+        // Selaras cabang PO External MMT di manksi: P02/P05/MT1.
+        sql += ` AND h.bpe_cab IN ("P02", "P05", "MT1")`;
     }
     sql += ` ORDER BY h.bpe_nomor DESC`;
 
@@ -56,12 +57,66 @@ exports.getBrowseData = async (start, end, cab) => {
 exports.getDetailByNomor = async (nomor) => {
     const [header] = await pool.query('SELECT * FROM tbpbpoexternal_hdr WHERE bpe_nomor = ?', [nomor]);
     if (header.length === 0) throw new Error("Data tidak ditemukan");
-    
-    // Asumsi ada tabel detail penerimaan (jika menggunakan dtl alokasi PO gunakan tpoexternal_dtl_alokasi)
-    const [details] = await pool.query('SELECT * FROM tbpbpoexternal_dtl WHERE bped_nomor = ?', [nomor]);
-    
-    // 🌟 PERBAIKAN: Ubah property 'Detail' (D besar) menjadi 'details' (huruf kecil semua) agar seragam
-    return { ...header[0], details: details };
+
+    // Detail penerimaan per size — tabel boleh kosong/tidak ada barisnya
+    // untuk BPB MMT (form hanya menulis header); jangan gagalkan load edit.
+    let details = [];
+    try {
+        const [rows] = await pool.query('SELECT * FROM tbpbpoexternal_dtl WHERE bped_nomor = ?', [nomor]);
+        details = rows;
+    } catch (e) {
+        details = [];
+    }
+
+    // Kedua kunci disertakan: FE lama membaca 'details', FE lain 'Detail'.
+    return { ...header[0], details: details, Detail: details };
+};
+
+exports.getPrintData = async (nomor) => {
+    const [headerRows] = await pool.query(
+        `SELECT h.*,
+                s.spk_nama AS NamaSPK, s.spk_kain AS Bahan, s.spk_ukuran AS Ukuran,
+                u.Sup_nama AS Supplier, u.Sup_alamat AS SupAlamat, u.Sup_kota AS SupKota,
+                poe.poe_jumlah AS TotalPO, poe.poe_tanggal AS TanggalPO,
+                poe.poe_dateline AS DatelinePO, poe.poe_finishing AS FinishingPO,
+                poe.poe_ket AS KetPO
+         FROM tbpbpoexternal_hdr h
+         LEFT JOIN tspk s ON s.spk_nomor = h.bpe_spk_nomor
+         LEFT JOIN tsupplier u ON u.Sup_kode = h.bpe_sup
+         LEFT JOIN tpoexternal_hdr poe ON poe.poe_nomor = h.bpe_po
+         WHERE h.bpe_nomor = ?`,
+        [nomor],
+    );
+    if (headerRows.length === 0) throw new Error("Data tidak ditemukan");
+    const header = headerRows[0];
+
+    let details = [];
+    try {
+        const [rows] = await pool.query('SELECT * FROM tbpbpoexternal_dtl WHERE bped_nomor = ? ORDER BY bped_nourut', [nomor]);
+        details = rows;
+    } catch (e) {
+        details = [];
+    }
+
+    let alokasi = [];
+    try {
+        const [rows] = await pool.query(
+            'SELECT poeda_kota AS Kota, poeda_jumlah AS Jumlah FROM tpoexternal_dtl_alokasi WHERE poeda_nomor = ? ORDER BY poeda_nourut',
+            [header.bpe_po],
+        );
+        alokasi = rows;
+    } catch (e) {
+        alokasi = [];
+    }
+
+    const [[tot]] = await pool.query(
+        `SELECT IFNULL(SUM(bpe_jumlah),0) AS totalTerima,
+                IFNULL(SUM(bpe_finishing),0) AS totalFinishing
+         FROM tbpbpoexternal_hdr WHERE bpe_po = ?`,
+        [header.bpe_po],
+    );
+
+    return { header, details, alokasi, ringkasan: tot };
 };
 
 exports.deleteBPB = async (nomorBPB, userCab) => {
@@ -118,17 +173,6 @@ exports.deleteBPB = async (nomorBPB, userCab) => {
     } finally {
         conn.release();
     }
-};
-
-exports.getDetailByNomor = async (nomor) => {
-    // Implementasi pengambilan header + detail untuk mode EDIT
-    const [header] = await pool.query('SELECT * FROM tbpbpoexternal_hdr WHERE bpe_nomor = ?', [nomor]);
-    if (header.length === 0) throw new Error("Data tidak ditemukan");
-    
-    // Asumsi ada tabel detail
-    const [details] = await pool.query('SELECT * FROM tbpbpoexternal_dtl WHERE bped_nomor = ?', [nomor]);
-    
-    return { ...header[0], Detail: details };
 };
 
 /**
