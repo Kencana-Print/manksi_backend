@@ -343,7 +343,6 @@ const getDetailForm = async (nomor, user) => {
         d.pod_satuan_ext AS satuanExt,
         d.pod_qty_ext AS qtyExt,
         d.pod_harga_ext AS hargaExt
-        d.pod_harga AS harga
       FROM tgarmenpo_dtl d
       LEFT JOIN tgarmenmintabeli_dtl m
         ON m.mbd_nomor = d.pod_mb_nomor AND m.mbd_brg_kode = d.pod_brg_kode
