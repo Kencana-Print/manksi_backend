@@ -53,6 +53,7 @@ const getBrowse = async ({ tglAwal, tglAkhir, gudang = "" }) => {
       IFNULL(a.koli_Realisasi, 0)                          AS Koli_Realisasi,
       IFNULL(a.Realisasi, 0) - IFNULL(a.Jumlah, 0)        AS Selisih_Jumlah,
       IFNULL(a.koli_Realisasi, 0) - IFNULL(a.Koli, 0)     AS Selisih_Koli,
+      ROUND(IFNULL(b.spk_panjang, 0) * IFNULL(a.Jumlah, 0), 2) AS Jumlah_Meter,
       a.usr_create,
       IFNULL(a.jk_status, 'OPEN')                          AS jk_status,
       a.jk_alasan_tunda,
