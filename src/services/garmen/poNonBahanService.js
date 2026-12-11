@@ -78,8 +78,12 @@ const getBrowse = async (startDate, endDate, jenis, cabang, user) => {
     Number(user.flags?.lihatBeli) === 1
       ? `, d.pod_harga AS Harga,
          IFNULL(d.pod_ppn, 0) AS Ppn,
-         (d.pod_jumlah * d.pod_harga * (1 + IFNULL(d.pod_ppn, 0) / 100)) AS Total`
-      : `, 0 AS Harga, 0 AS Ppn, 0 AS Total`;
+         (d.pod_jumlah * d.pod_harga * (1 + IFNULL(d.pod_ppn, 0) / 100)) AS Total,
+         d.pod_satuan_ext AS SatuanExt,
+         d.pod_qty_ext AS QtyExt,
+         d.pod_harga_ext AS HargaExt`
+      : `, 0 AS Harga, 0 AS Ppn, 0 AS Total,
+         "" AS SatuanExt, 0 AS QtyExt, 0 AS HargaExt`;
 
   const queryDetail = `
     SELECT 
