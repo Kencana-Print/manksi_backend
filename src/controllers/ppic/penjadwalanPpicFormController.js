@@ -456,6 +456,26 @@ const getCatatanKonselingKaosan = async (req, res) => {
   }
 };
 
+const cekKapasitasTanggal = async (req, res) => {
+  try {
+    const { divisi, tanggal, qty, joKode, proNomor, soNomor, mapNomor, cab } =
+      req.query;
+    const data = await penjadwalanPpicFormService.cekKapasitasTanggal({
+      divisi: divisi || "",
+      tanggal: tanggal || "",
+      qty: qty || 0,
+      joKode: joKode || "",
+      proNomor: proNomor || "",
+      soNomor: soNomor || "",
+      mapNomor: mapNomor || "",
+      cab: cab || "",
+    });
+    res.status(200).json({ success: true, data });
+  } catch (error) {
+    res.status(400).json({ success: false, message: error.message });
+  }
+};
+
 module.exports = {
   getCabang,
   getDivisi,
@@ -483,4 +503,5 @@ module.exports = {
   getRiwayatKaosan,
   tambahCatatanKonselingKaosan,
   getCatatanKonselingKaosan,
+  cekKapasitasTanggal,
 };

@@ -339,6 +339,10 @@ const getDetailForm = async (nomor, user) => {
         d.pod_namaext AS namaExt,
         IFNULL(m.mbd_jumlah, 0) AS minta,
         d.pod_jumlah AS jumlah,
+        d.pod_harga AS harga,
+        d.pod_satuan_ext AS satuanExt,
+        d.pod_qty_ext AS qtyExt,
+        d.pod_harga_ext AS hargaExt
         d.pod_harga AS harga
       FROM tgarmenpo_dtl d
       LEFT JOIN tgarmenmintabeli_dtl m
@@ -350,6 +354,8 @@ const getDetailForm = async (nomor, user) => {
     const [dtlRows] = await conn.query(qDtl, [nomor]);
 
     for (const d of dtlRows) {
+      d.qtyExt = Number(d.qtyExt) || 0;
+      d.hargaExt = Number(d.hargaExt) || 0;
       if (header.po_direksi) {
         d.sudah = 0;
         d.belum = 0;
@@ -597,27 +603,60 @@ const saveData = async (payload, user) => {
           `Barang ${d.Kode} tidak punya No. Permintaan. Panggil ulang permintaannya.`,
         );
       }
-      const hargaRaw = d.harga;
-      if (
-        hargaRaw === null ||
-        hargaRaw === undefined ||
-        hargaRaw === "" ||
-        !Number.isFinite(Number(hargaRaw)) ||
-        Number(hargaRaw) < 0
-      ) {
-        throw new Error("Harga harus di isi (isi 0 untuk barang gratis).");
+      const satuanExt = String(d.satuanExt || "")
+        .trim()
+        .slice(0, 30);
+      const qtyExt = Number(d.qtyExt) || 0;
+      const hargaExtRaw = Number(d.hargaExt);
+      const pakaiExt =
+        satuanExt !== "" ||
+        qtyExt > 0 ||
+        (Number.isFinite(hargaExtRaw) && hargaExtRaw > 0);
+
+      let harga;
+      let tandaHarga;
+      if (pakaiExt) {
+        if (
+          !satuanExt ||
+          !(qtyExt > 0) ||
+          !Number.isFinite(hargaExtRaw) ||
+          hargaExtRaw < 0
+        ) {
+          throw new Error(
+            `Barang ${d.Kode}: satuan, qty, dan harga external harus diisi semua (harga 0 untuk barang gratis).`,
+          );
+        }
+        d.satuanExt = satuanExt;
+        d.qtyExt = Math.round(qtyExt * 10000) / 10000;
+        d.hargaExt = Math.round(hargaExtRaw * 10000) / 10000;
+        // Harga per satuan master diturunkan dari total external
+        harga =
+          Math.round(((d.qtyExt * d.hargaExt) / Number(d.jumlah)) * 1e6) / 1e6;
+        tandaHarga = `${satuanExt.toUpperCase()}|${d.hargaExt}`;
+      } else {
+        const hargaRaw = d.harga;
+        if (
+          hargaRaw === null ||
+          hargaRaw === undefined ||
+          hargaRaw === "" ||
+          !Number.isFinite(Number(hargaRaw)) ||
+          Number(hargaRaw) < 0
+        ) {
+          throw new Error("Harga harus di isi (isi 0 untuk barang gratis).");
+        }
+        harga = Math.round(Number(hargaRaw) * 10000) / 10000;
+        d.satuanExt = "";
+        d.qtyExt = 0;
+        d.hargaExt = 0;
+        tandaHarga = String(harga);
       }
-      const harga = Math.round(Number(hargaRaw) * 10000) / 10000; // maks. 4 desimal
       d.harga = harga;
-      if (
-        hargaPerKode.has(d.Kode) &&
-        Math.abs(hargaPerKode.get(d.Kode) - harga) > 0.00001
-      ) {
+      if (hargaPerKode.has(d.Kode) && hargaPerKode.get(d.Kode) !== tandaHarga) {
         throw new Error(
           `Barang ${d.Kode} punya harga berbeda di PO yang sama. Samakan harga untuk kode yang sama.`,
         );
       }
-      hargaPerKode.set(d.Kode, harga);
+      hargaPerKode.set(d.Kode, tandaHarga);
       const ket = String(d.ket || "").trim();
       if (ket.length > MAX_KET_PO) {
         throw new Error(
@@ -750,7 +789,7 @@ const saveData = async (payload, user) => {
     for (const d of baris) {
       nourut++;
       await conn.query(
-        `INSERT INTO tgarmenpo_dtl (pod_nomor, pod_mb_nomor, pod_brg_kode, pod_namaext, pod_jumlah, pod_harga, pod_ppn, pod_ket, pod_kegunaan, pod_nourut) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO tgarmenpo_dtl (pod_nomor, pod_mb_nomor, pod_brg_kode, pod_namaext, pod_jumlah, pod_harga, pod_ppn, pod_ket, pod_kegunaan, pod_nourut, pod_satuan_ext, pod_qty_ext, pod_harga_ext) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           po_nomor,
           d.mbNomor,
@@ -764,6 +803,9 @@ const saveData = async (payload, user) => {
           d.ket || "",
           d.kegunaan || "",
           nourut,
+          d.satuanExt || "",
+          Number(d.qtyExt) || 0,
+          Number(d.hargaExt) || 0,
         ],
       );
     }

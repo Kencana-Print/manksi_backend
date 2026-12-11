@@ -308,7 +308,7 @@ const setStatusManual = async (
   { status, keterangan, referensi },
   user,
 ) => {
-  if (!STATUS_KLIEN_MANUAL.includes(status)) {
+  if (![...STATUS_KLIEN_MANUAL, "CEK_SAJA"].includes(status)) {
     throw new Error("Status tidak valid.");
   }
   if (!keterangan || !keterangan.trim()) {
@@ -325,6 +325,9 @@ const setStatusManual = async (
       );
     }
     cekBolehSetStatus(pd, user);
+    if (status === "CEK_SAJA" && pd.pd_jenis_pekerjaan !== "CEK") {
+      throw new Error("Cek Saja hanya untuk jenis pekerjaan CEK.");
+    }
 
     let pdReferensi = null;
     if (status === "CANCEL_ALT") {
@@ -349,10 +352,23 @@ const setStatusManual = async (
 
     await conn.query(
       `UPDATE tpermintaan_desain
-       SET pd_status_klien = ?, pd_status_keterangan = ?, pd_referensi = ?
+        SET pd_referensi = CASE
+              WHEN ? IS NOT NULL THEN ?
+              WHEN pd_status_klien = 'CANCEL_ALT' THEN NULL
+              ELSE pd_referensi END,
+            pd_status_klien = ?, pd_status_keterangan = ?
        WHERE pd_nomor = ?`,
-      [status, keterangan.trim(), pdReferensi, nomor],
+      [pdReferensi, pdReferensi, status, keterangan.trim(), nomor],
     );
+
+    if (status === "CEK_SAJA") {
+      await conn.query(
+        `UPDATE tpermintaan_desain
+         SET pd_status = 'CLOSE', pd_user_close = ?, pd_date_close = NOW()
+         WHERE pd_nomor = ?`,
+        [String(user?.kode || "").trim(), nomor],
+      );
+    }
 
     return {
       nomor,
@@ -375,7 +391,8 @@ const resumeStatus = async (nomor, user) =>
     }
     await conn.query(
       `UPDATE tpermintaan_desain
-       SET pd_status_klien = NULL, pd_status_keterangan = NULL, pd_referensi = NULL
+        SET pd_referensi = IF(pd_status_klien = 'CANCEL_ALT', NULL, pd_referensi),
+            pd_status_klien = NULL, pd_status_keterangan = NULL
        WHERE pd_nomor = ?`,
       [nomor],
     );
@@ -576,25 +593,41 @@ const updateHeader = async (nomor, payload, user) => {
 // ─────────────────────────────────────────────────────────
 const cariSoMap = async (conn, nomor) => {
   const [soBaru] = await conn.query(
-    `SELECT so_nomor AS nomor FROM tsalesorder WHERE so_nomor = ? AND so_aktif = 'Y'`,
+    `SELECT so_nomor AS nomor, so_cab AS cab FROM tsalesorder WHERE so_nomor = ? AND so_aktif = 'Y'`,
     [nomor],
   );
   if (soBaru.length)
-    return { nomor: soBaru[0].nomor, tipe: "SO", tabel: "SO_BARU" };
+    return {
+      nomor: soBaru[0].nomor,
+      cab: soBaru[0].cab,
+      tipe: "SO",
+      tabel: "SO_BARU",
+    };
 
   const [soLama] = await conn.query(
-    `SELECT spk_nomor AS nomor FROM tspk
+    `SELECT spk_nomor AS nomor, spk_cab AS cab FROM tspk
      WHERE spk_nomor = ? AND spk_is_so = 1 AND spk_aktif = 'Y'`,
     [nomor],
   );
   if (soLama.length)
-    return { nomor: soLama[0].nomor, tipe: "SO", tabel: "SO_LAMA" };
+    return {
+      nomor: soLama[0].nomor,
+      cab: soLama[0].cab,
+      tipe: "SO",
+      tabel: "SO_LAMA",
+    };
 
   const [map] = await conn.query(
-    `SELECT mspk_nomor AS nomor FROM tmemospk WHERE mspk_nomor = ? AND mspk_aktif = 'Y'`,
-    [nomor],
+    `SELECT mspk_nomor AS nomor, mspk_cab AS cab
+     FROM tmemospk WHERE mspk_nomor = ? AND mspk_aktif = 'Y'`[nomor],
   );
-  if (map.length) return { nomor: map[0].nomor, tipe: "MAP", tabel: "MAP" };
+  if (map.length)
+    return {
+      nomor: map[0].nomor,
+      cab: map[0].cab,
+      tipe: "MAP",
+      tabel: "MAP",
+    };
   return null;
 };
 
@@ -666,7 +699,6 @@ const closePD = async (nomor, payload, user) => {
         );
 
       const path = String(it.path ?? "").trim();
-      if (!path) throw new Error(`Path desain LHK ${lhkNomor} wajib diisi.`);
       if (path.length > 500)
         throw new Error(`Path desain LHK ${lhkNomor} maksimal 500 karakter.`);
 
@@ -709,6 +741,15 @@ const closePD = async (nomor, payload, user) => {
         throw new Error(
           `Total jumlah ACC LHK ${lhkNomor} (${totalAcc}) melebihi jumlah LHK (${jmlLhk}).`,
         );
+      // Path opsional hanya bila semua SO/MAP tujuan dikerjakan mitra luar (MT1)
+      const semuaMitra = [...targets.values()].every(
+        (t) =>
+          String(t.cab || "")
+            .trim()
+            .toUpperCase() === "MT1",
+      );
+      if (!path && !semuaMitra)
+        throw new Error(`Path desain LHK ${lhkNomor} wajib diisi.`);
       rencana.push({
         lhkNomor,
         path,
@@ -721,7 +762,7 @@ const closePD = async (nomor, payload, user) => {
     for (const r of rencana) {
       await conn.query(
         `UPDATE tlhk_desain SET lhk_path_desain = ? WHERE lhk_nomor = ?`,
-        [r.path, r.lhkNomor],
+        [r.path || null, r.lhkNomor],
       );
       for (const t of r.targets) {
         await conn.query(
@@ -744,8 +785,9 @@ const closePD = async (nomor, payload, user) => {
 
     await conn.query(
       `UPDATE tpermintaan_desain
-       SET pd_status = 'CLOSE', pd_status_klien = 'ACC',
-           pd_status_keterangan = ?, pd_referensi = NULL,
+       SET pd_referensi = IF(pd_status_klien = 'CANCEL_ALT', NULL, pd_referensi),
+           pd_status = 'CLOSE', pd_status_klien = 'ACC',
+           pd_status_keterangan = ?,
            pd_user_close = ?, pd_date_close = NOW()
        WHERE pd_nomor = ?`,
       [ketAcc, kode, nomor],
@@ -848,14 +890,16 @@ const bukaKembali = async (nomor, user) => {
 // ditugaskan), pengerjaan aktif saya, dan pengerjaan aktif desainer lain
 // (kandidat ambil alih)
 // ─────────────────────────────────────────────────────────
-const getAntrean = async (user) => {
+const getAntrean = async (user, { lihatSaja = false } = {}) => {
   const kode = String(user?.kode || "").trim();
 
   const [antrean] = await db.query(
     `SELECT d.pd2_id AS Pd2Id, d.pd2_pd_nomor AS PdNomor, d.pd2_pd_desain AS Desain,
+            h.pd_referensi AS Referensi,
             d.pd2_pd_jml AS Jml, IFNULL(k.total, 0) AS Dikerjakan,
             d.pd2_pd_jml - IFNULL(k.total, 0) AS Sisa,
             d.pd2_desainer AS DesainerKode,
+            IFNULL(ud.user_nama, d.pd2_desainer) AS DesainerNama,
             h.pd_nama_project AS NamaProject, IFNULL(c.cus_nama, '') AS Customer,
             IFNULL(um.user_nama, h.pd_nama_marketing) AS NamaMarketing,
             h.pd_jenis_pekerjaan AS JenisPekerjaan, h.pd_prioritas AS Prioritas,
@@ -864,19 +908,21 @@ const getAntrean = async (user) => {
      JOIN tpermintaan_desain h ON h.pd_nomor = d.pd2_pd_nomor
      LEFT JOIN tcustomer c ON c.cus_kode = h.pd_customer
      LEFT JOIN tuser um ON um.user_kode = h.pd_nama_marketing
+     LEFT JOIN tuser ud ON ud.user_kode = d.pd2_desainer
      LEFT JOIN (
        SELECT kerja_pd2_id, SUM(kerja_jml) AS total
        FROM tpermintaan_desain_kerja GROUP BY kerja_pd2_id
      ) k ON k.kerja_pd2_id = d.pd2_id
      WHERE h.pd_status IN ('OPEN', 'PROGRESS')
        AND d.pd2_pd_jml - IFNULL(k.total, 0) > 0
-       AND (d.pd2_desainer = ? OR d.pd2_desainer IS NULL)
+       ${lihatSaja ? "" : "AND (d.pd2_desainer = ? OR d.pd2_desainer IS NULL)"}
      ORDER BY h.pd_dateline IS NULL, h.pd_dateline, d.pd2_pd_nomor, d.pd2_id`,
-    [kode],
+    lihatSaja ? [] : [kode],
   );
 
   const kerjaSql = `
     SELECT k.kerja_id AS KerjaId, k.kerja_pd_nomor AS PdNomor, k.kerja_pd2_id AS Pd2Id,
+           h.pd_referensi AS Referensi,
            d.pd2_pd_desain AS Desain, d.pd2_pd_jml AS JmlDetail, k.kerja_jml AS Jml,
            k.kerja_desainer AS DesainerKode,
            IFNULL(u.user_nama, k.kerja_desainer) AS Desainer,

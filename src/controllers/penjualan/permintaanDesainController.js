@@ -92,8 +92,13 @@ const updateHeader = async (req, res) => {
 
 const getAntrean = async (req, res) => {
   try {
-    if (hanyaDesain(req, res)) return;
-    const data = await service.getAntrean(req.user);
+    // Marketing boleh melihat antrean, aksi pengerjaan tetap ditolak
+    const lihatSaja =
+      String(req.user?.bagian || "")
+        .toUpperCase()
+        .trim() === "MARKETING";
+    if (!lihatSaja && hanyaDesain(req, res)) return;
+    const data = await service.getAntrean(req.user, { lihatSaja });
     res.json({ success: true, data });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });

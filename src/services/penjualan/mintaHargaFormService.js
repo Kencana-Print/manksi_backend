@@ -55,31 +55,44 @@ const getKalkulasiMetadata = async (model, jenisKain, warna, qty) => {
   // 2. Ambil Biaya Jahit — sinkron mhk_ktg (COTTON/PE/LACOST) → mhb_ket, tanpa fallback '-' jika sudah ada baris per kategori
   // Partai besar pakai kolom per model jika qty>=1000
   const isPartaiBesarBiaya = Number(qty) >= 1000;
-  const biayaCol = isPartaiBesarBiaya ? (model === "KH-0002" ? "mhb_biaya_partaibesar_kh0002" : "mhb_biaya_partaibesar_kh0001") : null;
+  const biayaCol = isPartaiBesarBiaya
+    ? model === "KH-0002"
+      ? "mhb_biaya_partaibesar_kh0002"
+      : "mhb_biaya_partaibesar_kh0001"
+    : null;
   // Ambil ktg dari master kain untuk sinkron kategori (CARDED/COMBED/TC → COTTON)
-  const [ktgRows] = await db.query("SELECT mhk_ktg FROM tmintaharga_kain WHERE mhk_kode=? AND TRIM(mhk_jeniskain)=TRIM(?) LIMIT 1", [model, jenisKain]);
+  const [ktgRows] = await db.query(
+    "SELECT mhk_ktg FROM tmintaharga_kain WHERE mhk_kode=? AND TRIM(mhk_jeniskain)=TRIM(?) LIMIT 1",
+    [model, jenisKain],
+  );
   const ktg = (ktgRows[0]?.mhk_ktg || "COTTON").trim().toUpperCase();
   let biayaJahit = 0;
   try {
     if (isPartaiBesarBiaya && biayaCol) {
-        const [jahitRowsBesar] = await db.query(
-            `SELECT COALESCE(${biayaCol}, mhb_biaya) AS mhb_biaya FROM tmintaharga_biaya 
+      const [jahitRowsBesar] = await db.query(
+        `SELECT COALESCE(${biayaCol}, mhb_biaya) AS mhb_biaya FROM tmintaharga_biaya 
              WHERE mhb_jenis = "JAHIT" AND mhb_ket = ? LIMIT 1`,
-            [ktg],
-        );
-        biayaJahit = jahitRowsBesar.length > 0 ? jahitRowsBesar[0].mhb_biaya : 0;
+        [ktg],
+      );
+      biayaJahit = jahitRowsBesar.length > 0 ? jahitRowsBesar[0].mhb_biaya : 0;
     }
     if (!biayaJahit) {
-        const [jahitRows] = await db.query(
-            `SELECT mhb_biaya FROM tmintaharga_biaya WHERE mhb_jenis = "JAHIT" AND mhb_ket = ? LIMIT 1`,
-            [ktg],
-        );
-        biayaJahit = jahitRows.length > 0 ? jahitRows[0].mhb_biaya : 0;
+      const [jahitRows] = await db.query(
+        `SELECT mhb_biaya FROM tmintaharga_biaya WHERE mhb_jenis = "JAHIT" AND mhb_ket = ? LIMIT 1`,
+        [ktg],
+      );
+      biayaJahit = jahitRows.length > 0 ? jahitRows[0].mhb_biaya : 0;
     }
   } catch (err) {
-    if (err.code === "ER_BAD_FIELD_ERROR" && String(err.sqlMessage).includes("mhb_biaya_partaibesar")) {
-        const [jahitRows] = await db.query(`SELECT mhb_biaya FROM tmintaharga_biaya WHERE mhb_jenis = "JAHIT" AND mhb_ket = ? LIMIT 1`, [ktg]);
-        biayaJahit = jahitRows.length > 0 ? jahitRows[0].mhb_biaya : 0;
+    if (
+      err.code === "ER_BAD_FIELD_ERROR" &&
+      String(err.sqlMessage).includes("mhb_biaya_partaibesar")
+    ) {
+      const [jahitRows] = await db.query(
+        `SELECT mhb_biaya FROM tmintaharga_biaya WHERE mhb_jenis = "JAHIT" AND mhb_ket = ? LIMIT 1`,
+        [ktg],
+      );
+      biayaJahit = jahitRows.length > 0 ? jahitRows[0].mhb_biaya : 0;
     } else throw err;
   }
   // Tidak lagi fallback ke '-' — jika ktg tidak ditemukan, biaya 0 (kategori harus ada di tmintaharga_biaya)
@@ -126,9 +139,13 @@ const getKalkulasiMetadata = async (model, jenisKain, warna, qty) => {
     );
     komponenRows = rows;
   } catch (err) {
-    if (err.code === "ER_BAD_FIELD_ERROR" && (String(err.sqlMessage).includes("mhk_harga_partaibesar") || String(err.sqlMessage).includes("mhk_allow_partaibesar"))) {
-        const [rows] = await db.query(
-            `SELECT k.mhk_komponen AS komponen, k.mhk_lengan AS lengan, k.mhk_babaran AS babaran,
+    if (
+      err.code === "ER_BAD_FIELD_ERROR" &&
+      (String(err.sqlMessage).includes("mhk_harga_partaibesar") ||
+        String(err.sqlMessage).includes("mhk_allow_partaibesar"))
+    ) {
+      const [rows] = await db.query(
+        `SELECT k.mhk_komponen AS komponen, k.mhk_lengan AS lengan, k.mhk_babaran AS babaran,
      (SELECT a.mhk_harga FROM tmintaharga_kain a 
       WHERE TRIM(a.mhk_warna) = TRIM(?) 
       AND a.mhk_kode = k.mhk_kode 
@@ -139,32 +156,52 @@ const getKalkulasiMetadata = async (model, jenisKain, warna, qty) => {
      WHERE k.mhk_komponen <> "" 
      AND k.mhk_kode = ? 
      AND TRIM(k.mhk_jeniskain) = TRIM(?)`,
-            [warna, jenisKain, model, jenisKain],
-        );
-        komponenRows = rows;
+        [warna, jenisKain, model, jenisKain],
+      );
+      komponenRows = rows;
     } else throw err;
   }
 
   // 4. Ambil Margin (Tangga Laba berdasarkan Qty) — per ktg (COTTON 10 vs PE 5 untuk >1000)
   let marginRows;
   try {
-    const [ktgRows2] = await db.query("SELECT mhk_ktg FROM tmintaharga_kain WHERE mhk_kode=? AND TRIM(mhk_jeniskain)=TRIM(?) LIMIT 1", [model, jenisKain]);
-    const ktgVal = ktgRows2[0]?.mhk_ktg ? String(ktgRows2[0].mhk_ktg).trim().toUpperCase() : null;
+    const [ktgRows2] = await db.query(
+      "SELECT mhk_ktg FROM tmintaharga_kain WHERE mhk_kode=? AND TRIM(mhk_jeniskain)=TRIM(?) LIMIT 1",
+      [model, jenisKain],
+    );
+    const ktgVal = ktgRows2[0]?.mhk_ktg
+      ? String(ktgRows2[0].mhk_ktg).trim().toUpperCase()
+      : null;
     if (ktgVal) {
-        const [rows] = await db.query("SELECT margin AS laba, persen FROM tmintaharga_margin WHERE ? <= qmax AND model = ? AND ktg = ? ORDER BY qmin LIMIT 1", [qty, model, ktgVal]);
-        if (rows.length) marginRows = rows;
-        else {
-            const [fallback] = await db.query("SELECT margin AS laba, persen FROM tmintaharga_margin WHERE ? <= qmax AND model = ? ORDER BY qmin LIMIT 1", [qty, model]);
-            marginRows = fallback;
-        }
+      const [rows] = await db.query(
+        "SELECT margin AS laba, persen FROM tmintaharga_margin WHERE ? <= qmax AND model = ? AND ktg = ? ORDER BY qmin LIMIT 1",
+        [qty, model, ktgVal],
+      );
+      if (rows.length) marginRows = rows;
+      else {
+        const [fallback] = await db.query(
+          "SELECT margin AS laba, persen FROM tmintaharga_margin WHERE ? <= qmax AND model = ? ORDER BY qmin LIMIT 1",
+          [qty, model],
+        );
+        marginRows = fallback;
+      }
     } else {
-        const [rows] = await db.query("SELECT margin AS laba, persen FROM tmintaharga_margin WHERE ? <= qmax AND model = ? ORDER BY qmin LIMIT 1", [qty, model]);
-        marginRows = rows;
+      const [rows] = await db.query(
+        "SELECT margin AS laba, persen FROM tmintaharga_margin WHERE ? <= qmax AND model = ? ORDER BY qmin LIMIT 1",
+        [qty, model],
+      );
+      marginRows = rows;
     }
   } catch (err) {
-    if (err.code === "ER_BAD_FIELD_ERROR" && String(err.sqlMessage).includes("ktg")) {
-        const [rows] = await db.query("SELECT margin AS laba, persen FROM tmintaharga_margin WHERE ? <= qmax AND model = ? ORDER BY qmin LIMIT 1", [qty, model]);
-        marginRows = rows;
+    if (
+      err.code === "ER_BAD_FIELD_ERROR" &&
+      String(err.sqlMessage).includes("ktg")
+    ) {
+      const [rows] = await db.query(
+        "SELECT margin AS laba, persen FROM tmintaharga_margin WHERE ? <= qmax AND model = ? ORDER BY qmin LIMIT 1",
+        [qty, model],
+      );
+      marginRows = rows;
     } else throw err;
   }
 
@@ -183,13 +220,16 @@ const getById = async (nomor, currentUser) => {
   // 1. Ambil Header Permintaan Harga
   const queryMh = `
     SELECT h.*, v.divisi AS DivisiNama, s.sal_nama AS SalesNama, tc.cus_perfect,
+           j.jo_nama AS JenisOrderNama,
            h.user_create as usr,
            DATE_FORMAT(h.date_create, '%d-%m-%Y %T') AS tglCreateFormat,
-           DATE_FORMAT(h.mh_apv, '%d-%m-%Y %T') AS tglApvFormat
+           DATE_FORMAT(h.mh_apv, '%d-%m-%Y %T') AS tglApvFormat,
+           DATE_FORMAT(h.mh_tgl_kirim, '%Y-%m-%d') AS mh_tgl_kirim_str
     FROM tmintaharga h
     LEFT JOIN tdivisi v ON v.kode = h.mh_divisi
     LEFT JOIN tsales s ON s.sal_kode = h.mh_sal_kode
     LEFT JOIN tcustomer tc ON tc.cus_kode = h.mh_cus_kode
+    LEFT JOIN tjenisorder j ON j.jo_kode = h.mh_jo_kode
     WHERE h.mh_nomor = ?
   `;
   const [rowsMh] = await db.query(queryMh, [nomor]);
@@ -302,7 +342,8 @@ const getById = async (nomor, currentUser) => {
   // Prioritas 1: Jika Finance sudah membuat kalkulasi (ada No. Kalkulasi KAL), ambil dari tkalkulasi2_*
   // Prioritas 2: Jika Finance belum membuat kalkulasi, tetapi ada No. Kalkulasi Sales (KALS), ambil dari tkalkulasi_*
   const activeKalNo = kalNoFinance || kalNoSales;
-  const isKals = !kalNoFinance && String(kalNoSales).toUpperCase().startsWith("KALS");
+  const isKals =
+    !kalNoFinance && String(kalNoSales).toUpperCase().startsWith("KALS");
   const tblPrefix = isKals ? "tkalkulasi" : "tkalkulasi2";
 
   if (activeKalNo) {
@@ -465,7 +506,7 @@ const getById = async (nomor, currentUser) => {
       LoadedJenisKain: bodyKomp ? bodyKomp.kk_jeniskain : "",
       LoadedWarna: bodyKomp ? bodyKomp.kk_warna : "MUDA",
       ActiveNomor: activeKalNo,
-      SumberKalkulasi: isKals ? "SALES" : (kalNoFinance ? "FINANCE" : ""),
+      SumberKalkulasi: isKals ? "SALES" : kalNoFinance ? "FINANCE" : "",
     };
   }
 
@@ -481,6 +522,18 @@ const getById = async (nomor, currentUser) => {
   }
 
   return data;
+};
+
+// Jenis Order: semua divisi; daftar = tjenisorder dengan jo_divisi sama dengan divisi MH.
+const siapkanJenisOrder = async (conn, data) => {
+  const joKode = String(data.JoKode ?? "").trim();
+  if (!joKode) return null;
+  const [[ada]] = await conn.query(
+    `SELECT 1 AS ok FROM tjenisorder WHERE jo_kode = ? AND jo_divisi = ?`,
+    [joKode, Number(data.Divisi)],
+  );
+  if (!ada) throw new Error("Jenis Order tidak valid untuk divisi ini.");
+  return joKode;
 };
 
 // --- SAVE TRANSAKSI ---
@@ -503,6 +556,10 @@ const save = async (data, userKode, userCabang, isNewMode) => {
   try {
     await conn.beginTransaction();
     let nomorMh = data.Nomor;
+    const joKode = await siapkanJenisOrder(conn, data);
+    const tglKirim = data.TglKirim
+      ? String(data.TglKirim).substring(0, 10)
+      : null;
 
     if (isNewMode) {
       nomorMh = await generateNomor(data.Tanggal);
@@ -511,8 +568,8 @@ const save = async (data, userKode, userCabang, isNewMode) => {
           mh_nomor, mh_tanggal, mh_divisi, mh_cus_kode, mh_cus_nama, mh_sal_kode, mh_nama,
           mh_jmlorder, mh_harga, mh_budget, mh_dateorder, mh_kain, mh_panjang, mh_lebar, mh_ukuran,
           mh_gramasi, mh_finishing, mh_sublim, mh_cabkaos, mh_ket, mh_status, mh_pro_nomor,
-          date_create, user_create
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), ?)
+          mh_jo_kode, mh_tgl_kirim, date_create, user_create
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), ?)
       `;
       await conn.query(insertMh, [
         nomorMh,
@@ -537,6 +594,8 @@ const save = async (data, userKode, userCabang, isNewMode) => {
         data.Keterangan,
         data.Status,
         data.ProNomor || null,
+        joKode,
+        tglKirim,
         userKode,
       ]);
     } else {
@@ -544,7 +603,7 @@ const save = async (data, userKode, userCabang, isNewMode) => {
         UPDATE tmintaharga SET 
           mh_tanggal=?, mh_divisi=?, mh_cus_kode=?, mh_cus_nama=?, mh_sal_kode=?, mh_nama=?,
           mh_jmlorder=?, mh_harga=?, mh_budget=?, mh_dateorder=?, mh_kain=?, mh_panjang=?, mh_lebar=?, mh_ukuran=?,
-          mh_gramasi=?, mh_finishing=?, mh_sublim=?, mh_ket=?, mh_pro_nomor=?, date_modified=NOW(), user_modified=?
+          mh_gramasi=?, mh_finishing=?, mh_sublim=?, mh_ket=?, mh_pro_nomor=?, mh_jo_kode=?, mh_tgl_kirim=?, date_modified=NOW(), user_modified=?
       `;
       const updateParams = [
         data.Tanggal,
@@ -566,6 +625,8 @@ const save = async (data, userKode, userCabang, isNewMode) => {
         data.Sublim,
         data.Keterangan,
         data.ProNomor || null,
+        joKode,
+        tglKirim,
         userKode,
       ];
       if (

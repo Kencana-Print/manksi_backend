@@ -25,6 +25,7 @@ const getBrowseData = async (startDate, endDate, divisiKode, userInfo) => {
       h.pro_cus_nama AS Customer,
       s.sal_nama AS Sales,
       h.pro_nama_pekerjaan AS NamaPekerjaan,
+      j.jo_nama AS JenisOrder,
       IF(
         h.pro_divisi = 1,
         bsp.Bhn_Name,
@@ -82,6 +83,7 @@ const getBrowseData = async (startDate, endDate, divisiKode, userInfo) => {
     LEFT JOIN tdivisi v ON v.kode = h.pro_divisi
     LEFT JOIN tsales s ON s.sal_kode = h.pro_sal_kode
     LEFT JOIN tbahan bsp ON bsp.Bhn_kode = h.pro_brg_kode
+    LEFT JOIN tjenisorder j ON j.jo_kode = h.pro_jo_kode
     WHERE h.pro_tanggal >= ? AND h.pro_tanggal <= ?
   `;
   const params = [startDate, endDate];

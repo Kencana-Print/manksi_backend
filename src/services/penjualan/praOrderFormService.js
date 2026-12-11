@@ -29,6 +29,33 @@ const siapkanBahanSpanduk = async (conn, data, lama) => {
   return { brgKode };
 };
 
+// Jenis Order Pra Order: semua divisi (daftar = tjenisorder dengan jo_divisi
+// sama dengan divisi Pra Order). Wajib hanya untuk Garmen (Divisi 4), kecuali
+// Pra Order Garmen lama yang jenis ordernya belum pernah diisi.
+const isGarmen = (divisi) => String(divisi) === "4";
+
+const siapkanJenisOrder = async (conn, data, lama) => {
+  const joKode = String(data.joKode ?? "").trim();
+  const joLama = String(lama?.pro_jo_kode ?? "").trim();
+  if (!joKode) {
+    const dataLamaKosong = !!lama && !joLama;
+    if (isGarmen(data.divisi) && !dataLamaKosong) {
+      throw new Error("Jenis Order wajib dipilih untuk Divisi Garmen.");
+    }
+    return null;
+  }
+  const divisiBerubah =
+    !!lama && String(lama.pro_divisi) !== String(data.divisi);
+  if (joKode !== joLama || divisiBerubah) {
+    const [[ada]] = await conn.query(
+      `SELECT 1 AS ok FROM tjenisorder WHERE jo_kode = ? AND jo_divisi = ?`,
+      [joKode, Number(data.divisi)],
+    );
+    if (!ada) throw new Error("Jenis Order tidak valid untuk divisi ini.");
+  }
+  return joKode;
+};
+
 // Finishing Spanduk boleh lebih dari satu, disimpan sebagai teks "A, B"
 // (urutan master). Tiap nilai harus ada di Jenis Order divisi 1, kecuali
 // nilai yang memang sudah tersimpan di dokumen lama (data lama teks bebas).
@@ -135,11 +162,13 @@ const getInitGrids = async () => {
 const getById = async (nomor) => {
   const [[hdr]] = await db.query(
     `SELECT h.*, v.Divisi AS DivisiNama, s.sal_nama AS SalesNama,
-            b.Bhn_Name AS BahanSpandukNama, b.Bhn_satuan AS BahanSpandukSatuan
+            b.Bhn_Name AS BahanSpandukNama, b.Bhn_satuan AS BahanSpandukSatuan,
+            j.jo_nama AS JenisOrderNama
      FROM tpraorder_hdr h
      LEFT JOIN tdivisi v ON v.kode = h.pro_divisi
      LEFT JOIN tsales s ON s.sal_kode = h.pro_sal_kode
      LEFT JOIN tbahan b ON b.Bhn_kode = h.pro_brg_kode
+     LEFT JOIN tjenisorder j ON j.jo_kode = h.pro_jo_kode
      WHERE h.pro_nomor = ?`,
     [nomor],
   );
@@ -212,6 +241,7 @@ const save = async (data, userKode, isNewMode) => {
 
     if (isNewMode) {
       ({ brgKode } = await siapkanBahanSpanduk(conn, data, null));
+      const joKode = await siapkanJenisOrder(conn, data, null);
       const finishing = isSpanduk(data.divisi)
         ? await siapkanFinishingSpanduk(conn, data.finishing, null)
         : data.finishing || "";
@@ -222,8 +252,9 @@ const save = async (data, userKode, isNewMode) => {
           pro_nama_pekerjaan, pro_divisi, pro_cabang, pro_cabkaos, pro_finishing,
           pro_spesifikasi, pro_sampel, pro_qty_rencana, pro_tgl_kirim,
           pro_catatan_deadline, pro_keterangan, pro_ukuran_bebas,
-          pro_brg_kode, pro_sumber_bahan, pro_panjang, pro_lebar, pro_jml_desain, user_create
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          pro_brg_kode, pro_sumber_bahan, pro_panjang, pro_lebar, pro_jml_desain,
+          pro_jo_kode, user_create
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           nomor,
           data.tanggal,
@@ -247,6 +278,7 @@ const save = async (data, userKode, isNewMode) => {
           panjang,
           lebar,
           jmlDesain,
+          joKode,
           userKode,
         ],
       );
@@ -255,13 +287,14 @@ const save = async (data, userKode, isNewMode) => {
       // saling menyisipkan sebelum salah satunya sempat DELETE, yang
       // menghasilkan duplikat baris ukuran/bahan.
       const [[lama]] = await conn.query(
-        `SELECT pro_brg_kode, pro_finishing
+        `SELECT pro_brg_kode, pro_finishing, pro_jo_kode, pro_divisi
          FROM tpraorder_hdr WHERE pro_nomor = ? FOR UPDATE`,
         [nomor],
       );
       if (!lama) throw new Error("Data Pra Order tidak ditemukan.");
 
       ({ brgKode } = await siapkanBahanSpanduk(conn, data, lama));
+      const joKode = await siapkanJenisOrder(conn, data, lama);
       const finishing = isSpanduk(data.divisi)
         ? await siapkanFinishingSpanduk(
             conn,
@@ -279,7 +312,7 @@ const save = async (data, userKode, isNewMode) => {
           pro_tanggal=?, pro_cus_kode=?, pro_cus_nama=?, pro_sal_kode=?, pro_nama_pekerjaan=?,
           pro_divisi=?, pro_finishing=?, pro_spesifikasi=?, pro_sampel=?, pro_qty_rencana=?,
           pro_tgl_kirim=?, pro_catatan_deadline=?, pro_keterangan=?, pro_ukuran_bebas=?,
-          pro_brg_kode=?, pro_panjang=?, pro_lebar=?, pro_jml_desain=?,
+          pro_brg_kode=?, pro_panjang=?, pro_lebar=?, pro_jml_desain=?, pro_jo_kode=?,
           pro_bahan_status = IF(?, pro_bahan_status, ''),
           pro_bahan_user = IF(?, pro_bahan_user, NULL),
           pro_bahan_tgl = IF(?, pro_bahan_tgl, NULL),
@@ -305,6 +338,7 @@ const save = async (data, userKode, isNewMode) => {
           panjang,
           lebar,
           jmlDesain,
+          joKode,
           pertahankan,
           pertahankan,
           pertahankan,
@@ -632,8 +666,8 @@ const convertToMintaHarga = async (nomor, userKode) => {
       `INSERT INTO tmintaharga (
         mh_nomor, mh_tanggal, mh_divisi, mh_cus_kode, mh_cus_nama, mh_sal_kode, mh_nama,
         mh_jmlorder, mh_kain, mh_panjang, mh_lebar, mh_ukuran, mh_finishing, mh_cabkaos,
-        mh_ket, mh_status, mh_pro_nomor, date_create, user_create
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "MINTA", ?, NOW(), ?)`,
+        mh_ket, mh_status, mh_pro_nomor, mh_jo_kode, mh_tgl_kirim, date_create, user_create
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "MINTA", ?, ?, ?, NOW(), ?)`,
       [
         mhNomor,
         hdr.pro_tanggal,
@@ -651,6 +685,8 @@ const convertToMintaHarga = async (nomor, userKode) => {
         hdr.pro_cabkaos,
         hdr.pro_keterangan,
         nomor,
+        hdr.pro_jo_kode || null,
+        hdr.pro_tgl_kirim || null,
         userKode,
       ],
     );
@@ -681,6 +717,7 @@ const getPrintData = async (nomor) => {
   const [[hdr]] = await db.query(
     `SELECT h.*, v.Divisi AS DivisiNama, s.sal_nama AS SalesNama,
             bsp.Bhn_Name AS BahanSpandukNama, bsp.Bhn_satuan AS BahanSpandukSatuan,
+            j.jo_nama AS JenisOrderNama,
             DATE_FORMAT(h.pro_tanggal, '%Y-%m-%d') AS TanggalFormat,
             DATE_FORMAT(h.pro_tgl_kirim, '%Y-%m-%d') AS TglKirimFormat,
             DATE_FORMAT(h.date_create, '%Y-%m-%d %H:%i') AS CreatedFormat
@@ -688,6 +725,7 @@ const getPrintData = async (nomor) => {
      LEFT JOIN tdivisi v ON v.kode = h.pro_divisi
      LEFT JOIN tsales s ON s.sal_kode = h.pro_sal_kode
      LEFT JOIN tbahan bsp ON bsp.Bhn_kode = h.pro_brg_kode
+     LEFT JOIN tjenisorder j ON j.jo_kode = h.pro_jo_kode
      WHERE h.pro_nomor = ?`,
     [nomor],
   );
@@ -718,11 +756,29 @@ const getPrintData = async (nomor) => {
     [nomor],
   );
 
+  // Info kapasitas untuk cetakan (hanya informatif, gagal tidak boleh
+  // menggagalkan cetak).
+  let kapasitas = null;
+  try {
+    // require di dalam fungsi supaya aman dari circular import
+    const penjadwalanPpicFormService = require("../ppic/penjadwalanPpicFormService");
+    kapasitas = await penjadwalanPpicFormService.cekKapasitasTanggal({
+      divisi: String(hdr.pro_divisi ?? ""),
+      tanggal: hdr.TglKirimFormat || "",
+      qty: Number(hdr.pro_qty_rencana) || 0,
+      joKode: hdr.pro_jo_kode || "",
+      proNomor: nomor,
+    });
+  } catch (err) {
+    console.error("Gagal cek kapasitas untuk cetak Pra Order:", err);
+  }
+
   return {
     ...hdr,
     Ukuran: ukuran,
     Bahan: bahan,
     ImageUrl: gambarUtama ? gambarUtama.prog_file_path : null,
+    Kapasitas: kapasitas,
   };
 };
 
@@ -808,9 +864,12 @@ const getLookupData = async (nomor) => {
             h.pro_nama_pekerjaan, h.pro_divisi, h.pro_finishing,
             h.pro_qty_rencana, h.pro_mh_nomor, h.pro_keterangan,
             h.pro_brg_kode, h.pro_bahan_status, h.pro_panjang, h.pro_lebar, h.pro_ukuran_bebas,
+            h.pro_jo_kode, j.jo_nama AS JenisOrderNama,
+            DATE_FORMAT(h.pro_tgl_kirim, '%Y-%m-%d') AS tgl_kirim,
             s.sal_nama AS SalesNama
      FROM tpraorder_hdr h
      LEFT JOIN tsales s ON s.sal_kode = h.pro_sal_kode
+     LEFT JOIN tjenisorder j ON j.jo_kode = h.pro_jo_kode
      WHERE h.pro_nomor = ?`,
     [nomor],
   );
@@ -831,14 +890,6 @@ const getLookupData = async (nomor) => {
     .map((b) => b.bj_nama)
     .filter(Boolean)
     .join(" / ");
-  if (spanduk) {
-    // Spanduk: bahan dari master barang, bukan tbahan_jenis
-    const [[bhn]] = await conn.query(
-      `SELECT Bhn_Name AS brg_nama FROM tbahan WHERE Bhn_kode = ?`,
-      [hdr.pro_brg_kode],
-    );
-    kainStr = bhn?.brg_nama || "";
-  }
 
   if (spanduk) {
     const [[bhn]] = await db.query(
@@ -887,6 +938,9 @@ const getLookupData = async (nomor) => {
     ),
     panjang: Number(hdr.pro_panjang) || 0,
     lebar: Number(hdr.pro_lebar) || 0,
+    joKode: hdr.pro_jo_kode || "",
+    joNama: hdr.JenisOrderNama || "",
+    tglKirim: hdr.tgl_kirim || "",
     keterangan: hdr.pro_keterangan || "",
     imageUrl: gambarPertama ? gambarPertama.prog_file_path : null,
     sudahDipakaiOleh:

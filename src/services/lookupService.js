@@ -78,18 +78,18 @@ const searchSpk = async (
       FROM (
         SELECT so_nomor AS Nomor, so_nama AS Nama, so_nama2 AS Nama2,
                so_tanggal AS Tanggal, so_jumlah AS Jumlah, so_ukuran AS Ukuran,
-               so_divisi AS Divisi, so_aktif AS Aktif
+               so_divisi AS Divisi, so_aktif AS Aktif, so_cab AS Cab
         FROM tsalesorder
         UNION ALL
         SELECT spk_nomor, spk_nama, spk_nama2,
                spk_tanggal, spk_jumlah, spk_ukuran,
-               spk_divisi, spk_aktif
+               spk_divisi, spk_aktif, spk_cab
         FROM tspk
         WHERE spk_is_so = 1
         UNION ALL
         SELECT mspk_nomor, mspk_nama, mspk_nama2,
                mspk_tanggal, mspk_jumlah, mspk_ukuran,
-               mspk_divisi, mspk_aktif
+               mspk_divisi, mspk_aktif, mspk_cab
         FROM tmemospk
       ) a
       WHERE Aktif = 'Y'

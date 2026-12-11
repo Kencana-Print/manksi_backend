@@ -25,6 +25,7 @@ router.get(
   verifyToken,
   controller.getPraOrderInfo,
 );
+router.get("/kapasitas-tanggal", verifyToken, controller.cekKapasitasTanggal);
 router.get("/mh-info/:mhNomor", verifyToken, controller.getMhInfo);
 router.get(
   "/penawaran-detail/:penNomor",

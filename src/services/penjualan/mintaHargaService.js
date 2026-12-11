@@ -26,6 +26,7 @@ const getBrowseData = async (startDate, endDate, divisiKode, userInfo) => {
     SELECT 
       h.mh_nomor AS Nomor, 
       v.Divisi AS Divisi,
+      j.jo_nama AS JenisOrder,
       DATE_FORMAT(h.mh_tanggal, '%Y-%m-%d') AS Tanggal, 
       h.mh_cus_nama AS Customer, 
       s.sal_nama AS Sales, 
@@ -82,6 +83,7 @@ const getBrowseData = async (startDate, endDate, divisiKode, userInfo) => {
     FROM tmintaharga h 
     LEFT JOIN tdivisi v ON v.kode = h.mh_divisi 
     LEFT JOIN tsales s ON s.sal_kode = h.mh_sal_kode 
+    LEFT JOIN tjenisorder j ON j.jo_kode = h.mh_jo_kode
     LEFT JOIN kalkulasi.tkalkulasi2_hdr k ON k.kal_nomor = h.mh_nomor_kalkulasi AND h.mh_nomor_kalkulasi LIKE 'KAL-%'
     LEFT JOIN kalkulasi.tkalkulasi_hdr l ON l.kal_nomor = IF(
       h.mh_nomor_kalkulasi LIKE 'KALS%',

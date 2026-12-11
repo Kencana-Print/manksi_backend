@@ -562,6 +562,97 @@ const getKapasitasInfo = async (hdr) => {
   };
 };
 
+const getSmvMap = async () => {
+  const [rows] = await db.query(
+    `SELECT smv_jo_kode AS jo, smv_menit AS menit
+     FROM tsmv_jenisorder WHERE smv_cab = ?`,
+    [KAPASITAS_CABANG],
+  );
+  const smv = {};
+  for (const r of rows) {
+    smv[String(r.jo).toUpperCase()] = r.menit === null ? null : Number(r.menit);
+  }
+  return smv;
+};
+
+// Beban (menit) per periode. Baris Pra Order murni (belum jadi MAP/SO) dibaca
+// jenis ordernya dari tpraorder_hdr. `kecuali` dipakai saat mengecek sebuah
+// dokumen supaya bebannya sendiri tidak terhitung dua kali:
+//   proNomor : baris Pra Order murni dengan nomor itu
+//   soNomor  : baris yang sudah menunjuk SO itu
+//   mapNomor : baris MAP/Penawaran yang menunjuk memo itu dan belum punya SO
+const hitungBebanPeriode = async (nomorList, smv, kecuali = {}) => {
+  const { proNomor = null, soNomor = null, mapNomor = null } = kecuali;
+  const hasil = {};
+  for (const n of nomorList) hasil[n] = { bebanMenit: 0, tanpaSmvPcs: 0 };
+  if (!nomorList.length) return hasil;
+
+  const tambah = (rows) => {
+    for (const r of rows) {
+      const pcs = Number(r.rencana) || 0;
+      const menit = r.jo ? smv[r.jo] : null;
+      if (menit === null || menit === undefined)
+        hasil[r.nomor].tanpaSmvPcs += pcs;
+      else hasil[r.nomor].bebanMenit += pcs * menit;
+    }
+  };
+
+  const [rows] = await db.query(
+    `SELECT d.pjwd_pjw_nomor AS nomor,
+            UPPER(COALESCE(so.so_jo_kode, sp.spk_jo_kode, mp.MSpk_jo_kode)) AS jo,
+            SUM(d.pjwd_rencana) AS rencana
+     FROM tpenjadwalan_ppic_dtl d
+     LEFT JOIN tsalesorder sm
+       ON sm.so_memo = d.pjwd_map_nomor
+       AND sm.so_aktif = 'Y'
+       AND d.pjwd_so_nomor IS NULL
+       AND sm.so_nomor = (
+         SELECT MIN(x.so_nomor) FROM tsalesorder x
+         WHERE x.so_memo = d.pjwd_map_nomor AND x.so_aktif = 'Y')
+     LEFT JOIN tsalesorder so
+       ON so.so_nomor = COALESCE(d.pjwd_so_nomor, sm.so_nomor)
+     LEFT JOIN tspk sp
+       ON sp.spk_nomor = CONVERT(COALESCE(d.pjwd_so_nomor, sm.so_nomor) USING latin1)
+       AND sp.spk_is_so = 0
+       AND so.so_nomor IS NULL
+     LEFT JOIN tmemospk mp
+       ON mp.mspk_nomor = CONVERT(d.pjwd_map_nomor USING latin1)
+       AND sm.so_nomor IS NULL
+     WHERE d.pjwd_pjw_nomor IN (?)
+       AND NOT (d.pjwd_pro_nomor IS NOT NULL
+                AND d.pjwd_so_nomor IS NULL AND d.pjwd_map_nomor IS NULL)
+       ${soNomor ? "AND (d.pjwd_so_nomor IS NULL OR d.pjwd_so_nomor <> ?)" : ""}
+       ${
+         mapNomor
+           ? "AND (d.pjwd_map_nomor IS NULL OR d.pjwd_map_nomor <> ? OR d.pjwd_so_nomor IS NOT NULL)"
+           : ""
+       }
+     GROUP BY d.pjwd_pjw_nomor, jo`,
+    [nomorList, ...(soNomor ? [soNomor] : []), ...(mapNomor ? [mapNomor] : [])],
+  );
+  tambah(rows);
+
+  try {
+    const [proRows] = await db.query(
+      `SELECT d.pjwd_pjw_nomor AS nomor,
+              UPPER(pr.pro_jo_kode) AS jo,
+              SUM(d.pjwd_rencana) AS rencana
+       FROM tpenjadwalan_ppic_dtl d
+       LEFT JOIN tpraorder_hdr pr ON pr.pro_nomor = d.pjwd_pro_nomor
+       WHERE d.pjwd_pjw_nomor IN (?)
+         AND d.pjwd_pro_nomor IS NOT NULL
+         AND d.pjwd_so_nomor IS NULL AND d.pjwd_map_nomor IS NULL
+         ${proNomor ? "AND d.pjwd_pro_nomor <> ?" : ""}
+       GROUP BY d.pjwd_pjw_nomor, jo`,
+      proNomor ? [nomorList, proNomor] : [nomorList],
+    );
+    tambah(proRows);
+  } catch (e) {
+    console.error("Gagal hitung beban Pra Order di periode:", e);
+  }
+  return hasil;
+};
+
 // Ringkasan kapasitas per periode untuk Browse. Hanya P04 Open dan periode yang
 // operatornya sudah ada datanya. Gagal apa pun -> {} supaya Browse tidak ikut gagal.
 const getKapasitasBrowse = async (periode) => {
@@ -583,57 +674,18 @@ const getKapasitasBrowse = async (periode) => {
     const operator = Object.values(perBagian).reduce((s, n) => s + n, 0);
     if (!(operator > 0)) return {};
 
-    const [smvRows] = await db.query(
-      `SELECT smv_jo_kode AS jo, smv_menit AS menit
-       FROM tsmv_jenisorder WHERE smv_cab = ?`,
-      [KAPASITAS_CABANG],
-    );
-    const smv = {};
-    for (const r of smvRows) {
-      smv[String(r.jo).toUpperCase()] =
-        r.menit === null ? null : Number(r.menit);
-    }
-
-    const [rows] = await db.query(
-      `SELECT d.pjwd_pjw_nomor AS nomor,
-              UPPER(COALESCE(so.so_jo_kode, sp.spk_jo_kode, mp.MSpk_jo_kode)) AS jo,
-              SUM(d.pjwd_rencana) AS rencana
-       FROM tpenjadwalan_ppic_dtl d
-       LEFT JOIN tsalesorder sm
-         ON sm.so_memo = d.pjwd_map_nomor
-         AND sm.so_aktif = 'Y'
-         AND d.pjwd_so_nomor IS NULL
-         AND sm.so_nomor = (
-           SELECT MIN(x.so_nomor) FROM tsalesorder x
-           WHERE x.so_memo = d.pjwd_map_nomor AND x.so_aktif = 'Y')
-       LEFT JOIN tsalesorder so
-         ON so.so_nomor = COALESCE(d.pjwd_so_nomor, sm.so_nomor)
-       LEFT JOIN tspk sp
-         ON sp.spk_nomor = CONVERT(COALESCE(d.pjwd_so_nomor, sm.so_nomor) USING latin1)
-         AND sp.spk_is_so = 0
-         AND so.so_nomor IS NULL
-       LEFT JOIN tmemospk mp
-         ON mp.mspk_nomor = CONVERT(d.pjwd_map_nomor USING latin1)
-         AND sm.so_nomor IS NULL
-       WHERE d.pjwd_pjw_nomor IN (?)
-       GROUP BY d.pjwd_pjw_nomor, jo`,
-      [target.map((p) => p.Nomor)],
+    const smv = await getSmvMap();
+    const beban = await hitungBebanPeriode(
+      target.map((p) => p.Nomor),
+      smv,
     );
 
     const kapasitasMenit =
       operator * SEWING_DEFAULT_HARI * SEWING_DEFAULT_JAM * 60;
     const hasil = {};
-    for (const p of target) hasil[p.Nomor] = { bebanMenit: 0, tanpaSmvPcs: 0 };
-    for (const r of rows) {
-      const pcs = Number(r.rencana) || 0;
-      const menit = r.jo ? smv[r.jo] : null;
-      if (menit === null || menit === undefined)
-        hasil[r.nomor].tanpaSmvPcs += pcs;
-      else hasil[r.nomor].bebanMenit += pcs * menit;
-    }
-    for (const nomor of Object.keys(hasil)) {
-      const { bebanMenit, tanpaSmvPcs } = hasil[nomor];
-      hasil[nomor] = {
+    for (const p of target) {
+      const { bebanMenit, tanpaSmvPcs } = beban[p.Nomor];
+      hasil[p.Nomor] = {
         kapasitasMenit,
         bebanMenit,
         persen: (bebanMenit / kapasitasMenit) * 100,
@@ -645,6 +697,92 @@ const getKapasitasBrowse = async (periode) => {
     console.error("Gagal hitung kapasitas browse:", e);
     return {};
   }
+};
+
+// ── Peringatan kapasitas saat memilih Tgl Rencana Kirim di Pra Order Garmen.
+// Hanya informatif. status: TIDAK_BERLAKU | PERIODE_TIDAK_ADA |
+// KAPASITAS_BELUM_ADA | AMAN | HAMPIR_PENUH | MELEBIHI
+const BATAS_HAMPIR_PENUH = 90;
+
+const cekKapasitasTanggal = async ({
+  divisi,
+  tanggal,
+  qty,
+  joKode,
+  proNomor,
+  soNomor,
+  mapNomor,
+  cab,
+}) => {
+  const tgl = String(tanggal || "").substring(0, 10);
+  if (
+    String(divisi) !== "4" ||
+    (cab && String(cab) !== KAPASITAS_CABANG) ||
+    !/^\d{4}-\d{2}-\d{2}$/.test(tgl)
+  ) {
+    return { status: "TIDAK_BERLAKU" };
+  }
+
+  const [[per]] = await db.query(
+    `SELECT pjw_nomor AS nomor,
+            DATE_FORMAT(pjw_tgl1, '%Y-%m-%d') AS tgl1,
+            DATE_FORMAT(pjw_tgl2, '%Y-%m-%d') AS tgl2
+     FROM tpenjadwalan_ppic_hdr
+     WHERE pjw_cab = ? AND pjw_divisi = ? AND pjw_close = 'N'
+       AND ? BETWEEN pjw_tgl1 AND pjw_tgl2
+     ORDER BY pjw_tgl1 LIMIT 1`,
+    [KAPASITAS_CABANG, 4, tgl],
+  );
+  if (!per) return { status: "PERIODE_TIDAK_ADA" };
+  if (per.tgl1 > OPERATOR_BERLAKU_SAMPAI) {
+    return { status: "KAPASITAS_BELUM_ADA", periode: per };
+  }
+
+  const {
+    getMpByBagian,
+    SEWING_DEFAULT_HARI,
+    SEWING_DEFAULT_JAM,
+  } = require("./planningSpkFormService");
+  const perBagian = await getMpByBagian(KAPASITAS_BAGIAN);
+  const operator = Object.values(perBagian).reduce((s, n) => s + n, 0);
+  if (!(operator > 0)) return { status: "KAPASITAS_BELUM_ADA", periode: per };
+
+  const kapasitasMenit =
+    operator * SEWING_DEFAULT_HARI * SEWING_DEFAULT_JAM * 60;
+
+  const smv = await getSmvMap();
+  const beban = await hitungBebanPeriode([per.nomor], smv, {
+    proNomor: proNomor || null,
+    soNomor: soNomor || null,
+    mapNomor: mapNomor || null,
+  });
+  const bebanMenit = beban[per.nomor].bebanMenit;
+
+  const jo = String(joKode || "")
+    .trim()
+    .toUpperCase();
+  const menitJo = jo ? smv[jo] : null;
+  const smvKosong = menitJo === null || menitJo === undefined;
+  const bebanSendiri = smvKosong ? 0 : (Number(qty) || 0) * menitJo;
+
+  const total = bebanMenit + bebanSendiri;
+  const persenSesudah = (total / kapasitasMenit) * 100;
+
+  let status = "AMAN";
+  if (persenSesudah > 100) status = "MELEBIHI";
+  else if (persenSesudah > BATAS_HAMPIR_PENUH) status = "HAMPIR_PENUH";
+
+  return {
+    status,
+    periode: per,
+    kapasitasMenit,
+    bebanMenit,
+    bebanSendiriMenit: bebanSendiri,
+    sisaMenit: kapasitasMenit - total,
+    persenSebelum: Math.round((bebanMenit / kapasitasMenit) * 1000) / 10,
+    persenSesudah: Math.round(persenSesudah * 10) / 10,
+    smvKosong,
+  };
 };
 
 // ── Load untuk mode edit ── (tidak berubah, tetap panggil getDetail dari service browse)
@@ -2656,6 +2794,7 @@ module.exports = {
   pushSoToKomitmenKirim,
   sinkronSoKePeriode,
   getKapasitasBrowse,
+  cekKapasitasTanggal,
   pastikanHeaderKaosan,
   jalankanHeaderKaosan,
   setPlanningKaosan,
