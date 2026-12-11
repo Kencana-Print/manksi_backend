@@ -68,17 +68,23 @@ const getKomponenBySpk = async (spkNomor) => {
 };
 
 // ─────────────────────────────────────────────
-// Cabang dropdown — replika persis FormCreate Delphi (cbCab.Items):
-// user P01 → cuma P01; user P04 → cuma P04; user HO ('' ATAU 'HO-')
-// → P04,P01 dgn P04 default; cabang lain → kosong.
+// Cabang dropdown — PO External hasil peleburan Garmen + MMT:
+// user P01/P04 → cuma cabangnya (form Garmen); user P02/P05/MT1 →
+// cuma cabangnya (form MMT, dipilih host via ?cab=); user HQ →
+// semua cabang (P04,P01,P02,P05,MT1) dgn P04 default.
 // [FIX] Sebelumnya cuma cek falsy (''), padahal representasi HO di
 // project ini bisa '' ATAU 'HO-' (lihat konvensi frmMenu.cab).
+// Kriteria HQ disamakan dgn browse PO External di frontend.
 // ─────────────────────────────────────────────
+const CAB_GARMEN = ["P01", "P04"];
+const CAB_MMT = ["P02", "P05", "MT1"];
 const getCabangOptions = (userCabang) => {
-  if (userCabang === "P01") return { options: ["P01"], default: "P01" };
-  if (userCabang === "P04") return { options: ["P04"], default: "P04" };
-  if (!userCabang || userCabang === "HO-") {
-    return { options: ["P04", "P01"], default: "P04" };
+  const cabUser = String(userCabang || "").trim().toUpperCase();
+  if (CAB_GARMEN.includes(cabUser) || CAB_MMT.includes(cabUser)) {
+    return { options: [cabUser], default: cabUser };
+  }
+  if (!cabUser || cabUser === "ALL" || cabUser === "ADMIN" || cabUser.startsWith("HO")) {
+    return { options: ["P04", "P01", ...CAB_MMT], default: "P04" };
   }
   return { options: [], default: "" };
 };
@@ -331,6 +337,14 @@ const save = async (data, isNewMode, userKode) => {
   } else if (await isTutupBuku(Tanggal)) {
     throw new Error(
       "Anda tidak boleh input di tanggal periode yg sudah diclose.",
+    );
+  }
+
+  // 1b) Cabang harus grup Garmen — cab MMT (${CAB_MMT.join("/")}) disimpan
+  // lewat form PO External MMT (host memilih form dari ?cab=), bukan di sini.
+  if (!CAB_GARMEN.includes(String(Cab || "").trim().toUpperCase())) {
+    throw new Error(
+      "Cabang tsb bukan Cabang Garmen. Gunakan form PO External MMT untuk cabang tsb.",
     );
   }
 
