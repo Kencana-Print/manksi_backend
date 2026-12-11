@@ -1459,6 +1459,9 @@ app.use(
   mmtPenerimaanPoExtRoutes,
 );
 app.use("/api/mmt/penerimaan-po-external", mmtPenerimaanPoExtRoutes);
+// Alias kanonis frontend (selaras sistem MMT standalone): FE memanggil
+// /api/mmt/penerimaan-po-ext-mmt/* — tanpa mount ini semua request 404.
+app.use("/api/mmt/penerimaan-po-ext-mmt", mmtPenerimaanPoExtRoutes);
 
 // 4d. Transaksi Khusus - Pengiriman
 app.use("/api/mmt/transaksi-khusus/pengiriman/stbj", mmtStbjRoutes);

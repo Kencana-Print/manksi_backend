@@ -56,6 +56,15 @@ exports.save = async (req, res) => {
     }
 };
 
+exports.printData = async (req, res) => {
+    try {
+        const data = await service.getPrintData(req.params.nomor);
+        res.json({ success: true, data });
+    } catch (err) {
+        res.status(404).json({ success: false, message: err.message });
+    }
+};
+
 exports.getById = async (req, res) => {
     try {
         const data = await service.getDetailByNomor(req.params.nomor);
