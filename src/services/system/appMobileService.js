@@ -21,7 +21,8 @@ const hitungSha256 = (berkas) =>
 const bacaRilis = async () => {
   let meta;
   try {
-    meta = JSON.parse(await fs.promises.readFile(META, "utf8"));
+    const mentah = await fs.promises.readFile(META, "utf8");
+    meta = JSON.parse(mentah.replace(/^\uFEFF/, ""));
   } catch {
     return null;
   }

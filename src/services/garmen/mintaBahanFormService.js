@@ -40,6 +40,12 @@ const hitungJumlahMinta = (pcs, babaran, satuan) => {
   return Number(hasil.toFixed(2));
 };
 
+const bulatkanQty = (v) => {
+  const n = Number(v) || 0;
+  const hasil = Number(n.toFixed(2));
+  return n > 0 && hasil === 0 ? 0.01 : hasil;
+};
+
 // --- HELPER: CEK STATUS PIN 5 ---
 const checkPinStatus = async (nomor, conn) => {
   const qPin = `SELECT pin_urut, pin_acc, pin_dipakai FROM tspk_pin5 WHERE pin_trs="MINTA BAHAN" AND pin_nomor=? ORDER BY pin_urut DESC LIMIT 1`;
@@ -280,7 +286,7 @@ const getSpkDetailsAndMkb = async (
         babaran: r.babaran,
         pcs: pcs,
         butuh: r.butuh,
-        jumlah: Number(Number(r.butuh).toFixed(2)),
+        jumlah: bulatkanQty(r.butuh),
         komponen: spanduk ? "" : r.komponen,
         ket: "",
       };
@@ -388,7 +394,7 @@ const kunciQtyDariMkb = async (conn, payload) => {
     }
     d.pcs = Number(Jumlah) || 0;
     d.babaran = Number(m.babaran) || 0;
-    d.jumlah = Number(Number(m.butuh).toFixed(2));
+    d.jumlah = bulatkanQty(m.butuh);
   }
 };
 

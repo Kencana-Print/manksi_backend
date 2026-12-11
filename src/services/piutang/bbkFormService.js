@@ -229,6 +229,65 @@ const periodeTertutup = async (tgl, cid = "BBK") => {
   return limitDate < today;
 };
 
+// Label jenis voucher untuk uraian. Lengkapi sesuai hasil query voud_type;
+// tipe yang belum terdaftar tampil apa adanya.
+const LABEL_JENIS_VOUCHER = {
+  BPB: "BPB Bahan",
+  BPJ: "BPB Jasa",
+  MMT: "BPB MMT",
+  BPE: "BPB PO Ext MMT",
+  POJ: "PO Jasa MMT",
+  BPG: "BPB Non Bahan",
+  POL: "Rekap Belanja",
+  POB: "PO Bahan",
+  PON: "PO Non Bahan",
+  RES: "Resi Surat Jalan",
+};
+
+const uraianVoucher = (info, nomor) => {
+  const jenis = [
+    ...new Set(
+      String(info?.jenis || "")
+        .split(",")
+        .map((t) => t.trim())
+        .filter(Boolean)
+        .map((t) => LABEL_JENIS_VOUCHER[t] || t),
+    ),
+  ].join(" / ");
+  const label = jenis || "Pembayaran voucher";
+  return info?.supplier ? `${label} (${info.supplier})` : `${label} ${nomor}`;
+};
+
+const ambilInfoUraianVoucher = async (conn, nomors) => {
+  const daftar = [
+    ...new Set(nomors.map((n) => String(n).trim()).filter(Boolean)),
+  ];
+  if (!daftar.length) return new Map();
+  const [rows] = await conn.query(
+    `SELECT h.vou_nomor AS nomor, IFNULL(s.sup_nama, '') AS supplier,
+            (SELECT GROUP_CONCAT(DISTINCT v.voud_type)
+             FROM tvoucher_dtl v WHERE v.voud_vou_nomor = h.vou_nomor) AS jenis
+     FROM tvoucher_hdr h
+     LEFT JOIN tsupplier s ON s.sup_kode = h.vou_sup_kode
+     WHERE h.vou_nomor IN (?)`,
+    [daftar],
+  );
+  return new Map(rows.map((r) => [r.nomor, r]));
+};
+
+const getRekapPanggilRowsBbk = async (rekapNomor) => {
+  const rows = await getRekapPanggilRows(rekapNomor);
+  const info = await ambilInfoUraianVoucher(
+    db,
+    rows.filter((r) => r.jenis === "VOU").map((r) => r.trs),
+  );
+  return rows.map((r) =>
+    r.jenis === "VOU"
+      ? { ...r, uraian: uraianVoucher(info.get(r.trs), r.trs) }
+      : r,
+  );
+};
+
 // ── Baris dari Rekap Pembayaran (voucher) ─────────────────────────────
 // Server memastikan: voucher ada, supplier sama, belum dipakai dokumen
 // lain (PJT/BBK lain), sisa > 0. Nominal diambil dari sisa voucher di
@@ -402,11 +461,17 @@ const getVoucherBbkOptions = async (search = "", bbkNomor = "") => {
     petaBank.set(b.kode, arr);
   }
 
+  const infoUraian = await ambilInfoUraianVoucher(
+    db,
+    rows.map((r) => r.nomor),
+  );
+
   return rows.map((r) => {
     const daftar = petaBank.get(r.supKode) || [];
     const b = daftar[0];
     return {
       trs: r.nomor,
+      uraian: uraianVoucher(infoUraian.get(r.nomor), r.nomor),
       tanggal: r.tanggal,
       kode: r.supKode,
       nama: r.supplier,
@@ -670,10 +735,13 @@ const saveData = async (payload, user) => {
   let localNn = 0;
 
   try {
-    // Baris dari Rekap: uraian default, lalu validasi ke voucher (server
-    // yang menentukan nominal).
+    const vouKosong = detail
+      .filter((d) => d.vou && !d.uraian)
+      .map((d) => d.vou);
+    const infoVou = await ambilInfoUraianVoucher(conn, vouKosong);
     for (const d of detail) {
-      if (d.vou && !d.uraian) d.uraian = `Pembayaran voucher ${d.vou}`;
+      if (d.vou && !d.uraian)
+        d.uraian = uraianVoucher(infoVou.get(String(d.vou).trim()), d.vou);
       if (d.pgj && !d.uraian)
         d.uraian = `Pembayaran Pengajuan Dana ${String(d.pgj).split("|")[0]}`;
       if (d.ins && !d.uraian) d.uraian = `Pembayaran Insentif ${d.ins}`;
@@ -1135,7 +1203,7 @@ module.exports = {
   getOutstandingMintaBeli,
   getOutstandingMintaBeliDetail,
   getRekapPanggilOptions,
-  getRekapPanggilRows,
+  getRekapPanggilRows: getRekapPanggilRowsBbk,
   lepasTautanVoucher,
   validasiVoucherRekap,
   pasangTautanVoucher,
@@ -1148,4 +1216,6 @@ module.exports = {
   validasiInsentifBbk,
   lepasInsentifBbk,
   lepasKlaimBbk,
+  ambilInfoUraianVoucher,
+  uraianVoucher,
 };

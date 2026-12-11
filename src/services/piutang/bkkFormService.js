@@ -13,6 +13,8 @@ const {
   getVoucherBbkOptions,
   getPengajuanDanaBbkOptions,
   validasiPengajuanDanaBbk,
+  ambilInfoUraianVoucher,
+  uraianVoucher,
 } = require("./bbkFormService");
 
 // ── Lookup account header (KAS sesuai cabang) ─────────────────────────
@@ -335,10 +337,13 @@ const saveData = async (payload, user) => {
   let localNn = 0; // reset counter otomatis per transaksi
 
   try {
-    // Baris dari Rekap: uraian default, lalu validasi ke voucher (server
-    // yang menentukan nominal).
+    const vouKosong = detail
+      .filter((d) => d.vou && !d.uraian)
+      .map((d) => d.vou);
+    const infoVou = await ambilInfoUraianVoucher(conn, vouKosong);
     for (const d of detail) {
-      if (d.vou && !d.uraian) d.uraian = `Pembayaran voucher ${d.vou}`;
+      if (d.vou && !d.uraian)
+        d.uraian = uraianVoucher(infoVou.get(String(d.vou).trim()), d.vou);
       if (d.pgj && !d.uraian)
         d.uraian = `Pembayaran Pengajuan Dana ${String(d.pgj).split("|")[0]}`;
     }
