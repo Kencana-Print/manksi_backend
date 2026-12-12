@@ -31,7 +31,8 @@ const getBrowseLhkBs = async (tglAwal, tglAkhir, user) => {
            h.lbh_pab_kode AS Kode_Pabrik,
            p.pab_nama AS Nama_Pabrik,
            (SELECT IFNULL(SUM(d.lbd_bs_quiring + d.lbd_bs_cetak + d.lbd_bs_bahan
-                              + d.lbd_bs_jahit + d.lbd_bs_lipat), 0)
+                   + d.lbd_bs_jahit + d.lbd_bs_lipat
+                   + d.lbd_bs_kantor + d.lbd_bs_tusir + d.lbd_bs_cuci), 0)
               FROM ${T.dtl} d
              WHERE d.lbd_lbh_nomor = h.lbh_nomor) AS Total_BS
     FROM ${T.hdr} h
@@ -60,7 +61,10 @@ const getDetailLhkBs = async (tglAwal, tglAkhir, user) => {
            d.lbd_bs_cetak AS BS_Cetak,
            d.lbd_bs_bahan AS BS_Bahan,
            d.lbd_bs_jahit AS BS_Jahit,
-           d.lbd_bs_lipat AS BS_Lipat
+           d.lbd_bs_lipat AS BS_Lipat,
+           d.lbd_bs_kantor AS BS_Kantor,
+           d.lbd_bs_tusir AS BS_Tusir,
+           d.lbd_bs_cuci AS BS_Cuci
     FROM ${T.dtl} d
     JOIN ${T.hdr} h ON h.lbh_nomor = d.lbd_lbh_nomor
     LEFT JOIN (${SUMBER_SPK}) x ON x.spk_nomor = d.lbd_spk_nomor

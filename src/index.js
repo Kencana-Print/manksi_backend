@@ -70,6 +70,7 @@ const konfirmasiPraOrderRoutes = require("./routes/ppic/konfirmasiPraOrderRoutes
 const spandukMasterBahanRoutes = require("./routes/spanduk/daftar/masterBahanRoutes");
 const spandukBahanPenolongRoutes = require("./routes/spanduk/daftar/bahanPenolongRoutes");
 const spandukToleransiRoutes = require("./routes/spanduk/daftar/toleransiRoutes");
+const masterBsRoutes = require("./routes/master/masterBsRoutes");
 const spandukLhkDesignRoutes = require("./routes/spanduk/lhk/lhkDesignRoutes");
 const spandukLhkDesignFormRoutes = require("./routes/spanduk/lhk/lhkDesignFormRoutes");
 const spandukLhkHapusPlankanRoutes = require("./routes/spanduk/lhk/lhkHapusPlankanRoutes");
@@ -698,6 +699,7 @@ app.use("/api/ppic/konfirmasi-pra-order", konfirmasiPraOrderRoutes);
 app.use("/api/spanduk/daftar/master-bahan", spandukMasterBahanRoutes);
 app.use("/api/spanduk/daftar/bahan-penolong", spandukBahanPenolongRoutes);
 app.use("/api/spanduk/daftar/toleransi", spandukToleransiRoutes);
+app.use("/api/master/bs", masterBsRoutes);
 app.use("/api/spanduk/lhk/lhk-design", spandukLhkDesignRoutes);
 app.use("/api/spanduk/lhk/lhk-design-form", spandukLhkDesignFormRoutes);
 app.use("/api/spanduk/lhk/lhk-hapus-plankan", spandukLhkHapusPlankanRoutes);

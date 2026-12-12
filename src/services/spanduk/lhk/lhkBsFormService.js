@@ -60,11 +60,23 @@ const siapkanData = (body = {}) => {
     const bsBahan = bilangan(d.BS_Bahan, `Baris ${n}: BS Bahan`);
     const bsJahit = bilangan(d.BS_Jahit, `Baris ${n}: BS Jahit`);
     const bsLipat = bilangan(d.BS_Lipat, `Baris ${n}: BS Lipat`);
-    if (bsQuiring + bsCetak + bsBahan + bsJahit + bsLipat <= 0) {
-      throw galat(`Baris ${n}: minimal satu kolom BS harus lebih dari 0`);
-    }
+    const opsi = (v, label) =>
+      v === undefined || v === null ? null : bilangan(v, label);
+    const bsKantor = opsi(d.BS_Kantor, `Baris ${n}: BS Kantor`);
+    const bsTusir = opsi(d.BS_Tusir, `Baris ${n}: BS Tusir`);
+    const bsCuci = opsi(d.BS_Cuci, `Baris ${n}: BS Cuci`);
 
-    return { spk, bsQuiring, bsCetak, bsBahan, bsJahit, bsLipat };
+    return {
+      spk,
+      bsQuiring,
+      bsCetak,
+      bsBahan,
+      bsJahit,
+      bsLipat,
+      bsKantor,
+      bsTusir,
+      bsCuci,
+    };
   });
 
   return { tanggal, pabrik, baris };
@@ -81,8 +93,41 @@ const validasiSumberBaris = async (q, baris, user) => {
 };
 
 const simpanDetail = async (conn, nomor, baris) => {
+  // Kolom hasil migrasi: bila payload tidak mengirim, pakai nilai lama
+  const [lama] = await conn.query(
+    `SELECT lbd_spk_nomor, lbd_bs_kantor, lbd_bs_tusir, lbd_bs_cuci
+     FROM ${T.dtl} WHERE lbd_lbh_nomor = ?`,
+    [nomor],
+  );
+  const petaLama = new Map(
+    lama.map((r) => [String(r.lbd_spk_nomor).toUpperCase(), r]),
+  );
+  const lengkap = baris.map((b) => {
+    const l = petaLama.get(b.spk.toUpperCase());
+    return {
+      ...b,
+      bsKantor: b.bsKantor ?? l?.lbd_bs_kantor ?? 0,
+      bsTusir: b.bsTusir ?? l?.lbd_bs_tusir ?? 0,
+      bsCuci: b.bsCuci ?? l?.lbd_bs_cuci ?? 0,
+    };
+  });
+  lengkap.forEach((b, i) => {
+    const total =
+      b.bsQuiring +
+      b.bsCetak +
+      b.bsBahan +
+      b.bsJahit +
+      b.bsLipat +
+      b.bsKantor +
+      b.bsTusir +
+      b.bsCuci;
+    if (total <= 0) {
+      throw galat(`Baris ${i + 1}: minimal satu kolom BS harus lebih dari 0`);
+    }
+  });
+
   await conn.query(`DELETE FROM ${T.dtl} WHERE lbd_lbh_nomor = ?`, [nomor]);
-  const values = baris.map((b) => [
+  const values = lengkap.map((b) => [
     nomor,
     b.spk,
     b.bsQuiring,
@@ -90,11 +135,15 @@ const simpanDetail = async (conn, nomor, baris) => {
     b.bsBahan,
     b.bsJahit,
     b.bsLipat,
+    b.bsKantor,
+    b.bsTusir,
+    b.bsCuci,
   ]);
   await conn.query(
     `INSERT INTO ${T.dtl}
        (lbd_lbh_nomor, lbd_spk_nomor, lbd_bs_quiring, lbd_bs_cetak,
-        lbd_bs_bahan, lbd_bs_jahit, lbd_bs_lipat)
+        lbd_bs_bahan, lbd_bs_jahit, lbd_bs_lipat,
+        lbd_bs_kantor, lbd_bs_tusir, lbd_bs_cuci)
      VALUES ?`,
     [values],
   );
@@ -144,7 +193,10 @@ const getLhkBsById = async (nomor, user) => {
             d.lbd_bs_cetak AS BS_Cetak,
             d.lbd_bs_bahan AS BS_Bahan,
             d.lbd_bs_jahit AS BS_Jahit,
-            d.lbd_bs_lipat AS BS_Lipat
+            d.lbd_bs_lipat AS BS_Lipat,
+            d.lbd_bs_kantor AS BS_Kantor,
+            d.lbd_bs_tusir AS BS_Tusir,
+            d.lbd_bs_cuci AS BS_Cuci
      FROM ${T.dtl} d
      LEFT JOIN (
        SELECT spk_nomor, spk_nama, spk_jumlah,
