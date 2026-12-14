@@ -5,16 +5,11 @@ const DIVISI_BOLEH = [1, 5];
 // MP-13: batas "SPK/MAP lama" yang dikecualikan dari gate rantai LHK
 const TANGGAL_MULAI_MUTASI = "2026-10-13";
 const REGEX_TANGGAL = /^\d{4}-\d{2}-\d{2}$/;
-// Batas tanggal potong stok = tanggal stok awal P02 diinput (opname go-live).
-// LHK bertanggal sebelum ini tidak memotong stok, baru maupun diubah, karena
-// stoknya belum ada. GANTI saat cutover ke tanggal stok awal di DB prod.
-// Dipakai LHK Afdruk dan LHK Proof.
-const TANGGAL_MULAI_POTONG_STOK = "2026-11-01";
-
-// tanggal = 'YYYY-MM-DD'. lhkLama = LHK yang baris pemakaiannya sudah bertanda
-// potong_stok = 0.
-const bolehPotongStok = (tanggal, lhkLama) =>
-  !lhkLama && tanggal >= TANGGAL_MULAI_POTONG_STOK;
+// LHK spanduk P02 hanya catatan pemakaian bahan. Stok keluar lewat Realisasi
+// (keputusan 14 Des 2026, berlaku untuk LHK bertanggal 2 Des 2026 ke atas).
+// Semua pemanggil memakai fungsi ini, jadi flag potong_stok selalu 0 dan
+// trigger tlhk_*_bahan tidak lagi menulis ke tmasterstok_*.
+const bolehPotongStok = () => false;
 
 const galat = (pesan, jenis) => {
   const e = new Error(pesan);
