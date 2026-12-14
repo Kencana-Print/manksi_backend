@@ -1,11 +1,25 @@
-// Pembatas data per cabang login. JWT menyimpan `cabang`.
-// HQ/ADMIN/ALL/HO* = semua cabang (scope null); selain itu hanya cabangnya sendiri.
+// Pembatas data per cabang login. JWT menyimpan `cabang` dan `bagian`.
+// - HQ (ADMIN/ALL/HO*) dan bagian FINANCE (yang membuat PO) = semua cabang.
+// - Cabang MMT (P05 / MMT) = P05, P02, MT1.
+// - Selain itu hanya cabangnya sendiri.
 const db = require("../config/database");
 
+const CAB_MMT = ["P05", "P02", "MT1"];
+
+const norm = (v) => String(v || "").trim().toUpperCase();
+
+// Cabang login; "MMT" disamakan dengan P05.
+const cabAsli = (user) => {
+  const c = norm(user?.cabang);
+  return c === "MMT" ? "P05" : c;
+};
+
+// Daftar cabang yang boleh diakses; null = semua.
 const cabScope = (user) => {
-  const c = String(user?.cabang || "").trim().toUpperCase();
+  const c = cabAsli(user);
   if (!c || c === "ALL" || c === "ADMIN" || c.startsWith("HO")) return null;
-  return c;
+  if (norm(user?.bagian) === "FINANCE") return null;
+  return c === "P05" ? CAB_MMT : [c];
 };
 
 const TOLAK = { success: false, message: "Data bukan cabang anda." };
@@ -14,9 +28,9 @@ const TOLAK = { success: false, message: "Data bukan cabang anda." };
 const batasCabangQuery = (req, res, next) => {
   const s = cabScope(req.user);
   if (!s) return next();
-  const q = String(req.query.cab || "").trim().toUpperCase();
-  if (q && q !== "ALL" && q !== s) return res.status(403).json(TOLAK);
-  req.query.cab = s;
+  const q = norm(req.query.cab);
+  if (q && q !== "ALL" && !s.includes(q)) return res.status(403).json(TOLAK);
+  if (!q || q === "ALL") req.query.cab = cabAsli(req.user);
   next();
 };
 
@@ -24,8 +38,8 @@ const batasCabangQuery = (req, res, next) => {
 const batasCabangBody = (ambilCab) => (req, res, next) => {
   const s = cabScope(req.user);
   if (!s) return next();
-  const c = String(ambilCab(req) || "").trim().toUpperCase();
-  if (c && c !== s) return res.status(403).json(TOLAK);
+  const c = norm(ambilCab(req));
+  if (c && !s.includes(c)) return res.status(403).json(TOLAK);
   next();
 };
 
@@ -41,7 +55,7 @@ const batasCabangNomor =
         `SELECT ${kolCab} AS cab FROM ${tabel} WHERE ${kolNomor} = ? LIMIT 1`,
         [nomor],
       );
-      if (r.length && String(r[0].cab || "").trim().toUpperCase() !== s)
+      if (r.length && !s.includes(norm(r[0].cab)))
         return res.status(403).json(TOLAK);
       next();
     } catch (e) {
@@ -52,8 +66,7 @@ const batasCabangNomor =
 // Jalur khusus cabang: user non-HQ hanya lolos bila cabang loginnya memenuhi izin(cab).
 const batasCabangIzin = (izin) => (req, res, next) => {
   if (!cabScope(req.user)) return next();
-  const c = String(req.user?.cabang || "").trim().toUpperCase();
-  if (!izin(c)) return res.status(403).json(TOLAK);
+  if (!izin(cabAsli(req.user))) return res.status(403).json(TOLAK);
   next();
 };
 

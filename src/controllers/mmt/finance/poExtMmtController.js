@@ -1,6 +1,16 @@
 // Pastikan nama file service sesuai dengan file fisik Anda (misal: poExternal.service)
 const poService = require("../../../services/mmt/finance/poExtMmtService");
 const tutupBukuService = require("../../../services/tutupBukuService");
+const { cabScope } = require("../../../middleware/cabangScope");
+
+// Filter cabang: ?cab= hanya boleh mempersempit hak user, tidak memperluas.
+const cabFilter = (user, cab) => {
+  const boleh = cabScope(user);
+  const q = String(cab || "").trim().toUpperCase();
+  const pilih = q && q !== "ALL" && !q.startsWith("HO") ? q : null;
+  if (pilih && (!boleh || boleh.includes(pilih))) return [pilih];
+  return boleh;
+};
 
 const browse = async (req, res) => {
   try {
@@ -11,7 +21,7 @@ const browse = async (req, res) => {
     const data = await poService.getPoExternalBrowse(
       startDate,
       endDate,
-      cab || req.user?.cabang || req.user?.cab,
+      cabFilter(req.user, cab),
       search,
     );
 
@@ -25,10 +35,7 @@ const browse = async (req, res) => {
 const remove = async (req, res) => {
   try {
     const { nomor } = req.params;
-    await poService.deletePoExternal(
-      nomor,
-      req.user?.cabang || req.user?.cab,
-    );
+    await poService.deletePoExternal(nomor, cabScope(req.user));
     res.json({ success: true, message: "Berhasil dihapus" });
   } catch (error) {
     res.status(400).json({ success: false, message: error.message });

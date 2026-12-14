@@ -65,7 +65,7 @@ const getPoJasaBrowse = async (startDate, endDate, userCab) => {
       WHERE 1=1
       ${dateConds.length ? "AND " + dateConds.join(" AND ") : ""}
       AND h.poe_cab IN ('P02', 'P04', 'P05', 'MT1')
-      ${userCab ? "AND h.poe_cab = ?" : ""}
+      ${userCab ? "AND h.poe_cab IN (?)" : ""}
     ) x
     ORDER BY x.Nomor DESC
   `;
@@ -96,7 +96,7 @@ const deletePoJasa = async (nomor, userCab) => {
     if (rows.length === 0) throw new Error("Data PO Jasa tidak ditemukan");
     const data = rows[0];
 
-    if (userCab && data.poe_cab !== userCab) {
+    if (userCab && !userCab.includes(data.poe_cab)) {
       throw new Error("Bukan data cabang anda");
     }
 
@@ -183,7 +183,7 @@ const getExportDetail = async (startDate, endDate, userCab) => {
      LEFT JOIN tsupplier u ON u.Sup_kode = h.poe_sup
      WHERE h.poe_tanggal >= ? AND h.poe_tanggal <= ?
        AND h.poe_cab IN ('P02', 'P04', 'P05', 'MT1')
-       ${userCab ? "AND h.poe_cab = ?" : ""}
+       ${userCab ? "AND h.poe_cab IN (?)" : ""}
      ORDER BY h.poe_nomor DESC, d.poeb_nourut`,
     userCab ? [...params, userCab] : params,
   );

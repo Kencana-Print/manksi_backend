@@ -150,6 +150,13 @@ exports.savePengajuan = async (data, nomorToEdit, userLogin) => {
     const serverTime = format(new Date(), "yyyy-MM-dd HH:mm:ss");
 
     if (nomorToEdit) {
+      const [lama] = await connection.query(
+        "SELECT pp_acc_req FROM tpengajuan_permintaan_hdr WHERE pp_nomor = ? FOR UPDATE",
+        [nomorToEdit],
+      );
+      if (lama[0]?.pp_acc_req === "Y")
+        throw new Error("Sudah di-ACC, tidak dapat diubah.");
+
       await connection.query(
         `
     UPDATE tpengajuan_permintaan_hdr SET 
