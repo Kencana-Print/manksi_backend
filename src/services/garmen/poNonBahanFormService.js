@@ -477,8 +477,35 @@ const saveData = async (payload, user) => {
     const zdtClose = await tutupBukuService.getTanggalTutupBuku();
     let pinStatus = "";
     let pinUrut = 0;
+    let bukaKunciPin = false; // PO terkunci tapi dibuka sekali oleh pengajuan ubah yang di-ACC
+    let supLama = "";
+    let mbLama = new Set(); // permintaan yang sudah ada di PO ini (mode edit)
+    let direksi = Number(po_direksi) === 1;
 
     if (isEdit) {
+      const [[cur]] = await conn.query(
+        `SELECT po_status, po_jenis, po_tanggal, po_direksi, po_sup_kode
+         FROM tgarmenpo_hdr WHERE po_nomor = ? FOR UPDATE`,
+        [po_nomor],
+      );
+      if (!cur) throw new Error("Nomor tersebut belum ada.");
+
+      // Voucher tidak bisa dibuka lewat pengajuan ubah: PON langsung atau BPG milik BPB PO ini
+      const [[cekVoucher]] = await conn.query(
+        `SELECT
+           (SELECT COUNT(*) FROM tvoucher_dtl
+             WHERE voud_nota = ? AND voud_type = 'PON')
+         + (SELECT COUNT(*) FROM tvoucher_dtl v
+             INNER JOIN tgarmenbpb_hdr b ON b.bpb_nomor = v.voud_nota
+             WHERE v.voud_type = 'BPG' AND b.bpb_po_nomor = ?) AS total`,
+        [po_nomor, po_nomor],
+      );
+      if (Number(cekVoucher.total) > 0) {
+        throw new Error(
+          "PO tsb sudah dibuatkan Voucher Pembayaran. Tidak bisa disimpan.",
+        );
+      }
+
       const [pinRows] = await conn.query(
         `SELECT pin_urut, pin_acc, pin_dipakai FROM tspk_pin5 WHERE pin_trs="PO GARMEN" AND pin_nomor=? ORDER BY pin_urut DESC LIMIT 1`,
         [po_nomor],
@@ -492,73 +519,40 @@ const saveData = async (payload, user) => {
               ? "ACC"
               : "MINTA";
       }
-      if (["MINTA", "WAIT", "TOLAK"].includes(pinStatus)) {
-        throw new Error(
-          "Transaksi tsb sudah diclose. Silahkan minta approve untuk bisa menyimpan perubahan data.",
-        );
-      }
-    }
 
-    if (zdtClose && tglPO < zdtClose && pinStatus !== "ACC") {
-      throw new Error(
-        "Anda tidak boleh input di tanggal periode yg sudah diclose.",
-      );
-    }
-
-    if (isEdit) {
-      const [cekBpbExist] = await conn.query(
+      const [[cekBpb]] = await conn.query(
         `SELECT COUNT(*) AS total FROM tgarmenbpb_hdr WHERE bpb_po_nomor = ?`,
         [po_nomor],
       );
-      if (cekBpbExist[0].total > 0) {
-        throw new Error(
-          "PO tsb sudah ada penerimaan BPB. Tidak bisa disimpan.",
-        );
-      }
-    }
+      const statusPo = String(cur.po_status || "").trim();
+      const alasanKunci = [];
+      if (zdtClose && new Date(cur.po_tanggal) < zdtClose)
+        alasanKunci.push("periode sudah diclose");
+      if (Number(cekBpb.total) > 0) alasanKunci.push("sudah ada BPB");
+      if (statusPo !== "") alasanKunci.push(`status ${statusPo}`);
 
-    if (isEdit) {
-      const [[cekVoucher]] = await conn.query(
-        `SELECT COUNT(*) AS total FROM tvoucher_dtl
-         WHERE voud_nota = ? AND voud_type = 'PON'`,
-        [po_nomor],
-      );
-      if (Number(cekVoucher.total) > 0) {
+      if (alasanKunci.length && pinStatus !== "ACC") {
         throw new Error(
-          "PO tsb sudah dibuatkan Voucher Pembayaran. Tidak bisa disimpan.",
+          `PO terkunci (${alasanKunci.join(", ")}). Ajukan "Pengajuan Ubah" dari browse PO dan minta ACC di Tools > Approve Perubahan Data.`,
         );
       }
-    }
+      bukaKunciPin = alasanKunci.length > 0 && pinStatus === "ACC";
 
-    let mbLama = new Set(); // permintaan yang sudah ada di PO ini (mode edit)
-    let direksi = Number(po_direksi) === 1;
-    if (isEdit) {
-      const [[cur]] = await conn.query(
-        `SELECT po_status, po_jenis, po_tanggal, po_direksi
-         FROM tgarmenpo_hdr WHERE po_nomor = ? FOR UPDATE`,
-        [po_nomor],
-      );
-      if (!cur) throw new Error("Nomor tersebut belum ada.");
-      if (String(cur.po_status || "").trim() !== "") {
-        throw new Error(`Sudah ${cur.po_status}, tidak dapat diubah.`);
-      }
-      if (
-        zdtClose &&
-        new Date(cur.po_tanggal) < zdtClose &&
-        pinStatus !== "ACC"
-      ) {
-        throw new Error(
-          "Transaksi tsb sudah diclose. Silahkan minta approve untuk bisa menyimpan perubahan data.",
-        );
-      }
       po_jenis = cur.po_jenis;
       direksi = Number(cur.po_direksi) === 1; // terkunci setelah simpan
+      supLama = String(cur.po_sup_kode || "");
 
       const [lama] = await conn.query(
         `SELECT DISTINCT pod_mb_nomor FROM tgarmenpo_dtl WHERE pod_nomor = ?`,
         [po_nomor],
       );
       mbLama = new Set(lama.map((r) => r.pod_mb_nomor).filter(Boolean));
+    }
+
+    if (zdtClose && tglPO < zdtClose && pinStatus !== "ACC") {
+      throw new Error(
+        "Anda tidak boleh input di tanggal periode yg sudah diclose.",
+      );
     }
 
     // Dicek SETELAH po_jenis diambil dari database (mode edit), bukan dari payload
@@ -758,6 +752,20 @@ const saveData = async (payload, user) => {
     }
     const mbList = [...perMb.keys()];
     const po_mb_nomor = mbList[0] || ""; // PO direksi: kosong
+    // PO yang dibuka lewat pengajuan ubah: hanya isi baris yang boleh berubah
+    if (bukaKunciPin) {
+      if (String(po_sup_kode) !== supLama) {
+        throw new Error(
+          "Supplier tidak boleh diubah pada PO yang dibuka lewat pengajuan ubah.",
+        );
+      }
+      const baru = mbList.filter((m) => m && !mbLama.has(m));
+      if (baru.length) {
+        throw new Error(
+          `Tidak boleh menambah permintaan baru pada PO yang dibuka lewat pengajuan ubah (${baru.join(", ")}).`,
+        );
+      }
+    }
 
     // 4. Eksekusi Header Upsert
     if (isEdit) {
@@ -852,6 +860,11 @@ const saveData = async (payload, user) => {
         `UPDATE tspk_pin5 SET pin_dipakai="Y" WHERE pin_trs="PO GARMEN" AND pin_nomor=? AND pin_urut=?`,
         [po_nomor, pinUrut],
       );
+    }
+
+    // PO dibuka lewat pengajuan ubah: hitung ulang status PO dan permintaannya dari BPB per kode
+    if (bukaKunciPin) {
+      await refreshStatusBpb(conn, { poNomor: po_nomor, bolehKosong: true });
     }
 
     await conn.commit();

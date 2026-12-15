@@ -203,52 +203,71 @@ const deleteData = async (nomor) => {
 };
 
 // --- REQUEST PIN 5 (Pengajuan Edit) ---
+// Boleh diajukan bila PO terkunci: periode tutup buku, sudah ada BPB, atau status
+// PROSES/CLOSE. Ditolak bila PO sudah punya Voucher (PON langsung atau BPG milik BPB-nya).
 const requestPin = async (payload, userKode) => {
-  const { nomor, tanggal, keterangan, alasan } = payload;
-  const tglTrs = new Date(tanggal);
+  const { nomor, keterangan, alasan } = payload;
+  if (!String(alasan || "").trim()) throw new Error("Alasan wajib diisi.");
 
-  // A. Validasi Kelayakan PIN (Delphi Logic: Hanya boleh ajukan jika sudah close)
+  const [[po]] = await db.query(
+    `SELECT DATE_FORMAT(po_tanggal, '%Y-%m-%d') AS tgl, po_status
+     FROM tgarmenpo_hdr WHERE po_nomor = ?`,
+    [nomor],
+  );
+  if (!po) throw new Error("Nomor tersebut belum ada.");
+
+  const [[vou]] = await db.query(
+    `SELECT
+       (SELECT COUNT(*) FROM tvoucher_dtl
+         WHERE voud_nota = ? AND voud_type = 'PON')
+     + (SELECT COUNT(*) FROM tvoucher_dtl v
+         INNER JOIN tgarmenbpb_hdr b ON b.bpb_nomor = v.voud_nota
+         WHERE v.voud_type = 'BPG' AND b.bpb_po_nomor = ?) AS total`,
+    [nomor, nomor],
+  );
+  if (Number(vou.total) > 0) {
+    throw new Error(
+      "PO sudah punya Voucher Pembayaran. Batalkan voucher terlebih dahulu sebelum mengajukan perubahan.",
+    );
+  }
+
+  const [[bpb]] = await db.query(
+    `SELECT COUNT(*) AS total FROM tgarmenbpb_hdr WHERE bpb_po_nomor = ?`,
+    [nomor],
+  );
   const zdtClose = await tutupBukuService.getTanggalTutupBuku();
-  if (zdtClose && tglTrs >= zdtClose) {
+  const periodeTutup = !!(zdtClose && new Date(po.tgl) < zdtClose);
+  const terkunci =
+    periodeTutup ||
+    Number(bpb.total) > 0 ||
+    String(po.po_status || "").trim() !== "";
+  if (!terkunci) {
     throw new Error(
       "Tidak perlu pengajuan perubahan data. Transaksi masih open.",
     );
   }
 
-  // B. Hitung Counter Urut PIN (Delphi Logic: Cek pin_dipakai)
-  const queryCek = `
-    SELECT pin_urut, pin_dipakai FROM tspk_pin5 
-    WHERE pin_trs="PO GARMEN" AND pin_nomor=? 
-    ORDER BY pin_urut DESC LIMIT 1
-  `;
-  const [rowsCek] = await db.query(queryCek, [nomor]);
-
+  // Hitung counter urut PIN: PIN terakhir belum dipakai -> timpa; sudah dipakai -> +1
+  const [rowsCek] = await db.query(
+    `SELECT pin_urut, pin_dipakai FROM tspk_pin5
+     WHERE pin_trs="PO GARMEN" AND pin_nomor=?
+     ORDER BY pin_urut DESC LIMIT 1`,
+    [nomor],
+  );
   let urut = 1;
   if (rowsCek.length > 0) {
-    // Jika PIN terakhir belum dipakai, timpa urutan yang sama (Edit alasan)
     if (rowsCek[0].pin_dipakai === "") urut = rowsCek[0].pin_urut;
-    // Jika sudah terpakai, naikkan urutan (+1)
     else urut = rowsCek[0].pin_urut + 1;
   }
 
-  // C. Execute Upsert PIN
-  const queryUpsert = `
-    INSERT INTO tspk_pin5 (
-      pin_trs, pin_nomor, pin_urut, pin_tgl_trs, pin_ket, pin_tgl_minta, pin_user_minta, pin_alasan
-    ) VALUES ("PO GARMEN", ?, ?, ?, ?, NOW(), ?, ?) 
-    ON DUPLICATE KEY UPDATE 
-      pin_acc = "", pin_tgl_minta = NOW(), pin_user_minta = VALUES(pin_user_minta), pin_alasan = VALUES(pin_alasan)
-  `;
-
-  const tglFormatted = tglTrs.toISOString().slice(0, 10);
-  await db.query(queryUpsert, [
-    nomor,
-    urut,
-    tglFormatted,
-    keterangan || "",
-    userKode,
-    alasan,
-  ]);
+  await db.query(
+    `INSERT INTO tspk_pin5 (
+       pin_trs, pin_nomor, pin_urut, pin_tgl_trs, pin_ket, pin_tgl_minta, pin_user_minta, pin_alasan
+     ) VALUES ("PO GARMEN", ?, ?, ?, ?, NOW(), ?, ?)
+     ON DUPLICATE KEY UPDATE
+       pin_acc = "", pin_tgl_minta = NOW(), pin_user_minta = VALUES(pin_user_minta), pin_alasan = VALUES(pin_alasan)`,
+    [nomor, urut, po.tgl, keterangan || "", userKode, String(alasan).trim()],
+  );
   return true;
 };
 
