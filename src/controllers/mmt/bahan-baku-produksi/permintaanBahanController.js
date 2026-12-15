@@ -2,6 +2,7 @@
 
 const permintaanBahanService = require("../../../services/mmt/bahan-baku-produksi/permintaanBahanService");
 const { format } = require("date-fns");
+const { bolehAcc } = require("../../../services/mmt/bahan-baku-produksi/accMmt");
 
 exports.getPermintaanBahan = async (req, res) => {
   try {
@@ -126,7 +127,7 @@ exports.savePermintaanBahan = async (req, res) => {
       oleh: currentUser,
     });
   } catch (error) {
-    res.status(400).json({ message: "Gagal Simpan.", error: error.message });
+    res.status(400).json({ message: error.message || "Gagal Simpan." });
   }
 };
 
@@ -137,6 +138,11 @@ exports.approvePermintaan = async (req, res) => {
     // AMBIL USER DARI TOKEN (Sama seperti saat Save Data)
     // Jika payload JWT Anda namanya 'user_nama', maka: req.user.user_nama
     const userPengklik = req.user.user_nama || (req.user?.kode || req.user?.kdUser || req.user?.nama || 'SYSTEM');
+
+    if (role !== "SPV" && role !== "MANAGER")
+      return res.status(400).json({ message: "Role ACC tidak dikenal." });
+    if (!bolehAcc(`PR_${role}`, req.user?.kode))
+      return res.status(403).json({ message: `Anda tidak berhak ACC ${role}.` });
 
     let success = false;
     if (role === "SPV") {

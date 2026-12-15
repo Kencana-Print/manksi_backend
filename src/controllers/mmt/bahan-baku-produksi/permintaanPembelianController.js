@@ -22,6 +22,8 @@ exports.getByNomor = async (req, res) => {
     }
 };
 
+const { bolehAcc } = require('../../../services/mmt/bahan-baku-produksi/accMmt');
+
 exports.save = async (req, res) => {
     try {
         const user = (req.user?.kode || req.user?.kdUser || req.user?.nama || 'SYSTEM');
@@ -77,6 +79,10 @@ exports.approvePengajuan = async (req, res) => {
 
         if (!nomor) {
             return res.status(400).json({ message: "Nomor permintaan pembelian wajib dikirim." });
+        }
+
+        if (!bolehAcc('PERMINTAAN_PEMBELIAN', req.user?.kode)) {
+            return res.status(403).json({ message: "Anda tidak berhak ACC permintaan pembelian." });
         }
 
         const success = await permintaanPembelianService.approveBySPV(nomor, userKD);

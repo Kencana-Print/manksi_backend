@@ -827,7 +827,9 @@ const getNotaDetail = async (
     SELECT 'MMT' AS Tipe, h.rec_nomor AS Nomor,
            DATE_FORMAT(h.rec_tanggal, '%Y-%m-%d') AS Tanggal,
            IFNULL(h.rec_keterangan, IFNULL(h.rec_memo, '')) AS Keterangan,
-           IFNULL((
+           -- PPN mengikuti PO MMT asal penerimaan (rec_memo = nomor PO): po_istax=1
+           -- memakai tarif po_taxamount (default 11, sama dengan calculatePoTotals).
+           ROUND(IFNULL((
              SELECT SUM(
                IF(d.recd_harga < 200000,
                  d.recd_harga * d.recd_qty_terima,
@@ -836,7 +838,13 @@ const getNotaDetail = async (
              )
              FROM trec_mmt_dtl d
              WHERE d.recd_rec_nomor = h.rec_nomor
-           ), 0) AS Total,
+           ), 0) * IFNULL(
+           (SELECT IF(p.po_istax = 1,
+                 1 + IF(p.po_taxamount > 0 AND p.po_taxamount <= 100, p.po_taxamount, 11) / 100,
+                 1)
+          FROM tpo_mmt_hdr p
+          WHERE UPPER(TRIM(p.po_nomor)) = UPPER(TRIM(h.rec_memo))
+          LIMIT 1), 1), 2) AS Total,
            IFNULL((
              SELECT SUM(voud_total) FROM tvoucher_dtl
              WHERE voud_nota = h.rec_nomor

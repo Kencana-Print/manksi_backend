@@ -25,18 +25,11 @@ const getPoExternalBrowse = async (startDate, endDate, userCab, search) => {
     params.push(endDate);
   }
 
-  // ponytail: HO-/ADMIN/ALL lihat semua data cabang MMT; user cabang spesifik difilter cabangnya
-  const normCab = String(userCab || "ALL").trim().toUpperCase();
-  const isHQ =
-    !normCab ||
-    normCab === "ALL" ||
-    normCab === "ADMIN" ||
-    normCab.startsWith("HO");
-
+  // userCab: daftar cabang yang boleh/dipilih; null = semua cabang MMT
   let branchFilter = "";
-  if (!isHQ) {
-    branchFilter = "AND h.poe_cab = ?";
-    params.push(normCab);
+  if (userCab) {
+    branchFilter = "AND h.poe_cab IN (?)";
+    params.push(userCab);
   }
 
   let searchFilter = "";
@@ -106,14 +99,8 @@ const deletePoExternal = async (nomor, userCab) => {
     if (rows.length === 0) throw new Error("Data tidak ditemukan");
     const data = rows[0];
 
-    // 2. Validasi Hak Otoritas Cabang (HQ bebas hapus cabang manapun)
-    const normCab = String(userCab || "ALL").trim().toUpperCase();
-    const isHQ =
-      !normCab ||
-      normCab === "ALL" ||
-      normCab === "ADMIN" ||
-      normCab.startsWith("HO");
-    if (!isHQ && data.poe_cab !== normCab)
+    // 2. Validasi Hak Otoritas Cabang (null = semua cabang)
+    if (userCab && !userCab.includes(data.poe_cab))
       throw new Error("Bukan data cabang anda");
 
     // 3. Validasi Batas Penguncian Periode (Closing Bulanan / pengaturan.tclose)
