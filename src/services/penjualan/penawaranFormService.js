@@ -125,11 +125,11 @@ const save = async (data, user, isNewMode) => {
     throw new Error("Minimal harus ada 1 detail barang.");
   }
 
-  const zeroQtyRow = validDetailsCheck.find(
-    (d) => !d.Spk && Number(d.Qty || 0) <= 0,
+  const minusQtyRow = validDetailsCheck.find(
+    (d) => !d.Spk && Number(d.Qty || 0) < 0,
   );
-  if (zeroQtyRow) {
-    throw new Error(`Qty untuk "${zeroQtyRow.NamaBarang}" harus lebih dari 0.`);
+  if (minusQtyRow) {
+    throw new Error(`Qty untuk "${minusQtyRow.NamaBarang}" tidak boleh minus.`);
   }
 
   if (data.DigitalSign === "Y") {
