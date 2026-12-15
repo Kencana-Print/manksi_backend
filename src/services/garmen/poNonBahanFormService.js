@@ -771,6 +771,31 @@ const saveData = async (payload, user) => {
       }
     }
 
+    // Kode yang tetap ada di PO tidak boleh dikurangi di bawah qty yang sudah diterima BPB.
+    // Kode yang dihapus seluruhnya (barang salah diganti) tetap boleh.
+    if (bukaKunciPin) {
+      const [bpbKode] = await conn.query(
+        `SELECT i.bpbd_brg_kode AS kode, SUM(i.bpbd_jumlah) AS jml
+         FROM tgarmenbpb_hdr j
+         INNER JOIN tgarmenbpb_dtl i ON i.bpbd_nomor = j.bpb_nomor
+         WHERE j.bpb_po_nomor = ?
+         GROUP BY i.bpbd_brg_kode`,
+        [po_nomor],
+      );
+      const qtyBaru = new Map();
+      for (const d of baris) {
+        qtyBaru.set(d.Kode, (qtyBaru.get(d.Kode) || 0) + Number(d.jumlah));
+      }
+      for (const b of bpbKode) {
+        const q = qtyBaru.get(b.kode);
+        if (q !== undefined && q + 1e-9 < Number(b.jml)) {
+          throw new Error(
+            `Barang ${b.kode}: qty PO (${q}) lebih kecil dari qty yang sudah diterima BPB (${Number(b.jml)}).`,
+          );
+        }
+      }
+    }
+
     // 4. Eksekusi Header Upsert
     if (isEdit) {
       await conn.query(
