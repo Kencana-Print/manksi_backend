@@ -322,7 +322,13 @@ const getBrowse = async (startDate, endDate) => {
           DATE_FORMAT(h.rec_tanggal, '%Y-%m-%d') AS JatuhTempo,
           h.rec_sup_kode AS SupKode,
           s.sup_nama AS Nama,
-          ROUND(IFNULL((SELECT SUM(IF(d.recd_harga < 200000, d.recd_harga * d.recd_qty_terima, d.recd_harga)) FROM .trec_mmt_dtl d WHERE d.recd_rec_nomor = h.rec_nomor), 0), 2) AS Total
+          ROUND(IFNULL((SELECT SUM(IF(d.recd_harga < 200000, d.recd_harga * d.recd_qty_terima, d.recd_harga)) FROM .trec_mmt_dtl d WHERE d.recd_rec_nomor = h.rec_nomor), 0)
+            * IFNULL((SELECT IF(p.po_istax = 1,
+                 1 + IF(p.po_taxamount > 0 AND p.po_taxamount <= 100, p.po_taxamount, 11) / 100,
+                 1)
+          FROM tpo_mmt_hdr p
+          WHERE UPPER(TRIM(p.po_nomor)) = UPPER(TRIM(h.rec_memo))
+          LIMIT 1), 1), 2) AS Total
         FROM trec_mmt_hdr h
         INNER JOIN tsupplier s ON s.sup_kode = h.rec_sup_kode
         WHERE h.rec_tanggal >= ? AND h.rec_tanggal <= ?

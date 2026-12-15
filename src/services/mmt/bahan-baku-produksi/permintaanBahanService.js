@@ -1,4 +1,5 @@
 const pool = require("../../../config/database");
+const { bolehAcc } = require("./accMmt");
 const { format } = require("date-fns");
 
 const throwDbError = (message, error) => {
@@ -533,9 +534,40 @@ exports.savePermintaanBahan = async (data, nomorToEdit, userLogin) => {
     }
 
     // 2. LOGIKA PENGAJUAN / MPPB (SINKRONISASI ACC STATUS)
-    // 🚀 Solusi: Ambil nilai default dari payload frontend terlebih dahulu
-    let accStatus = data.AccSpv === "Y" ? "Y" : "N";
-    let accUser = data.AccSpvUser || null;
+    // Status ACC tidak pernah diambil dari payload browser: hanya dari DB.
+    let accStatus = "N";
+    let accUser = null;
+    const accItemLama = new Map(); // SKU -> mbd_acc sebelum diubah
+
+    if (isUpdating && !isWH20) {
+      const [lama] = await connection.query(
+        "SELECT mb_acc, mb_acc_req, mb_acc_req_user FROM tmintabahan_mmt_hdr WHERE mb_nomor = ? FOR UPDATE",
+        [currentNomor],
+      );
+      if (lama[0]?.mb_acc === "Y")
+        throw new Error("Sudah di-ACC Manager, tidak dapat diubah.");
+      if (lama[0]?.mb_acc_req === "Y") {
+        accStatus = "Y";
+        accUser = lama[0].mb_acc_req_user;
+      }
+      // Tolak/terima per item hanya boleh diubah user ACC Manager
+      if (!bolehAcc("PR_MANAGER", userLogin)) {
+        const [item] = await connection.query(
+          "SELECT mbd_brg_kode, mbd_acc FROM tmintabahan_mmt_dtl WHERE mbd_mb_nomor = ?",
+          [currentNomor],
+        );
+        item.forEach((r) => accItemLama.set(r.mbd_brg_kode, r.mbd_acc));
+      }
+    } else if (data.NoMPPB) {
+      const [mppb] = await connection.query(
+        "SELECT mpb_approve, user_create FROM tmpb WHERE mpb_nomor = ? LIMIT 1",
+        [data.NoMPPB],
+      );
+      if (mppb[0]?.mpb_approve === "Y") {
+        accStatus = "Y";
+        accUser = mppb[0].user_create;
+      }
+    }
 
     // Jika ada referensi NoPengajuan, lakukan validasi database seperti biasa
     if (data.NoPengajuan) {
@@ -689,7 +721,10 @@ exports.savePermintaanBahan = async (data, nomorToEdit, userLogin) => {
           d.keterangan || d.KeteranganItem || null,
           index + 1,
           // 🚀 Solusi Detail: Jika NoPengajuan kosong, percayakan status IsAcc tiap baris item dari frontend payload
-          data.NoPengajuan ? accStatus : d.IsAcc === "Y" ? "Y" : "N",
+          data.NoPengajuan
+            ? accStatus
+            : accItemLama.get(d.sku || d.SKU) ||
+              (d.IsAcc === "Y" ? "Y" : "N"),
         ]);
 
         if (detailValues.length > 0) {
