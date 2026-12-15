@@ -6,7 +6,7 @@
 const recomputeStatus = async (conn, mklNomor) => {
   const [dtlRows] = await conn.query(
     `SELECT mkld_qty_kirim, mkld_qty_sudah_kirim, mkld_qty_terima, mkld_qty_bs
-     FROM tmaklon_dtl WHERE mkld_mkl_nomor = ?`,
+     FROM tmaklon_dtl WHERE mkld_mkl_nomor = ? COLLATE utf8mb4_general_ci`,
     [mklNomor],
   );
   if (!dtlRows.length) return;
@@ -33,7 +33,7 @@ const recomputeStatus = async (conn, mklNomor) => {
     `SELECT COUNT(DISTINCT dm.kode_polos) AS cnt
      FROM tdtf_maklon dm
      INNER JOIN tdtf_maklon_hasil dh ON dh.dmh_dtf_maklon_id = dm.id
-     WHERE dm.mkl_nomor = ?
+     WHERE dm.mkl_nomor = ? COLLATE utf8mb4_general_ci
        AND dh.dmh_kode_hasil IS NOT NULL AND dh.dmh_kode_hasil <> ''`,
     [mklNomor],
   );
@@ -43,7 +43,7 @@ const recomputeStatus = async (conn, mklNomor) => {
   const [[mesinRow]] = await conn.query(
     `SELECT COUNT(*) AS cnt
      FROM tlhk_mesin_dtl
-     WHERE TRIM(ld_spk_nomor) = ? AND ld_total_qtycetak > 0`,
+     WHERE TRIM(ld_spk_nomor) = ? COLLATE utf8mb4_general_ci AND ld_total_qtycetak > 0`,
     [mklNomor],
   );
   const mesinDoneCount = Number(mesinRow?.cnt || 0);
@@ -52,13 +52,13 @@ const recomputeStatus = async (conn, mklNomor) => {
   const [[spandukRow]] = await conn.query(
     `SELECT COUNT(*) AS cnt
      FROM tlhk_cetak_dtl
-     WHERE TRIM(lcd_spk_nomor) = ? AND lcd_qty_cetak > 0`,
+     WHERE TRIM(lcd_spk_nomor) = ? COLLATE utf8mb4_general_ci AND lcd_qty_cetak > 0`,
     [mklNomor],
   );
   const spandukDoneCount = Number(spandukRow?.cnt || 0);
 
   const [[sjRow]] = await conn.query(
-    `SELECT COUNT(*) AS cnt FROM tsj_maklon_hdr WHERE sjm_mkl_nomor = ?`,
+    `SELECT COUNT(*) AS cnt FROM tsj_maklon_hdr WHERE sjm_mkl_nomor = ? COLLATE utf8mb4_general_ci`,
     [mklNomor],
   );
   const sjExists = Number(sjRow.cnt) > 0;
@@ -79,7 +79,7 @@ const recomputeStatus = async (conn, mklNomor) => {
        mkl_tgl_selesai_dtf = IF(mkl_tgl_selesai_dtf IS NULL AND (? >= ? OR ? > 0 OR ? > 0), NOW(), mkl_tgl_selesai_dtf),
        mkl_tgl_otw_gudang = IF(mkl_tgl_otw_gudang IS NULL AND ?, NOW(), mkl_tgl_otw_gudang),
        mkl_tgl_selesai = IF(mkl_tgl_selesai IS NULL AND ? = ?, NOW(), mkl_tgl_selesai)
-     WHERE mkl_nomor = ?`,
+     WHERE mkl_nomor = ? COLLATE utf8mb4_general_ci`,
     [
       status,
       sentFullCount,
