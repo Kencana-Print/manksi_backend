@@ -56,6 +56,36 @@ const siapkanJenisOrder = async (conn, data, lama) => {
   return joKode;
 };
 
+// Workshop Pra Order: hanya Divisi Garmen. Pilihan = cabang Komitmen Kirim
+// (getCabangOptions: P01/P02/P04/P05). Wajib untuk Pra Order Garmen baru; Pra
+// Order Garmen lama yang workshop-nya belum pernah diisi tetap boleh disimpan
+// ulang. Kosong = cek kapasitas P04 dilewati.
+const siapkanWorkshop = async (data, lama) => {
+  if (!isGarmen(data.divisi)) return null;
+  const ws = String(data.workshop ?? "")
+    .trim()
+    .toUpperCase();
+  const wsLama = String(lama?.pro_workshop ?? "")
+    .trim()
+    .toUpperCase();
+  if (!ws) {
+    const dataLamaKosong = !!lama && !wsLama;
+    if (!dataLamaKosong) {
+      throw new Error("Workshop wajib dipilih untuk Divisi Garmen.");
+    }
+    return null;
+  }
+  if (ws !== wsLama) {
+    // require di dalam fungsi supaya aman dari circular import
+    const penjadwalanPpicFormService = require("../ppic/penjadwalanPpicFormService");
+    const opsi = await penjadwalanPpicFormService.getCabangOptions();
+    if (!opsi.some((o) => String(o.Kode).toUpperCase() === ws)) {
+      throw new Error("Workshop tidak valid.");
+    }
+  }
+  return ws;
+};
+
 // Finishing Spanduk boleh lebih dari satu, disimpan sebagai teks "A, B"
 // (urutan master). Tiap nilai harus ada di Jenis Order divisi 1, kecuali
 // nilai yang memang sudah tersimpan di dokumen lama (data lama teks bebas).
@@ -242,6 +272,7 @@ const save = async (data, userKode, isNewMode) => {
     if (isNewMode) {
       ({ brgKode } = await siapkanBahanSpanduk(conn, data, null));
       const joKode = await siapkanJenisOrder(conn, data, null);
+      const workshop = await siapkanWorkshop(data, null);
       const finishing = isSpanduk(data.divisi)
         ? await siapkanFinishingSpanduk(conn, data.finishing, null)
         : data.finishing || "";
@@ -253,8 +284,8 @@ const save = async (data, userKode, isNewMode) => {
           pro_spesifikasi, pro_sampel, pro_qty_rencana, pro_tgl_kirim,
           pro_catatan_deadline, pro_keterangan, pro_ukuran_bebas,
           pro_brg_kode, pro_sumber_bahan, pro_panjang, pro_lebar, pro_jml_desain,
-          pro_jo_kode, user_create
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          pro_jo_kode, pro_workshop, user_create
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           nomor,
           data.tanggal,
@@ -279,6 +310,7 @@ const save = async (data, userKode, isNewMode) => {
           lebar,
           jmlDesain,
           joKode,
+          workshop,
           userKode,
         ],
       );
@@ -287,7 +319,7 @@ const save = async (data, userKode, isNewMode) => {
       // saling menyisipkan sebelum salah satunya sempat DELETE, yang
       // menghasilkan duplikat baris ukuran/bahan.
       const [[lama]] = await conn.query(
-        `SELECT pro_brg_kode, pro_finishing, pro_jo_kode, pro_divisi
+        `SELECT pro_brg_kode, pro_finishing, pro_jo_kode, pro_divisi, pro_workshop
          FROM tpraorder_hdr WHERE pro_nomor = ? FOR UPDATE`,
         [nomor],
       );
@@ -295,6 +327,7 @@ const save = async (data, userKode, isNewMode) => {
 
       ({ brgKode } = await siapkanBahanSpanduk(conn, data, lama));
       const joKode = await siapkanJenisOrder(conn, data, lama);
+      const workshop = await siapkanWorkshop(data, lama);
       const finishing = isSpanduk(data.divisi)
         ? await siapkanFinishingSpanduk(
             conn,
@@ -312,7 +345,7 @@ const save = async (data, userKode, isNewMode) => {
           pro_tanggal=?, pro_cus_kode=?, pro_cus_nama=?, pro_sal_kode=?, pro_nama_pekerjaan=?,
           pro_divisi=?, pro_finishing=?, pro_spesifikasi=?, pro_sampel=?, pro_qty_rencana=?,
           pro_tgl_kirim=?, pro_catatan_deadline=?, pro_keterangan=?, pro_ukuran_bebas=?,
-          pro_brg_kode=?, pro_panjang=?, pro_lebar=?, pro_jml_desain=?, pro_jo_kode=?,
+          pro_brg_kode=?, pro_panjang=?, pro_lebar=?, pro_jml_desain=?, pro_jo_kode=?, pro_workshop=?,
           pro_bahan_status = IF(?, pro_bahan_status, ''),
           pro_bahan_user = IF(?, pro_bahan_user, NULL),
           pro_bahan_tgl = IF(?, pro_bahan_tgl, NULL),
@@ -339,6 +372,7 @@ const save = async (data, userKode, isNewMode) => {
           lebar,
           jmlDesain,
           joKode,
+          workshop,
           pertahankan,
           pertahankan,
           pertahankan,
@@ -757,20 +791,24 @@ const getPrintData = async (nomor) => {
   );
 
   // Info kapasitas untuk cetakan (hanya informatif, gagal tidak boleh
-  // menggagalkan cetak).
+  // menggagalkan cetak). Hanya bila Workshop terisi: kosong (Pra Order lama)
+  // dilewati, dan workshop selain P04 dikembalikan TIDAK_BERLAKU.
   let kapasitas = null;
-  try {
-    // require di dalam fungsi supaya aman dari circular import
-    const penjadwalanPpicFormService = require("../ppic/penjadwalanPpicFormService");
-    kapasitas = await penjadwalanPpicFormService.cekKapasitasTanggal({
-      divisi: String(hdr.pro_divisi ?? ""),
-      tanggal: hdr.TglKirimFormat || "",
-      qty: Number(hdr.pro_qty_rencana) || 0,
-      joKode: hdr.pro_jo_kode || "",
-      proNomor: nomor,
-    });
-  } catch (err) {
-    console.error("Gagal cek kapasitas untuk cetak Pra Order:", err);
+  if (String(hdr.pro_workshop ?? "").trim()) {
+    try {
+      // require di dalam fungsi supaya aman dari circular import
+      const penjadwalanPpicFormService = require("../ppic/penjadwalanPpicFormService");
+      kapasitas = await penjadwalanPpicFormService.cekKapasitasTanggal({
+        divisi: String(hdr.pro_divisi ?? ""),
+        tanggal: hdr.TglKirimFormat || "",
+        qty: Number(hdr.pro_qty_rencana) || 0,
+        joKode: hdr.pro_jo_kode || "",
+        proNomor: nomor,
+        cab: hdr.pro_workshop,
+      });
+    } catch (err) {
+      console.error("Gagal cek kapasitas untuk cetak Pra Order:", err);
+    }
   }
 
   return {
