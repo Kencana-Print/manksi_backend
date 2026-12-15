@@ -93,7 +93,10 @@ const getInfoPoLain = async (po, sup, excludeVou = "", statusPpn = null) => {
 // ── PO Non Bahan (tipe nota PON) ──────────────────────────────────────
 // tgarmenpo_hdr/dtl (prefix POA/POO/POS/POK/POI). PPN di header (po_ppn, persen).
 const SQL_TOTAL_PON = `
-  ROUND(SUM(d.pod_jumlah * d.pod_harga) * (100 + h.po_ppn) / 100, 2)`;
+  ROUND((SUM(d.pod_jumlah * d.pod_harga)
+    - IF(h.po_disc_tipe = 'P',
+         ROUND(SUM(d.pod_jumlah * d.pod_harga) * h.po_disc_nilai / 100, 2),
+         h.po_disc_nilai)) * (100 + h.po_ppn) / 100, 2)`;
 
 // BPB Non Bahan (BPG) milik PO ini sudah masuk voucher → PO tidak boleh divoucher
 const SQL_BPB_PON_SUDAH_VOUCHER = `
@@ -139,7 +142,7 @@ const getInfoPoNonBahan = async (
      FROM tgarmenpo_hdr h
      INNER JOIN tgarmenpo_dtl d ON d.pod_nomor = h.po_nomor
      WHERE h.po_nomor = ? AND h.po_sup_kode = ?${filterPpn}
-     GROUP BY h.po_nomor, h.po_jenis, h.po_tanggal, h.po_ppn`,
+     GROUP BY h.po_nomor, h.po_jenis, h.po_tanggal, h.po_ppn, h.po_disc_tipe, h.po_disc_nilai`,
     params,
   );
   if (!tot) return null;
@@ -1195,7 +1198,7 @@ const searchNota = async (type, supKode, search = "") => {
              LEFT JOIN tsupplier s ON s.sup_kode = h.po_sup_kode
              WHERE h.po_sup_kode = ?
                ${search ? "AND h.po_nomor LIKE ?" : ""}
-             GROUP BY h.po_nomor, h.po_jenis, h.po_tanggal, h.po_ppn, s.sup_nama
+             GROUP BY h.po_nomor, h.po_jenis, h.po_tanggal, h.po_ppn, h.po_disc_tipe, h.po_disc_nilai, s.sup_nama
            ) x
            WHERE (x.Total - x.Sudah) > 0.005
            ORDER BY x.Nomor DESC LIMIT 100`;
@@ -1242,7 +1245,7 @@ const getNilaiSisa = async (nota, tipe = "") => {
        FROM tgarmenpo_hdr h
        INNER JOIN tgarmenpo_dtl d ON d.pod_nomor = h.po_nomor
        WHERE h.po_nomor = ?
-       GROUP BY h.po_nomor, h.po_ppn`,
+       GROUP BY h.po_nomor, h.po_ppn, h.po_disc_tipe, h.po_disc_nilai`,
       [nota],
     );
     if (!po) return 0;
@@ -2565,7 +2568,7 @@ const getSisaPoBatch = async (daftar) => {
        FROM tgarmenpo_hdr h
        INNER JOIN tgarmenpo_dtl d ON d.pod_nomor = h.po_nomor
        WHERE h.po_nomor IN (?)
-       GROUP BY h.po_nomor, h.po_ppn`,
+       GROUP BY h.po_nomor, h.po_ppn, h.po_disc_tipe, h.po_disc_nilai`,
       [nomor],
     );
     for (const r of rows) {

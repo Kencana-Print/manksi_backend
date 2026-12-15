@@ -441,6 +441,8 @@ const saveData = async (payload, user) => {
       po_sup_kode,
       po_jenis,
       po_ppn,
+      po_disc_tipe,
+      po_disc_nilai,
       po_tujuan_turun,
       po_direksi,
       detail,
@@ -586,6 +588,21 @@ const saveData = async (payload, user) => {
     const totalQty = baris.reduce((s, d) => s + Number(d.jumlah || 0), 0);
     if (!baris.length || totalQty === 0)
       throw new Error("Jumlah kosong semua, belum bisa disimpan.");
+
+    // Diskon header (Rp atau %), dihitung sebelum PPN
+    const discTipe = po_disc_tipe === "P" ? "P" : "N";
+    const discNilai = Number(po_disc_nilai) || 0;
+    if (discNilai < 0) throw new Error("Diskon tidak boleh negatif.");
+    if (discTipe === "P" && discNilai > 100)
+      throw new Error("Diskon persen harus antara 0 sampai 100.");
+    if (discTipe === "N") {
+      const subtotalPo = baris.reduce(
+        (s, d) => s + Number(d.jumlah || 0) * Number(d.harga || 0),
+        0,
+      );
+      if (discNilai > Math.round(subtotalPo * 100) / 100)
+        throw new Error("Diskon melebihi subtotal PO.");
+    }
 
     const kunci = new Set();
     const perMb = new Map(); // nomor permintaan -> daftar kode (kosong untuk PO direksi)
@@ -745,13 +762,15 @@ const saveData = async (payload, user) => {
     // 4. Eksekusi Header Upsert
     if (isEdit) {
       await conn.query(
-        `UPDATE tgarmenpo_hdr SET po_tanggal=?, po_mb_nomor=?, po_kecab=?, po_tujuan_turun=?, po_ppn=?, po_ket=?, po_sup_kode=?, date_modified=NOW(), user_modified=? WHERE po_nomor=?`,
+        `UPDATE tgarmenpo_hdr SET po_tanggal=?, po_mb_nomor=?, po_kecab=?, po_tujuan_turun=?, po_ppn=?, po_disc_tipe=?, po_disc_nilai=?, po_ket=?, po_sup_kode=?, date_modified=NOW(), user_modified=? WHERE po_nomor=?`,
         [
           po_tanggal,
           po_mb_nomor,
           po_kecab,
           po_tujuan_turun,
           ppnHeader,
+          discTipe,
+          discNilai,
           po_ket || "",
           po_sup_kode,
           user.kode,
@@ -760,7 +779,7 @@ const saveData = async (payload, user) => {
       );
     } else {
       await conn.query(
-        `INSERT INTO tgarmenpo_hdr (po_jenis, po_nomor, po_tanggal, po_mb_nomor, po_cab, po_kecab, po_tujuan_turun, po_direksi, po_ppn, po_sup_kode, po_bagian, po_ket, date_create, user_create) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), ?)`,
+        `INSERT INTO tgarmenpo_hdr (po_jenis, po_nomor, po_tanggal, po_mb_nomor, po_cab, po_kecab, po_tujuan_turun, po_direksi, po_ppn, po_disc_tipe, po_disc_nilai, po_sup_kode, po_bagian, po_ket, date_create, user_create) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), ?)`,
         [
           po_jenis,
           po_nomor,
@@ -771,6 +790,8 @@ const saveData = async (payload, user) => {
           po_tujuan_turun,
           direksi ? 1 : 0,
           ppnHeader,
+          discTipe,
+          discNilai,
           po_sup_kode,
           user.bagian || "",
           po_ket || "",
