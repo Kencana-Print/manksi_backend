@@ -73,7 +73,7 @@ const setPending = async (req, res) => {
 const batalSj = async (req, res) => {
   try {
     const { nomor } = req.params;
-    const result = await svc.batalSj(nomor);
+    const result = await svc.batalSj(nomor, req.user?.kode);
     res.json({ success: true, data: result, message: "Sukses." });
   } catch (err) {
     res.status(400).json({ success: false, message: err.message });
@@ -144,6 +144,42 @@ const getDivisiList = async (req, res) => {
   }
 };
 
+// ── Scan Muat Gudang FG (menu 574) ───────────────────────
+const userDari = (req) => ({
+  kode: req.user?.kode || req.user?.user_kode || "",
+});
+const perangkatDari = (req) =>
+  String(req.headers["x-forwarded-for"] || req.ip || "")
+    .split(",")[0]
+    .trim()
+    .slice(0, 100);
+
+const bungkus = (fn) => async (req, res) => {
+  try {
+    const data = await fn(req);
+    res.json({ success: true, data });
+  } catch (err) {
+    res.status(400).json({ success: false, message: err.message });
+  }
+};
+
+const getBrowseScanMuat = bungkus((req) =>
+  svc.getBrowseScanMuat(req.query.tglAwal, req.query.tglAkhir),
+);
+const muatScanMuat = bungkus((req) => svc.muatScanMuat(req.query.nomor));
+const scanKoli = bungkus((req) =>
+  svc.scanKoli(req.body, userDari(req), perangkatDari(req)),
+);
+const lepasKoli = bungkus((req) =>
+  svc.lepasKoli(req.body, userDari(req), perangkatDari(req)),
+);
+const approveScanMuat = bungkus((req) =>
+  svc.approveScanMuat(req.body?.nomor, userDari(req), perangkatDari(req)),
+);
+const pendingScanMuat = bungkus((req) =>
+  svc.pendingScanMuat(req.body?.nomor, userDari(req), perangkatDari(req)),
+);
+
 module.exports = {
   getBrowse,
   getBrowseDetail,
@@ -156,4 +192,10 @@ module.exports = {
   getExportData,
   getExportDetail,
   getDivisiList,
+  getBrowseScanMuat,
+  muatScanMuat,
+  scanKoli,
+  lepasKoli,
+  approveScanMuat,
+  pendingScanMuat,
 };

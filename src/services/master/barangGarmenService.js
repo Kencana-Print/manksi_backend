@@ -1,5 +1,8 @@
 const db = require("../../config/database");
 
+const browseCache = new Map(); // key: filterDivisi, value: { at, rows }
+const BROWSE_TTL_MS = 60 * 1000;
+
 const getBrowse = async (divisiId) => {
   // Filter berdasarkan hak akses Divisi User
   let filterDivisi = "";
@@ -9,6 +12,9 @@ const getBrowse = async (divisiId) => {
     filterDivisi = " WHERE (brg_divisi = 3 OR brg_divisi = 4) ";
   }
 
+  const hit = browseCache.get(filterDivisi);
+  if (hit && Date.now() - hit.at < BROWSE_TTL_MS) return hit.rows;
+
   const query = `
     SELECT 
       b.brg_Kode AS Kode, 
@@ -17,13 +23,19 @@ const getBrowse = async (divisiId) => {
       b.brg_Name AS Nama, 
       b.brg_ukuran AS Ukuran, 
       b.brg_kain AS Kain,
-      IFNULL((SELECT SUM(m.vStok) FROM vmasterstok_jadi m WHERE m.vKode = b.brg_kode), 0) AS Stok
+      IFNULL(st.Stok, 0) AS Stok
     FROM tbarang b
     LEFT JOIN tdivisi v ON v.kode = b.brg_divisi
+    LEFT JOIN (
+      SELECT mst_brg_kode AS Kode, SUM(mst_stok_in - mst_stok_out) AS Stok
+      FROM tmasterstok_jadi
+      GROUP BY mst_brg_kode
+    ) st ON st.Kode = b.brg_kode
     ${filterDivisi}
     ORDER BY b.brg_Name ASC
   `;
   const [rows] = await db.query(query);
+  browseCache.set(filterDivisi, { at: Date.now(), rows });
   return rows;
 };
 

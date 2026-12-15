@@ -1,5 +1,6 @@
 const db = require("../../config/database");
 const { generateNomor } = require("./suratJalanFormService");
+const koliSvc = require("../garmen/cetakBarcodeKoliFormService");
 
 // ═══════════════════════════════════════════════════════════
 // PRA SURAT JALAN — SERVICE
@@ -213,6 +214,26 @@ const convertToSj = async (tanggal, praSjList, userKode) => {
         [praSj],
       );
 
+      // Gudang FG (fase 2): SPK baru otomatis GFG01; gagal = baris ini dilewati
+      let gudangSj = hdr.sj_gdg_kode;
+      try {
+        const r = await koliSvc.periksaSjFg(conn, {
+          gudang: hdr.sj_gdg_kode,
+          divisi: hdr.sj_divisi,
+          wajibJadwal: false,
+          detail: detailRows.map((d) => ({
+            SpkNomor: d.sjd_spk_nomor,
+            Ukuran: d.sjd_ukuran,
+            Jumlah: d.sjd_jumlah,
+            Koli: d.sjd_koli,
+          })),
+        });
+        gudangSj = r.gudang;
+      } catch (e) {
+        results.push({ praSj, success: false, message: e.message });
+        continue;
+      }
+
       const sjNomor = await generateNomor(hdr.sj_perush_kode, tanggal, conn);
 
       await conn.query(
@@ -228,7 +249,7 @@ const convertToSj = async (tanggal, praSjList, userKode) => {
           hdr.sj_keterangan,
           hdr.sj_perush_kode,
           hdr.sj_cus_kode,
-          hdr.sj_gdg_kode,
+          gudangSj,
           hdr.sj_alamat_customer,
           hdr.sj_kota_customer,
           userKode,
@@ -253,7 +274,7 @@ const convertToSj = async (tanggal, praSjList, userKode) => {
             sjNomor,
             "KP",
             hdr.sj_perush_kode,
-            hdr.sj_gdg_kode,
+            gudangSj,
             userKode,
           ],
         );

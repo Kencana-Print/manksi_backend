@@ -15,6 +15,104 @@ const resolveGudang = (cabang = "", gudang = "") =>
   gudang || CABANG_GUDANG_MAP[cabang] || "";
 
 // ═══════════════════════════════════════════════════════════
+// GUDANG FG — SCAN MUAT (menu 574)
+// Hasil scan per SJ disimpan di tsj_scan (satu baris per koli, koli unik).
+// Status koli menjadi DIMUAT hanya saat approve lewat scan berhasil.
+// ═══════════════════════════════════════════════════════════
+const GUDANG_FG = "GFG01";
+const TOL_KOLI = 0.001;
+
+// tkoli_log berkolasi latin1: karakter di luar latin1 diganti "?"
+const bersihLog = (s, max) =>
+  String(s || "")
+    .replace(/[^\u0000-\u00FF]/g, "?")
+    .trim()
+    .slice(0, max);
+
+const tulisLogKoli = (q, rows) =>
+  q.query(
+    `INSERT INTO tkoli_log
+       (log_koli_id, log_aksi, log_hasil, log_alasan, log_user, log_perangkat)
+     VALUES ?`,
+    [rows],
+  );
+
+const barisLog = (koliId, aksi, hasil, alasan, user, perangkat) => [
+  bersihLog(koliId, 50),
+  aksi,
+  hasil,
+  bersihLog(alasan, 200),
+  bersihLog(user, 30),
+  bersihLog(perangkat, 100),
+];
+
+// Lepas seluruh hasil scan satu SJ: koli DIMUAT kembali DITERIMA_FG, baris scan dihapus.
+// Dipanggil dari Pending, Batal, edit SJ, dan hapus SJ (dalam transaksi pemanggil).
+const lepasScanSj = async (
+  conn,
+  nomor,
+  { alasan = "", user = "SISTEM", perangkat = "" } = {},
+) => {
+  const [scan] = await conn.query(
+    `SELECT ssc_koli_id AS id FROM tsj_scan WHERE ssc_sj_nomor = ? FOR UPDATE`,
+    [nomor],
+  );
+  if (!scan.length) return 0;
+  const ids = scan.map((r) => r.id);
+  await conn.query(
+    `UPDATE tkoli SET koli_status = 'DITERIMA_FG'
+     WHERE koli_id IN (?) AND koli_status = 'DIMUAT'`,
+    [ids],
+  );
+  await conn.query(`DELETE FROM tsj_scan WHERE ssc_sj_nomor = ?`, [nomor]);
+  await tulisLogKoli(
+    conn,
+    ids.map((id) =>
+      barisLog(
+        id,
+        "LEPAS_SCN",
+        "OK",
+        `SJ ${nomor}: ${alasan}`,
+        user,
+        perangkat,
+      ),
+    ),
+  );
+  return ids.length;
+};
+
+// Kunci header SJ untuk operasi scan. Mengembalikan baris yang dibutuhkan terapkanApprove.
+const kunciSjScan = async (conn, nomor) => {
+  const [[hdr]] = await conn.query(
+    `SELECT sj_nomor, sj_approve, sj_gdg_kode, sj_prasj_released, sj_status_otomatis
+     FROM tsj_hdr WHERE sj_nomor = ? FOR UPDATE`,
+    [nomor],
+  );
+  if (!hdr) throw new Error("SJ tidak ditemukan.");
+  if (hdr.sj_gdg_kode !== GUDANG_FG)
+    throw new Error(`SJ ${nomor} bukan SJ Gudang FG.`);
+  if (Number(hdr.sj_status_otomatis) !== 0)
+    throw new Error(`SJ ${nomor} adalah SJ otomatis dan tidak di-scan.`);
+  if (hdr.sj_approve === 1) throw new Error(`SJ ${nomor} sudah di-approve.`);
+  if (hdr.sj_approve === 2) throw new Error(`SJ ${nomor} sudah batal.`);
+  return hdr;
+};
+
+// Target koli per SPK dari detail SJ (jumlah SJD_Koli semua size)
+const targetKoliSj = async (q, nomor) => {
+  const [rows] = await q.query(
+    `SELECT sjd_spk_nomor AS spk, SUM(sjd_koli) AS koli
+     FROM tsj_dtl WHERE sjd_sj_nomor = ? GROUP BY sjd_spk_nomor`,
+    [nomor],
+  );
+  return new Map(
+    rows.map((r) => [String(r.spk).toUpperCase(), Number(r.koli) || 0]),
+  );
+};
+
+const bulat = (x) => Math.abs(x - Math.round(x)) < TOL_KOLI;
+
+// ═══════════════════════════════════════════════════════════
 // BROWSE
 // Sesuai Delphi btnRefreshClick — filter gudang berdasar cabang user
 // ═══════════════════════════════════════════════════════════
@@ -30,7 +128,7 @@ const getBrowse = async (
 
   const gdgKode = resolveGudang(cabang, gudang);
   if (gdgKode) {
-    gudangFilter = ` AND h.sj_gdg_kode = ?`;
+    gudangFilter = ` AND (h.sj_gdg_kode = ? OR h.sj_gdg_kode = 'GFG01')`;
     params.push(gdgKode);
   }
 
@@ -89,7 +187,7 @@ const getBrowseDetail = async (
     params.push(tglAwal, tglAkhir);
     const gdgKode = resolveGudang(cabang, gudang);
     if (gdgKode) {
-      filter += ` AND h.sj_gdg_kode = ?`;
+      filter += ` AND (h.sj_gdg_kode = ? OR h.sj_gdg_kode = 'GFG01')`;
       params.push(gdgKode);
     }
   }
@@ -166,7 +264,13 @@ const getAllNotApproved = async (canLihatCus = false, gudang = "") => {
 // Inti approve satu SJ. Dipakai approveSingle, approveBulk, dan invoiceFormService.
 // Pemanggil yang memegang transaksi dan sudah mengecek status (hdr = baris tsj_hdr
 // yang sudah di-SELECT ... FOR UPDATE, wajib memuat sj_gdg_kode dan sj_prasj_released).
-const terapkanApprove = async (conn, nomor, hdr) => {
+const terapkanApprove = async (conn, nomor, hdr, opts = {}) => {
+  // SJ Gudang FG hanya boleh di-approve lewat Scan Muat (menu 574)
+  if (hdr.sj_gdg_kode === GUDANG_FG && !opts.dariScan) {
+    throw new Error(
+      `SJ ${nomor} berasal dari Gudang FG dan hanya bisa di-approve lewat menu Scan Muat oleh Gudang FG.`,
+    );
+  }
   // Kompensasi: qty SJ yang pernah di-release lewat Pending dikembalikan dulu ke
   // spk_prasj SEBELUM insert tsj_approve, supaya trigger tidak membuat prasj minus.
   if (hdr.sj_prasj_released === 1) {
@@ -247,13 +351,14 @@ const approveSingle = async (nomor) => {
 // PENDING — batalkan approve (kembali ke pending)
 // Sesuai Delphi Pending1Click
 // ═══════════════════════════════════════════════════════════
-const setPending = async (nomor) => {
+const setPending = async (nomor, opts = {}) => {
   const conn = await db.getConnection();
   try {
     await conn.beginTransaction();
 
     const [[hdr]] = await conn.query(
-      `SELECT sj_nomor, sj_approve FROM tsj_hdr WHERE sj_nomor = ? FOR UPDATE`,
+      `SELECT sj_nomor, sj_approve, sj_gdg_kode, sj_inv_nomor
+       FROM tsj_hdr WHERE sj_nomor = ? FOR UPDATE`,
       [nomor],
     );
     if (!hdr) throw new Error("Data tidak ditemukan.");
@@ -261,6 +366,14 @@ const setPending = async (nomor) => {
       throw new Error("Status belum di approve.\nTidak perlu dibatalkan.");
     if (hdr.sj_approve !== 1)
       throw new Error("Hanya SJ berstatus Sudah yang bisa di-pending.");
+
+    const fg = hdr.sj_gdg_kode === GUDANG_FG;
+    if (fg && !opts.dariScan)
+      throw new Error("SJ Gudang FG di-pending lewat menu Scan Muat.");
+    if (fg && hdr.sj_inv_nomor)
+      throw new Error(
+        `SJ ${nomor} sudah ditagihkan (${hdr.sj_inv_nomor}) dan tidak bisa di-pending.`,
+      );
 
     const [dtl] = await conn.query(
       `SELECT COUNT(*) AS n FROM tsj_dtl WHERE sjd_sj_nomor = ?`,
@@ -298,6 +411,14 @@ const setPending = async (nomor) => {
       [nomor],
     );
 
+    // Gudang FG: koli DIMUAT kembali DITERIMA_FG, hasil scan dihapus
+    if (fg)
+      await lepasScanSj(conn, nomor, {
+        alasan: "Pending SJ",
+        user: opts.user,
+        perangkat: opts.perangkat,
+      });
+
     await conn.commit();
     return { nomor, restoredRows: delResult.affectedRows };
   } catch (err) {
@@ -312,13 +433,13 @@ const setPending = async (nomor) => {
 // BATAL SJ — batalkan total
 // Sesuai Delphi BatalSJ1Click
 // ═══════════════════════════════════════════════════════════
-const batalSj = async (nomor) => {
+const batalSj = async (nomor, user = "SISTEM") => {
   const conn = await db.getConnection();
   try {
     await conn.beginTransaction();
 
     const [[hdr]] = await conn.query(
-      `SELECT sj_nomor, sj_approve, sj_prasj_released FROM tsj_hdr WHERE sj_nomor = ? FOR UPDATE`,
+      `SELECT sj_nomor, sj_approve, sj_prasj_released, sj_gdg_kode FROM tsj_hdr WHERE sj_nomor = ? FOR UPDATE`,
       [nomor],
     );
     if (!hdr) throw new Error("Data tidak ditemukan.");
@@ -349,6 +470,10 @@ const batalSj = async (nomor) => {
       );
     }
 
+    // Hasil scan (bila ada) dilepas; koli tetap DITERIMA_FG
+    if (hdr.sj_gdg_kode === GUDANG_FG)
+      await lepasScanSj(conn, nomor, { alasan: "Batal SJ", user });
+
     await conn.commit();
     return { nomor };
   } catch (err) {
@@ -369,7 +494,8 @@ const getBulkList = async (
   canLihatCus = false,
   gudang = "",
 ) => {
-  let where = `h.sj_status_otomatis = 0 AND h.sj_approve = 0 AND h.date_create >= '2020-08-24'`;
+  // SJ Gudang FG tidak boleh approve massal (wajib scan muat, fase 2)
+  let where = `h.sj_status_otomatis = 0 AND h.sj_approve = 0 AND h.date_create >= '2020-08-24' AND h.sj_gdg_kode <> 'GFG01'`;
   const params = [];
 
   if (divisi && divisi !== "0") {
@@ -448,6 +574,13 @@ const approveBulk = async (nomorList) => {
           results.failed.push({ nomor, reason: "Sudah di approve" });
           continue;
         }
+        if (hdr.sj_gdg_kode === "GFG01") {
+          results.failed.push({
+            nomor,
+            reason: "SJ Gudang FG tidak bisa di-approve massal.",
+          });
+          continue;
+        }
         if (hdr.sj_approve === 2) {
           results.failed.push({ nomor, reason: "SJ ini sudah batal" });
           continue;
@@ -478,6 +611,346 @@ const approveBulk = async (nomorList) => {
     conn.release();
   }
 };
+
+// ═══════════════════════════════════════════════════════════
+// SCAN MUAT — browse, muat satu SJ, scan, lepas, approve, pending
+// ═══════════════════════════════════════════════════════════
+const getBrowseScanMuat = async (tglAwal, tglAkhir) => {
+  const [rows] = await db.query(
+    `SELECT
+       IF(h.sj_approve=1,'Sudah', IF(h.sj_approve=2,'Batal','')) AS Approved,
+       h.sj_nomor                                AS Nomor,
+       DATE_FORMAT(h.sj_tanggal,'%Y-%m-%d')      AS Tanggal,
+       v.divisi                                  AS Divisi,
+       c.cus_nama                                AS Customer,
+       h.sj_kota_customer                        AS Kota,
+       h.sj_alamat_customer                      AS Alamat,
+       h.sj_keterangan                           AS Keterangan,
+       (SELECT IFNULL(SUM(d.sjd_koli), 0) FROM tsj_dtl d
+         WHERE d.sjd_sj_nomor = h.sj_nomor)      AS KoliSj,
+       (SELECT COUNT(*) FROM tsj_scan s
+         WHERE s.ssc_sj_nomor = h.sj_nomor)      AS KoliScan
+     FROM tsj_hdr h
+     LEFT JOIN tcustomer c ON c.cus_kode = h.sj_cus_kode
+     LEFT JOIN tdivisi v ON v.kode = h.sj_divisi
+     WHERE h.sj_gdg_kode = ?
+       AND h.sj_status_otomatis = 0
+       AND h.sj_tanggal >= ?
+       AND h.sj_tanggal <= ?
+     ORDER BY h.sj_approve, h.sj_nomor`,
+    [GUDANG_FG, tglAwal, tglAkhir],
+  );
+  return rows;
+};
+
+const muatScanMuat = async (nomor) => {
+  const [[hdr]] = await db.query(
+    `SELECT h.sj_nomor, DATE_FORMAT(h.sj_tanggal,'%Y-%m-%d') AS tanggal,
+            h.sj_approve, h.sj_gdg_kode, h.sj_status_otomatis, h.sj_keterangan,
+            h.sj_cus_kode, c.cus_nama, h.sj_alamat_customer, h.sj_kota_customer,
+            v.divisi
+     FROM tsj_hdr h
+     LEFT JOIN tcustomer c ON c.cus_kode = h.sj_cus_kode
+     LEFT JOIN tdivisi v ON v.kode = h.sj_divisi
+     WHERE h.sj_nomor = ?`,
+    [nomor],
+  );
+  if (!hdr) throw new Error("SJ tidak ditemukan.");
+  if (hdr.sj_gdg_kode !== GUDANG_FG)
+    throw new Error(`SJ ${nomor} bukan SJ Gudang FG.`);
+
+  const [spk] = await db.query(
+    `SELECT d.sjd_spk_nomor AS Spk, MAX(s.spk_nama) AS Nama,
+            SUM(d.sjd_jumlah) AS Pcs, SUM(d.sjd_koli) AS KoliSj
+     FROM tsj_dtl d
+     LEFT JOIN tspk s ON s.spk_nomor = d.sjd_spk_nomor
+     WHERE d.sjd_sj_nomor = ?
+     GROUP BY d.sjd_spk_nomor
+     ORDER BY MIN(d.sjd_nourut)`,
+    [nomor],
+  );
+  const [scan] = await db.query(
+    `SELECT s.ssc_koli_id AS KoliId, s.ssc_spk_nomor AS Spk,
+            k.koli_urut AS Urut, k.koli_total AS Total, s.ssc_user AS User,
+            DATE_FORMAT(s.ssc_waktu,'%d-%m-%Y %H:%i:%s') AS Waktu
+     FROM tsj_scan s
+     LEFT JOIN tkoli k ON k.koli_id = s.ssc_koli_id
+     WHERE s.ssc_sj_nomor = ?
+     ORDER BY s.ssc_id`,
+    [nomor],
+  );
+  const perSpk = new Map();
+  for (const r of scan) {
+    const key = String(r.Spk).toUpperCase();
+    perSpk.set(key, (perSpk.get(key) || 0) + 1);
+  }
+  return {
+    nomor: hdr.sj_nomor,
+    tanggal: hdr.tanggal,
+    approve: hdr.sj_approve,
+    divisi: hdr.divisi || "",
+    kodeCustomer: hdr.sj_cus_kode || "",
+    customer: hdr.cus_nama || "",
+    alamat: hdr.sj_alamat_customer || "",
+    kota: hdr.sj_kota_customer || "",
+    keterangan: hdr.sj_keterangan || "",
+    spk: spk.map((r) => ({
+      spk: r.Spk,
+      nama: r.Nama || "",
+      pcs: Number(r.Pcs) || 0,
+      koliSj: Number(r.KoliSj) || 0,
+      koliScan: perSpk.get(String(r.Spk).toUpperCase()) || 0,
+    })),
+    scan,
+  };
+};
+
+// Scan satu koli ke SJ. Penolakan dicatat di tkoli_log dan dikembalikan
+// sebagai { ok:false, pesan }; scan yang lolos langsung tersimpan di tsj_scan.
+const scanKoli = async ({ sjNomor, koliId }, user, perangkat = "") => {
+  const nomor = String(sjNomor || "").trim();
+  const id = String(koliId || "").trim();
+  if (!nomor) throw new Error("SJ belum dipilih.");
+  if (!id) throw new Error("ID koli kosong.");
+
+  const conn = await db.getConnection();
+  try {
+    await conn.beginTransaction();
+    await kunciSjScan(conn, nomor);
+
+    const tolak = async (pesan) => {
+      await tulisLogKoli(conn, [
+        barisLog(
+          id,
+          "SCAN_MUAT",
+          "TOLAK",
+          `SJ ${nomor}: ${pesan}`,
+          user.kode,
+          perangkat,
+        ),
+      ]);
+      await conn.commit();
+      return { ok: false, pesan };
+    };
+
+    const target = await targetKoliSj(conn, nomor);
+    if (!target.size) throw new Error(`SJ ${nomor} tidak punya detail.`);
+
+    const [[k]] = await conn.query(
+      `SELECT koli_id, koli_spk_nomor, koli_status, koli_urut, koli_total
+       FROM tkoli WHERE koli_id = ? FOR UPDATE`,
+      [id],
+    );
+    if (!k) return await tolak(`ID koli ${id} tidak dikenal.`);
+    if (k.koli_status === "VOID")
+      return await tolak(`Koli ${id} sudah di-VOID.`);
+
+    const [[ada]] = await conn.query(
+      `SELECT ssc_sj_nomor FROM tsj_scan WHERE ssc_koli_id = ?`,
+      [id],
+    );
+    if (ada) {
+      return await tolak(
+        ada.ssc_sj_nomor === nomor
+          ? `Koli ${id} sudah ter-scan di SJ ini.`
+          : `Koli ${id} sudah ter-scan di SJ ${ada.ssc_sj_nomor}.`,
+      );
+    }
+    if (k.koli_status === "DIMUAT")
+      return await tolak(`Koli ${id} sudah dimuat.`);
+    if (k.koli_status !== "DITERIMA_FG")
+      return await tolak(
+        `Koli ${id} berstatus ${k.koli_status}, belum diterima Gudang FG.`,
+      );
+
+    const spkKey = String(k.koli_spk_nomor).toUpperCase();
+    if (!target.has(spkKey))
+      return await tolak(
+        `Koli ${id} milik SPK ${k.koli_spk_nomor}, bukan SPK di SJ ini.`,
+      );
+    const tgt = target.get(spkKey);
+    if (!bulat(tgt))
+      return await tolak(
+        `Jumlah koli SJ untuk SPK ${k.koli_spk_nomor} bukan bilangan bulat (${tgt}). Perbaiki SJ dulu.`,
+      );
+    const tujuan = Math.round(tgt);
+
+    const [[sudah]] = await conn.query(
+      `SELECT COUNT(*) AS n FROM tsj_scan
+       WHERE ssc_sj_nomor = ? AND ssc_spk_nomor = ?`,
+      [nomor, k.koli_spk_nomor],
+    );
+    if (Number(sudah.n) >= tujuan)
+      return await tolak(
+        `Koli SPK ${k.koli_spk_nomor} sudah lengkap (${sudah.n} dari ${tujuan}).`,
+      );
+
+    await conn.query(
+      `INSERT INTO tsj_scan
+         (ssc_sj_nomor, ssc_spk_nomor, ssc_koli_id, ssc_user, ssc_perangkat)
+       VALUES (?, ?, ?, ?, ?)`,
+      [
+        nomor,
+        k.koli_spk_nomor,
+        id,
+        bersihLog(user.kode, 30),
+        bersihLog(perangkat, 100),
+      ],
+    );
+    await tulisLogKoli(conn, [
+      barisLog(id, "SCAN_MUAT", "OK", `SJ ${nomor}`, user.kode, perangkat),
+    ]);
+    await conn.commit();
+    return {
+      ok: true,
+      koli: {
+        koliId: id,
+        spk: k.koli_spk_nomor,
+        urut: k.koli_urut,
+        total: k.koli_total,
+      },
+      progres: {
+        spk: k.koli_spk_nomor,
+        scan: Number(sudah.n) + 1,
+        target: tujuan,
+      },
+    };
+  } catch (err) {
+    await conn.rollback();
+    if (err.code === "ER_DUP_ENTRY")
+      throw new Error(`Koli ${id} sudah ter-scan di SJ lain.`);
+    throw err;
+  } finally {
+    conn.release();
+  }
+};
+
+// Koreksi scan salah: lepas satu koli dari SJ (hanya sebelum approve).
+const lepasKoli = async ({ sjNomor, koliId }, user, perangkat = "") => {
+  const nomor = String(sjNomor || "").trim();
+  const id = String(koliId || "").trim();
+  if (!nomor || !id) throw new Error("SJ dan koli wajib diisi.");
+
+  const conn = await db.getConnection();
+  try {
+    await conn.beginTransaction();
+    await kunciSjScan(conn, nomor);
+    const [del] = await conn.query(
+      `DELETE FROM tsj_scan WHERE ssc_sj_nomor = ? AND ssc_koli_id = ?`,
+      [nomor, id],
+    );
+    if (!del.affectedRows)
+      throw new Error(`Koli ${id} tidak ada di hasil scan SJ ini.`);
+    await tulisLogKoli(conn, [
+      barisLog(
+        id,
+        "LEPAS_SCN",
+        "OK",
+        `SJ ${nomor}: dilepas manual`,
+        user.kode,
+        perangkat,
+      ),
+    ]);
+    await conn.commit();
+    return { nomor, koliId: id };
+  } catch (err) {
+    await conn.rollback();
+    throw err;
+  } finally {
+    conn.release();
+  }
+};
+
+// Approve SJ Gudang FG: scan per SPK harus sama dengan koli SJ.
+const approveScanMuat = async (nomor, user, perangkat = "") => {
+  const conn = await db.getConnection();
+  try {
+    await conn.beginTransaction();
+    const hdr = await kunciSjScan(conn, nomor);
+
+    const target = await targetKoliSj(conn, nomor);
+    if (!target.size) throw new Error(`SJ ${nomor} tidak punya detail.`);
+    const [scanSpk] = await conn.query(
+      `SELECT ssc_spk_nomor AS spk, COUNT(*) AS n
+       FROM tsj_scan WHERE ssc_sj_nomor = ? GROUP BY ssc_spk_nomor`,
+      [nomor],
+    );
+    const hasil = new Map(
+      scanSpk.map((r) => [String(r.spk).toUpperCase(), Number(r.n)]),
+    );
+
+    const selisih = [];
+    for (const [spk, t] of target) {
+      if (!bulat(t))
+        throw new Error(
+          `Jumlah koli SJ untuk SPK ${spk} bukan bilangan bulat (${t}). Perbaiki SJ dulu.`,
+        );
+      const n = hasil.get(spk) || 0;
+      if (n !== Math.round(t))
+        selisih.push(`${spk}: scan ${n} dari ${Math.round(t)} koli`);
+    }
+    for (const spk of hasil.keys()) {
+      if (!target.has(spk))
+        selisih.push(`${spk}: ada hasil scan tetapi tidak ada di SJ`);
+    }
+    if (selisih.length)
+      throw new Error(`Scan belum sama dengan SJ:\n${selisih.join("\n")}`);
+
+    const [scan] = await conn.query(
+      `SELECT ssc_koli_id AS id FROM tsj_scan WHERE ssc_sj_nomor = ? FOR UPDATE`,
+      [nomor],
+    );
+    const ids = scan.map((r) => r.id);
+    const [status] = await conn.query(
+      `SELECT koli_id, koli_status FROM tkoli WHERE koli_id IN (?) FOR UPDATE`,
+      [ids],
+    );
+    const salah = status.filter((r) => r.koli_status !== "DITERIMA_FG");
+    if (status.length !== ids.length || salah.length)
+      throw new Error(
+        `Status koli berubah sejak di-scan${
+          salah.length
+            ? `: ${salah.map((r) => `${r.koli_id} (${r.koli_status})`).join(", ")}`
+            : ""
+        }. Scan ulang SJ ini.`,
+      );
+
+    const [upd] = await conn.query(
+      `UPDATE tkoli SET koli_status = 'DIMUAT'
+       WHERE koli_id IN (?) AND koli_status = 'DITERIMA_FG'`,
+      [ids],
+    );
+    if (upd.affectedRows !== ids.length)
+      throw new Error("Status koli berubah saat approve. Ulangi approve.");
+
+    await terapkanApprove(conn, nomor, hdr, { dariScan: true });
+
+    await tulisLogKoli(
+      conn,
+      ids.map((id) =>
+        barisLog(
+          id,
+          "MUAT",
+          "OK",
+          `SJ ${nomor}: approve`,
+          user.kode,
+          perangkat,
+        ),
+      ),
+    );
+    await conn.commit();
+    return { nomor, koli: ids.length };
+  } catch (err) {
+    await conn.rollback();
+    throw err;
+  } finally {
+    conn.release();
+  }
+};
+
+// Pending SJ Gudang FG (hanya dari menu Scan Muat)
+const pendingScanMuat = (nomor, user, perangkat = "") =>
+  setPending(nomor, { dariScan: true, user: user.kode, perangkat });
 
 // ═══════════════════════════════════════════════════════════
 // EXPORT
@@ -573,6 +1046,13 @@ module.exports = {
   getBulkList,
   approveBulk,
   terapkanApprove,
+  lepasScanSj,
+  getBrowseScanMuat,
+  muatScanMuat,
+  scanKoli,
+  lepasKoli,
+  approveScanMuat,
+  pendingScanMuat,
   getExportData,
   getExportDetail,
   getDivisiList,

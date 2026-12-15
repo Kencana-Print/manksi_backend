@@ -1,5 +1,6 @@
 const db = require("../../config/database");
 const tutupBukuService = require("../tutupBukuService");
+const approvalSjService = require("./approvalSjService");
 
 const MENU_ID = "153";
 
@@ -33,8 +34,13 @@ const getBrowse = async (
   canLihatCus = false,
 ) => {
   let divisiFilter = "";
-  if (divisi === 1 || divisi === 5) divisiFilter = " AND gdg_jadi = 1";
-  if (divisi === 4) divisiFilter = " AND gdg_jadi = 4";
+  // SJ Gudang FG (GFG01, gdg_jadi = 9) ikut tampil menurut divisi SJ-nya
+  if (divisi === 1 || divisi === 5)
+    divisiFilter =
+      " AND (gdg_jadi = 1 OR (a.sj_gdg_kode = 'GFG01' AND a.sj_divisi IN ('1','5')))";
+  if (divisi === 4)
+    divisiFilter =
+      " AND (gdg_jadi = 4 OR (a.sj_gdg_kode = 'GFG01' AND a.sj_divisi = '4'))";
 
   const custCols = canLihatCus
     ? `a.sj_cus_kode AS KdCus,
@@ -137,7 +143,7 @@ const getBrowseDetail = async (tglAwal, tglAkhir, nomor = "") => {
 // ─────────────────────────────────────────────────────────
 const deleteData = async (nomor, userKode) => {
   const [[hdr]] = await db.query(
-    `SELECT sj_inv_sm FROM tsj_hdr WHERE sj_nomor = ?`,
+    `SELECT sj_inv_sm, sj_gdg_kode FROM tsj_hdr WHERE sj_nomor = ?`,
     [nomor],
   );
   if (!hdr) throw new Error("Data tidak ditemukan.");
@@ -150,6 +156,13 @@ const deleteData = async (nomor, userKode) => {
     // before_delete masing-masing jalan dan membalikkan
     // spk_jumlah_kirim / spk_prasj / tmasterstok_jadi / brg_stok ──
     await conn.query(`DELETE FROM tsj_approve WHERE sja_nomor = ?`, [nomor]);
+    // Gudang FG: koli DIMUAT kembali DITERIMA_FG dan hasil scan dihapus
+    if (hdr.sj_gdg_kode === "GFG01") {
+      await approvalSjService.lepasScanSj(conn, nomor, {
+        alasan: "SJ dihapus",
+        user: userKode,
+      });
+    }
     await conn.query(`DELETE FROM tsj_dtl WHERE sjd_sj_nomor = ?`, [nomor]);
 
     // 1. Hapus SJ by nomor
@@ -283,8 +296,13 @@ const getExportDetail = async (
   canLihatCus = false,
 ) => {
   let divisiFilter = "";
-  if (divisi === 1 || divisi === 5) divisiFilter = " AND gdg_jadi = 1";
-  if (divisi === 4) divisiFilter = " AND gdg_jadi = 4";
+  // SJ Gudang FG (GFG01, gdg_jadi = 9) ikut tampil menurut divisi SJ-nya
+  if (divisi === 1 || divisi === 5)
+    divisiFilter =
+      " AND (gdg_jadi = 1 OR (a.sj_gdg_kode = 'GFG01' AND a.sj_divisi IN ('1','5')))";
+  if (divisi === 4)
+    divisiFilter =
+      " AND (gdg_jadi = 4 OR (a.sj_gdg_kode = 'GFG01' AND a.sj_divisi = '4'))";
 
   const custCols = canLihatCus
     ? `a.sj_cus_kode AS KdCus,

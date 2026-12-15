@@ -7,6 +7,7 @@ const {
 } = require("../../middleware/authMiddleware");
 
 const MENU_ID = "165";
+const MENU_SCAN_MUAT = "574";
 
 router.get("/", verifyToken, checkPermission(MENU_ID, "view"), ctrl.getBrowse);
 router.get(
@@ -70,6 +71,44 @@ router.post(
   verifyToken,
   checkPermission(MENU_ID, "insert"),
   ctrl.approveBulk,
+);
+
+// ── Scan Muat Gudang FG (menu 574, hak menu sendiri) ─────
+router.get(
+  "/scan-muat",
+  verifyToken,
+  checkPermission(MENU_SCAN_MUAT, "view"),
+  ctrl.getBrowseScanMuat,
+);
+router.get(
+  "/scan-muat/muat",
+  verifyToken,
+  checkPermission(MENU_SCAN_MUAT, "view"),
+  ctrl.muatScanMuat,
+);
+router.post(
+  "/scan-muat/scan",
+  verifyToken,
+  checkPermission(MENU_SCAN_MUAT, "save"),
+  ctrl.scanKoli,
+);
+router.post(
+  "/scan-muat/lepas",
+  verifyToken,
+  checkPermission(MENU_SCAN_MUAT, "save"),
+  ctrl.lepasKoli,
+);
+router.post(
+  "/scan-muat/approve",
+  verifyToken,
+  checkPermission(MENU_SCAN_MUAT, "insert"),
+  ctrl.approveScanMuat,
+);
+router.post(
+  "/scan-muat/pending",
+  verifyToken,
+  checkPermission(MENU_SCAN_MUAT, "edit"),
+  ctrl.pendingScanMuat,
 );
 
 module.exports = router;

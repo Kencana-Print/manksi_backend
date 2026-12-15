@@ -1,4 +1,9 @@
 const db = require("../../config/database");
+// GUDANG_FG dan FG_MULAI (go-live fase 2) satu sumber dengan aturan SJ
+const {
+  GUDANG_FG,
+  FG_MULAI,
+} = require("../garmen/cetakBarcodeKoliFormService");
 
 // ============================================================
 // VALIDASI TERIMA STBJ (menu 573) — FORM SERVICE
@@ -7,9 +12,17 @@ const db = require("../../config/database");
 // saat simpan, dalam satu transaksi. Fase 1: stok belum bergerak.
 // ============================================================
 
-// Gudang jadi yang diterima Gudang FG terpusat (T43). WH002/P02 Spanduk
-// TIDAK dimasukkan sampai ada keputusan.
-const GUDANG_TERIMA = { GJ001: "P04", GJ002: "P01" };
+// Gudang jadi yang diterima Gudang FG terpusat (T43; fase 2: garmen dan spanduk).
+// MMT/P05 sengaja belum masuk.
+const GUDANG_TERIMA = {
+  GJ001: "P04",
+  GJ002: "P01",
+  WH002: "P02",
+};
+// Garmen: stok gudang jadi dicatat benar di ledger, jadi mutasi = keluar dari
+// gudang asal + masuk ke FG. Spanduk: ledger WH002 tidak bermakna (saldo
+// negatif, tanpa pemasukan), jadi hanya sisi masuk ke FG.
+const GUDANG_DUA_SISI = ["GJ001", "GJ002"];
 const TOLERANSI_PCS = 0.001;
 
 const hariIni = () => {
@@ -115,6 +128,102 @@ const hitungStatus = async (conn, hdr) => {
     [selesai ? "SELESAI" : "PROSES", hdr.ktr_nomor],
   );
   return selesai ? "SELESAI" : "PROSES";
+};
+
+// ─────────────────────────────────────────────
+// MUTASI STOK KE GUDANG FG (ledger tmasterstok_jadi). Panggil di dalam
+// transaksi, SETELAH hitungStatus. Idempoten: acuan ledger = nomor TFG.
+//  - SELESAI & belum ada baris → catat per SPK + size (qty = STBJ)
+//  - bukan SELESAI & ada baris → hapus (pembalikan)
+// Gudang asal dibaca dari tstbj_hdr (bukan dari dokumen).
+// ─────────────────────────────────────────────
+const balikStokFg = async (conn, ktrNomor) => {
+  const [r] = await conn.query(
+    `DELETE FROM tmasterstok_jadi
+     WHERE mst_noreferensi = ? AND mst_gdg_kode IN (?)`,
+    [ktrNomor, [GUDANG_FG, ...Object.keys(GUDANG_TERIMA)]],
+  );
+  return r.affectedRows;
+};
+
+const sinkronStokFg = async (conn, hdr, status) => {
+  const ktrNomor = hdr.ktr_nomor;
+  const [[ada]] = await conn.query(
+    `SELECT COUNT(*) AS n FROM tmasterstok_jadi
+     WHERE mst_noreferensi = ? AND mst_gdg_kode = ?`,
+    [ktrNomor, GUDANG_FG],
+  );
+  const sudahCatat = Number(ada.n) > 0;
+
+  if (status !== "SELESAI") {
+    if (sudahCatat) await balikStokFg(conn, ktrNomor);
+    return { dicatat: false, dibalik: sudahCatat };
+  }
+  if (sudahCatat) return { dicatat: true, dibalik: false }; // sudah ada
+
+  const [[h]] = await conn.query(
+    `SELECT stbj_gdg_kode AS gdg FROM tstbj_hdr WHERE stbj_nomor = ?`,
+    [hdr.ktr_stbj_nomor],
+  );
+  if (!h || !GUDANG_TERIMA[h.gdg]) {
+    throw new Error("Gudang asal STBJ di luar cakupan Gudang FG.");
+  }
+  // size dipakai apa adanya dari STBJ (sama dengan yang dipakai trigger STBJ)
+  const [baris] = await conn.query(
+    `SELECT stbjd_spk_nomor AS spk, stbjd_size AS size, SUM(stbjd_jumlah) AS qty
+     FROM tstbj_dtl WHERE stbjd_stbj_nomor = ?
+     GROUP BY stbjd_spk_nomor, stbjd_size
+     HAVING SUM(stbjd_jumlah) > 0`,
+    [hdr.ktr_stbj_nomor],
+  );
+  if (!baris.length) return { dicatat: false, dibalik: false };
+
+  // SPK legacy dilewati: punya STBJ bertanggal sebelum go-live fase 2
+  const [lama] = await conn.query(
+    `SELECT DISTINCT d.stbjd_spk_nomor AS spk
+     FROM tstbj_dtl d
+     INNER JOIN tstbj_hdr x ON x.stbj_nomor = d.stbjd_stbj_nomor
+     WHERE d.stbjd_spk_nomor IN (?) AND x.stbj_tanggal < ?`,
+    [[...new Set(baris.map((b) => b.spk))], FG_MULAI],
+  );
+  const legacy = new Set(lama.map((r) => String(r.spk).toUpperCase()));
+  const baru = baris.filter((b) => !legacy.has(String(b.spk).toUpperCase()));
+  if (!baru.length) return { dicatat: false, dibalik: false };
+  baris.length = 0;
+  baris.push(...baru);
+
+  const tgl = hariIni();
+  const masuk = baris.map((b) => [
+    GUDANG_FG,
+    b.spk,
+    b.size,
+    Number(b.qty),
+    ktrNomor,
+    tgl,
+  ]);
+  await conn.query(
+    `INSERT INTO tmasterstok_jadi
+       (mst_gdg_kode, mst_brg_kode, mst_size, mst_stok_in, mst_noreferensi, mst_tanggal)
+     VALUES ?`,
+    [masuk],
+  );
+  if (GUDANG_DUA_SISI.includes(h.gdg)) {
+    const keluar = baris.map((b) => [
+      h.gdg,
+      b.spk,
+      b.size,
+      Number(b.qty),
+      ktrNomor,
+      tgl,
+    ]);
+    await conn.query(
+      `INSERT INTO tmasterstok_jadi
+         (mst_gdg_kode, mst_brg_kode, mst_size, mst_stok_out, mst_noreferensi, mst_tanggal)
+       VALUES ?`,
+      [keluar],
+    );
+  }
+  return { dicatat: true, dibalik: false };
 };
 
 const ambilHdrKunci = async (conn, ktrNomor) => {
@@ -502,6 +611,7 @@ const simpan = async (payload, user, perangkat = "") => {
     );
 
     const status = await hitungStatus(conn, hdr);
+    await sinkronStokFg(conn, hdr, status);
     await conn.commit();
     return { ktrNomor: hdr.ktr_nomor, status, jumlah: ids.length };
   } catch (err) {
@@ -577,6 +687,7 @@ const simpanPcsFisik = async (payload, user, perangkat = "") => {
     ]);
 
     const status = await hitungStatus(conn, hdr);
+    await sinkronStokFg(conn, hdr, status);
     await conn.commit();
     return { ktrNomor, spk, selisih, pcsStbj: live, status };
   } catch (err) {
@@ -651,6 +762,7 @@ const batalTerima = async (payload, user, perangkat = "") => {
     );
 
     const status = await hitungStatus(conn, hdr);
+    await sinkronStokFg(conn, hdr, status);
     await conn.commit();
     return { ktrNomor, status, jumlah: ids.length };
   } catch (err) {
@@ -675,6 +787,7 @@ const hapus = async (payload, user, perangkat = "") => {
   try {
     await conn.beginTransaction();
     await ambilHdrKunci(conn, ktrNomor);
+    await balikStokFg(conn, ktrNomor); // stok FG dibalik sebelum dokumen hilang
 
     const [koli] = await conn.query(
       `SELECT koli_id FROM tkoli WHERE koli_ktr_nomor = ? FOR UPDATE`,
@@ -719,6 +832,7 @@ const hapus = async (payload, user, perangkat = "") => {
 };
 
 module.exports = {
+  GUDANG_FG,
   GUDANG_TERIMA,
   searchStbjMenunggu,
   muat,

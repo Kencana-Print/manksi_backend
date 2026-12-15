@@ -1,5 +1,7 @@
 const db = require("../../config/database");
 const tutupBukuService = require("../tutupBukuService");
+const koliSvc = require("../garmen/cetakBarcodeKoliFormService");
+const approvalSjService = require("./approvalSjService");
 const { ukuranTampil } = require("./suratJalanService");
 
 // ─────────────────────────────────────────────────────────
@@ -230,6 +232,19 @@ const getSudah = async (spkNomor, ukuran = "", excludeNomor = "") => {
   }
 };
 
+// Tandai baris yang SPK-nya SPK baru Gudang FG (STBJ sejak go-live fase 2).
+// Dipakai form SJ untuk mengisi dan mengunci gudang ke GFG01.
+const tandaiSpkBaruFg = async (rows) => {
+  const baru = await koliSvc.spkBaruFg(
+    db,
+    rows.map((r) => r.SpkNomor).filter(Boolean),
+  );
+  return rows.map((r) => ({
+    ...r,
+    SpkBaruFg: baru.has(String(r.SpkNomor).toUpperCase()),
+  }));
+};
+
 // ─────────────────────────────────────────────────────────
 // GET SPK DETAIL (F1 di grid — loadkode)
 // spkNomor yang masuk = nomor SO (dipilih dari modal filterMode="sj").
@@ -368,7 +383,7 @@ const getSpkDetail = async (
     });
   }
 
-  return rows;
+  return await tandaiSpkBaruFg(rows);
 };
 
 // ─────────────────────────────────────────────────────────
@@ -476,7 +491,7 @@ const getSpkDetailFromJadwal = async (
       KetPo: spkInfo.spk_nomor_po || "",
     });
   }
-  return rows;
+  return await tandaiSpkBaruFg(rows);
 };
 
 // ─────────────────────────────────────────────────────────
@@ -882,6 +897,14 @@ const save = async (data, userKode, isNew) => {
       ? await generateNomor(KodePerush, Tanggal, conn)
       : NomorSJ;
 
+    // Gudang FG (fase 2): SPK baru otomatis ke GFG01, SPK lama tetap gudang lama
+    const { gudang: gudangSj } = await koliSvc.periksaSjFg(conn, {
+      sjNomor: isNew ? "" : NomorSJ,
+      gudang: GudangKode,
+      divisi: divisiStr,
+      detail: validDetail,
+    });
+
     // ── Header ────────────────────────────────────────
     if (isNew) {
       await conn.query(
@@ -899,7 +922,7 @@ const save = async (data, userKode, isNew) => {
           nomorPo,
           KodePerush,
           KodeCus,
-          GudangKode,
+          gudangSj,
           AlamatCus,
           KotaCus,
           InvPro,
@@ -926,7 +949,7 @@ const save = async (data, userKode, isNew) => {
           nomorPo,
           KodePerush,
           KodeCus,
-          GudangKode,
+          gudangSj,
           AlamatCus,
           KotaCus,
           InvPro,
@@ -944,15 +967,7 @@ const save = async (data, userKode, isNew) => {
              sj_alamat_customer = ?, sj_kota_customer = ?,
              date_modified = NOW(), user_modified = ?
            WHERE sj_pra = ?`,
-          [
-            Keterangan,
-            KodeCus,
-            GudangKode,
-            AlamatCus,
-            KotaCus,
-            userKode,
-            PraSJ,
-          ],
+          [Keterangan, KodeCus, gudangSj, AlamatCus, KotaCus, userKode, PraSJ],
         );
       }
     }
@@ -1008,6 +1023,13 @@ const save = async (data, userKode, isNew) => {
     }
 
     // ── Detail ─────────────────────────────────────────
+    // Edit SJ Gudang FG membatalkan hasil scan muat (koli SJ bisa berubah)
+    if (!isNew && gudangSj === "GFG01") {
+      await approvalSjService.lepasScanSj(conn, nomor, {
+        alasan: "SJ diedit",
+        user: userKode,
+      });
+    }
     await conn.query(`DELETE FROM tsj_dtl WHERE sjd_sj_nomor = ?`, [nomor]);
     if (PraSJ) {
       await conn.query(`DELETE FROM tprasj_dtl WHERE sjd_pra = ?`, [PraSJ]);
@@ -1084,7 +1106,7 @@ const save = async (data, userKode, isNew) => {
     }
 
     await conn.commit();
-    return { nomor, invNomor };
+    return { nomor, invNomor, gudang: gudangSj };
   } catch (err) {
     await conn.rollback();
     throw err;

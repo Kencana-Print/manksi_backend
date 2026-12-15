@@ -117,6 +117,18 @@ const generateKoliStbj = async (
   const cab = FG_SCOPE[gdg] || null;
   const spanduk = gdg === GUDANG_SPANDUK;
   const dalamCakupan = !!cab && tanggal >= mulaiQr(gdg);
+  // STBJ yang sudah diterima Gudang FG (TFG SELESAI) dan stoknya sudah masuk
+  // ledger FG tidak boleh diubah. Batalkan/hapus dokumen Terima FG dulu (menu 573).
+  const [tfg] = await conn.query(
+    `SELECT ktr_nomor FROM tkoli_terima_hdr
+     WHERE ktr_stbj_nomor = ? AND ktr_status = 'SELESAI' LIMIT 1`,
+    [stbjNomor],
+  );
+  if (tfg.length) {
+    throw new Error(
+      `STBJ ${stbjNomor} sudah diterima Gudang FG (${tfg[0].ktr_nomor}) dan tidak bisa diubah. Batalkan terima atau hapus dokumen Terima FG di menu Validasi Terima STBJ dulu.`,
+    );
+  }
 
   // Koli yang sudah ada untuk STBJ ini (dikunci selama transaksi)
   const [ada] = await conn.query(
@@ -440,6 +452,179 @@ const generateKoliStbj = async (
   return { nomor: kch, koliIdBaru, peringatan };
 };
 
+// ─────────────────────────────────────────────
+// GUDANG FG (FASE 2) — aturan SJ
+// ─────────────────────────────────────────────
+const GUDANG_FG = "GFG01";
+// Go-live fase 2. SPK dengan STBJ sebelum tanggal ini = SPK legacy (T32).
+const FG_MULAI = "2026-12-21";
+
+// SPK baru = punya STBJ >= FG_MULAI di gudang cakupan FG dan tidak punya STBJ
+// sebelum FG_MULAI. Return Set nomor SPK (huruf besar).
+const spkBaruFg = async (q, spkList) => {
+  const daftar = [...new Set(spkList.map((x) => String(x)))];
+  if (!daftar.length) return new Set();
+  const [rows] = await q.query(
+    `SELECT d.stbjd_spk_nomor AS spk,
+            SUM(h.stbj_tanggal < ?) AS lama,
+            SUM(h.stbj_tanggal >= ? AND h.stbj_gdg_kode IN (?)) AS baru
+     FROM tstbj_dtl d
+     INNER JOIN tstbj_hdr h ON h.stbj_nomor = d.stbjd_stbj_nomor
+     WHERE d.stbjd_spk_nomor IN (?)
+     GROUP BY d.stbjd_spk_nomor`,
+    [FG_MULAI, FG_MULAI, Object.keys(FG_SCOPE), daftar],
+  );
+  return new Set(
+    rows
+      .filter((r) => Number(r.lama) === 0 && Number(r.baru) > 0)
+      .map((r) => String(r.spk).toUpperCase()),
+  );
+};
+
+// Periksa SJ terhadap aturan Gudang FG. Panggil di DALAM transaksi, sebelum
+// menulis tsj_hdr/tsj_dtl. detail: [{ SpkNomor, Ukuran, Jumlah, Koli, NoKirim, IdKirim }]
+// Return { gudang } = gudang yang harus dipakai (GFG01 untuk SPK baru).
+//  - SPK baru dan legacy tidak boleh satu SJ
+//  - SPK baru: gudang dipaksa GFG01; pcs <= stok GFG01 - SJ lain belum approve
+//    (divisi 4 per size, lainnya per SPK); koli bulat > 0 dan <= koli diterima
+//    FG - koli SJ lain; divisi 4 wajib dari jadwal kirim
+//  - SPK legacy: tidak boleh memakai GFG01
+const periksaSjFg = async (
+  conn,
+  { sjNomor = "", gudang, divisi, detail, wajibJadwal = true },
+) => {
+  const spkList = [...new Set(detail.map((r) => String(r.SpkNomor)))];
+  if (!spkList.length) return { gudang };
+
+  // serialisasi SJ untuk SPK yang sama
+  await conn.query(
+    `SELECT spk_nomor FROM tspk WHERE spk_nomor IN (?) FOR UPDATE`,
+    [spkList],
+  );
+
+  const baru = await spkBaruFg(conn, spkList);
+  const jmlBaru = spkList.filter((x) => baru.has(x.toUpperCase())).length;
+
+  if (jmlBaru === 0) {
+    if (gudang === GUDANG_FG) {
+      throw new Error(
+        "Gudang FG hanya untuk SPK baru (STBJ sejak " +
+          FG_MULAI +
+          "). SPK pada SJ ini memakai gudang lama.",
+      );
+    }
+    return { gudang };
+  }
+  if (jmlBaru !== spkList.length) {
+    const lama = spkList.filter((x) => !baru.has(x.toUpperCase()));
+    throw new Error(
+      `SJ campuran SPK baru dan SPK lama tidak diperbolehkan. Pisahkan SJ. SPK lama: ${lama.join(", ")}.`,
+    );
+  }
+
+  // ── Semua SPK baru: gudang FG ──
+  const garmen = String(divisi).charAt(0) === "4";
+  const salah = [];
+  for (const r of detail) {
+    const koli = Number(r.Koli);
+    if (!Number.isInteger(koli) || koli < 1) {
+      salah.push(`SPK ${r.SpkNomor}: koli harus bilangan bulat lebih dari 0.`);
+    }
+    if (garmen && wajibJadwal && (!r.NoKirim || !Number(r.IdKirim))) {
+      salah.push(
+        `SPK ${r.SpkNomor}: baris SJ garmen SPK baru wajib berasal dari jadwal kirim.`,
+      );
+    }
+  }
+  if (salah.length) throw new Error(salah.join("\n"));
+
+  // pcs per kunci (SPK atau SPK|size)
+  const kunci = (spk, ukuran) =>
+    garmen ? `${spk}|${ukuran || ""}` : String(spk);
+  const minta = new Map();
+  const kolMinta = new Map();
+  for (const r of detail) {
+    const k = kunci(r.SpkNomor, r.Ukuran);
+    minta.set(k, (minta.get(k) || 0) + Number(r.Jumlah));
+    kolMinta.set(r.SpkNomor, (kolMinta.get(r.SpkNomor) || 0) + Number(r.Koli));
+  }
+
+  const [stok] = await conn.query(
+    `SELECT mst_brg_kode AS spk, mst_size AS size,
+            SUM(IFNULL(mst_stok_in,0)) - SUM(IFNULL(mst_stok_out,0)) AS saldo
+     FROM tmasterstok_jadi
+     WHERE mst_gdg_kode = ? AND mst_brg_kode IN (?)
+     GROUP BY mst_brg_kode, mst_size`,
+    [GUDANG_FG, spkList],
+  );
+  const saldo = new Map();
+  for (const r of stok) {
+    const k = kunci(r.spk, r.size);
+    saldo.set(k, (saldo.get(k) || 0) + Number(r.saldo));
+  }
+
+  // SJ lain belum di-approve di GFG01 (batal/pending = 2 melepas reservasi;
+  // mirror otomatis tidak dihitung)
+  const [lain] = await conn.query(
+    `SELECT d.sjd_spk_nomor AS spk, d.sjd_ukuran AS ukuran,
+            SUM(d.sjd_jumlah) AS qty
+     FROM tsj_dtl d
+     INNER JOIN tsj_hdr h ON h.sj_nomor = d.sjd_sj_nomor
+     WHERE d.sjd_spk_nomor IN (?) AND h.sj_gdg_kode = ?
+       AND h.sj_approve = 0 AND IFNULL(h.SJ_Status_otomatis, 0) <> 1
+       AND h.sj_nomor <> ?
+     GROUP BY d.sjd_spk_nomor, d.sjd_ukuran`,
+    [spkList, GUDANG_FG, sjNomor],
+  );
+  const dipesan = new Map();
+  for (const r of lain) {
+    const k = kunci(r.spk, r.ukuran);
+    dipesan.set(k, (dipesan.get(k) || 0) + Number(r.qty));
+  }
+
+  const gagal = [];
+  for (const [k, qty] of minta) {
+    const sisa = (saldo.get(k) || 0) - (dipesan.get(k) || 0);
+    if (qty > sisa + 0.001) {
+      gagal.push(
+        `${k.replace("|", " size ")}: SJ ${qty} pcs, stok Gudang FG tersedia ${Math.max(0, sisa)} pcs (belum diterima FG atau sudah dipesan SJ lain).`,
+      );
+    }
+  }
+
+  // koli: diterima FG (termasuk yang sudah dimuat) - semua SJ FG lain
+  const [kt] = await conn.query(
+    `SELECT koli_spk_nomor AS spk, COUNT(*) AS n
+     FROM tkoli
+     WHERE koli_spk_nomor IN (?) AND koli_status IN ('DITERIMA_FG','DIMUAT')
+     GROUP BY koli_spk_nomor`,
+    [spkList],
+  );
+  const koliTerima = new Map(kt.map((r) => [String(r.spk), Number(r.n)]));
+  const [kl] = await conn.query(
+    `SELECT d.sjd_spk_nomor AS spk, SUM(d.sjd_koli) AS n
+     FROM tsj_dtl d
+     INNER JOIN tsj_hdr h ON h.sj_nomor = d.sjd_sj_nomor
+     WHERE d.sjd_spk_nomor IN (?) AND h.sj_gdg_kode = ?
+       AND h.sj_approve IN (0, 1) AND IFNULL(h.SJ_Status_otomatis, 0) <> 1
+       AND h.sj_nomor <> ?
+     GROUP BY d.sjd_spk_nomor`,
+    [spkList, GUDANG_FG, sjNomor],
+  );
+  const koliPakai = new Map(kl.map((r) => [String(r.spk), Number(r.n)]));
+  for (const [spk, n] of kolMinta) {
+    const sisa = (koliTerima.get(spk) || 0) - (koliPakai.get(spk) || 0);
+    if (n > sisa) {
+      gagal.push(
+        `SPK ${spk}: koli SJ ${n}, koli diterima Gudang FG yang tersedia ${Math.max(0, sisa)}.`,
+      );
+    }
+  }
+  if (gagal.length) throw new Error(gagal.join("\n"));
+
+  return { gudang: GUDANG_FG };
+};
+
 // Dipanggil di dalam transaksi hapus STBJ, SEBELUM DELETE tstbj_hdr.
 // 1) STBJ yang masih punya koli aktif tidak boleh dihapus (VOID dulu).
 // 2) Nomor STBJ terakhir bisa dipakai ulang oleh STBJ baru (penomoran MAX+1),
@@ -706,7 +891,10 @@ const voidKoli = async (payload, user, perangkat = "") => {
 };
 
 module.exports = {
-  FG_SCOPE,
+  GUDANG_FG,
+  FG_MULAI,
+  spkBaruFg,
+  periksaSjFg,
   GUDANG_SPANDUK,
   mulaiQr,
   gateMemblokir,

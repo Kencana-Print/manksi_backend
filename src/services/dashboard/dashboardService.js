@@ -618,7 +618,7 @@ const getSoSummary = async (user) => {
             AND IFNULL(s.spk_jumlah_jadi, 0) < so.so_jumlah
             THEN 1 ELSE 0 END) AS BelumJadi
     FROM tsalesorder so
-    LEFT JOIN tspk s ON s.spk_nomor = so.so_spk_ref AND s.spk_aktif = 'Y'
+    LEFT JOIN tspk s ON s.spk_nomor = CONVERT(so.so_spk_ref USING latin1) AND s.spk_aktif = 'Y'
     WHERE so.so_aktif = 'Y'
       AND so.so_close = 0
       AND so.so_tanggal >= '2024-01-01'

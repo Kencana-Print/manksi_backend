@@ -566,42 +566,60 @@ app.use(
   }),
 );
 
+const compression = require("compression");
+app.use(compression());
+
 app.use(express.json());
 app.use("/file-gambar", express.static("/mnt/image"));
 app.use("/images", express.static(path.join(process.cwd(), "public/images")));
 app.use("/uploads", express.static(path.join(process.cwd(), "public/uploads")));
-let mtlsAgent = null;
-const CERT_PATH = "/home/kencana/sertifikat_retail/client.crt";
-const KEY_PATH = "/home/kencana/sertifikat_retail/client.key";
+const RETAIL_HOST = "retail.kaosanofficial.com";
+const CERT_PATH =
+  process.env.RETAIL_MTLS_CERT || "/home/kencana/sertifikat_retail/client.crt";
+const KEY_PATH =
+  process.env.RETAIL_MTLS_KEY || "/home/kencana/sertifikat_retail/client.key";
+
+// Pakai sertifikat klien bila ada; kalau tidak ada, lanjut tanpa mTLS
+let retailAgent;
 try {
-  mtlsAgent = new https.Agent({
+  retailAgent = new https.Agent({
     cert: fs.readFileSync(CERT_PATH),
     key: fs.readFileSync(KEY_PATH),
-    rejectUnauthorized: false,
   });
+  console.log("[proxy-image] mTLS aktif");
 } catch (e) {
   console.warn(
-    `[proxy-image] Sertifikat mTLS tidak ditemukan (${e.code}) — endpoint /api/proxy-image dinonaktifkan di environment ini.`,
+    `[proxy-image] Sertifikat mTLS tidak ditemukan (${e.code}) — request ke retail dikirim tanpa sertifikat klien.`,
   );
+  retailAgent = new https.Agent();
 }
 
-app.get("/api/proxy-image", async (req, res) => {
-  if (!mtlsAgent) {
-    return res
-      .status(503)
-      .send("Proxy image tidak tersedia di environment ini.");
+const parseRetailUrl = (raw) => {
+  if (typeof raw !== "string") return null;
+  try {
+    const u = new URL(raw);
+    if (u.protocol !== "https:" || u.hostname !== RETAIL_HOST) return null;
+    if (u.username || u.password) return null;
+    return u;
+  } catch {
+    return null;
   }
-  const imageUrl = req.query.url;
-  if (!imageUrl || !imageUrl.startsWith("https://retail.kaosanofficial.com")) {
+};
+
+app.get("/api/proxy-image", async (req, res) => {
+  const target = parseRetailUrl(req.query.url);
+  if (!target) {
     return res.status(400).send("URL tidak valid.");
   }
 
   try {
     const response = await axios({
       method: "get",
-      url: imageUrl,
+      url: target.href,
       responseType: "stream",
-      httpsAgent: mtlsAgent,
+      httpsAgent: retailAgent,
+      maxRedirects: 0,
+      timeout: 15000,
       headers: {
         Accept:
           "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8",
@@ -609,16 +627,19 @@ app.get("/api/proxy-image", async (req, res) => {
     });
 
     const contentType = response.headers["content-type"] || "";
-    // ← BARU: kalau bukan gambar, treat sebagai "tidak ditemukan"
     if (!contentType.startsWith("image/")) {
-      console.warn(`Bukan gambar (${contentType}) dari:`, imageUrl);
+      console.warn(`Bukan gambar (${contentType}) dari:`, target.href);
+      response.data.destroy();
       return res.status(404).send("Gambar tidak ditemukan di server retail.");
     }
 
     res.setHeader("Content-Type", contentType);
     response.data.pipe(res);
   } catch (error) {
-    console.error("Gagal proxy gambar:", error.message);
+    console.error(
+      "Gagal proxy gambar:",
+      error.response?.status || error.code || error.message,
+    );
     res.status(404).send("Gambar tidak ditemukan atau gagal diakses.");
   }
 });
