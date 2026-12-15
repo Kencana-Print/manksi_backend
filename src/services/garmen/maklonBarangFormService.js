@@ -13,7 +13,7 @@ if (!fs.existsSync(UPLOAD_DIR)) fs.mkdirSync(UPLOAD_DIR, { recursive: true });
 const generateNomor = async (conn) => {
   const year = new Date().getFullYear();
   const [[last]] = await conn.query(
-    `SELECT mkl_nomor FROM tmaklon_hdr WHERE mkl_nomor LIKE ? ORDER BY mkl_nomor DESC LIMIT 1 FOR UPDATE`,
+    `SELECT mkl_nomor FROM tmaklon_hdr WHERE mkl_nomor LIKE ? COLLATE utf8mb4_general_ci ORDER BY mkl_nomor DESC LIMIT 1 FOR UPDATE`,
     [`MKL.${year}.%`],
   );
   const nextUrut = last ? parseInt(last.mkl_nomor.split(".")[2], 10) + 1 : 1;
@@ -23,7 +23,7 @@ const generateNomor = async (conn) => {
 const generateSjNomor = async (conn) => {
   const year = new Date().getFullYear();
   const [[last]] = await conn.query(
-    `SELECT sjk_nomor FROM tmaklon_sj_keluar_hdr WHERE sjk_nomor LIKE ? ORDER BY sjk_nomor DESC LIMIT 1 FOR UPDATE`,
+    `SELECT sjk_nomor FROM tmaklon_sj_keluar_hdr WHERE sjk_nomor LIKE ? COLLATE utf8mb4_general_ci ORDER BY sjk_nomor DESC LIMIT 1 FOR UPDATE`,
     [`SJ-MKL.${year}.%`],
   );
   const nextUrut = last ? parseInt(last.sjk_nomor.split(".")[2], 10) + 1 : 1;
@@ -53,7 +53,7 @@ const getCabangOptions = async () => {
 // ─────────────────────────────────────────────────────────
 const checkEditGate = async (conn, nomor) => {
   const [[sjkCount]] = await conn.query(
-    `SELECT COUNT(*) AS Total FROM tmaklon_sj_keluar_hdr WHERE sjk_mkl_nomor = ?`,
+    `SELECT COUNT(*) AS Total FROM tmaklon_sj_keluar_hdr WHERE sjk_mkl_nomor = ? COLLATE utf8mb4_general_ci`,
     [nomor],
   );
   if (Number(sjkCount.Total) > 0) {
@@ -64,7 +64,7 @@ const checkEditGate = async (conn, nomor) => {
 
   const [[hdr]] = await conn.query(
     `SELECT mkl_nomor, DATE_FORMAT(mkl_tanggal, '%Y-%m-%d') AS mkl_tanggal
-     FROM tmaklon_hdr h WHERE h.mkl_nomor = ? FOR UPDATE`,
+     FROM tmaklon_hdr h WHERE h.mkl_nomor = ? COLLATE utf8mb4_general_ci FOR UPDATE`,
     [nomor],
   );
   if (!hdr) throw new Error("Nomor Maklon tidak ditemukan.");
@@ -83,7 +83,7 @@ const checkEditGate = async (conn, nomor) => {
   if (isClose) {
     const [[approvedPin]] = await conn.query(
       `SELECT pin_urut FROM tspk_pin5
-       WHERE pin_trs='MAKLON' AND pin_nomor=? AND pin_acc='Y' AND pin_dipakai=''
+       WHERE pin_trs='MAKLON' AND pin_nomor=? COLLATE utf8mb4_general_ci AND pin_acc='Y' AND pin_dipakai=''
        ORDER BY pin_urut DESC LIMIT 1`,
       [nomor],
     );
@@ -105,7 +105,7 @@ const checkEditGate = async (conn, nomor) => {
 const assertStokCukup = async (conn, cabAsal, kodePolos, qtyKirim) => {
   const [[row]] = await conn.query(
     `SELECT IFNULL(SUM(mst_stok_in - mst_stok_out), 0) AS Stok
-     FROM tmasterstok_acc WHERE mst_brg_kode = ? AND mst_cab = ?`,
+     FROM tmasterstok_acc WHERE mst_brg_kode = ? COLLATE utf8mb4_general_ci AND mst_cab = ? COLLATE utf8mb4_general_ci`,
     [kodePolos, cabAsal],
   );
   const stok = Number(row.Stok) || 0;
