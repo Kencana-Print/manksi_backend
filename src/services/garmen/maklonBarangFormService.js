@@ -186,7 +186,7 @@ const saveData = async (payload, user, files = [], pendingKeys = []) => {
             [j.mkldj_id],
           );
         }
-        await conn.query(`DELETE FROM tmaklon_dtl_jadi WHERE mkld_id = ?`, [
+        await conn.query(`DELETE FROM tmaklon_dtl_jadi WHERE mkldj_mkld_id = ?`, [
           row.mkld_id,
         ]);
         await conn.query(`DELETE FROM tmaklon_dtl WHERE mkld_id = ?`, [
