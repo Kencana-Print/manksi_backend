@@ -16,11 +16,13 @@ const TABEL_SPK = "tspk";
 const LINI_BUTUH_PEMAKAIAN = ["QUIRING", "JAHIT", "LIPAT", "KOLI"];
 // Hanya hari Cetak mulai tanggal ini yang dituntut; sebelumnya dibebaskan.
 const TANGGAL_MULAI_GATE_PEMAKAIAN = "2026-12-14";
+// Saklar gate Pemakaian Bahan. false = tidak dicek (dilepas sementara 15 Des 2026).
+const GATE_PEMAKAIAN_AKTIF = false;
 
 // Hari Cetak yang sudah lewat (sebelum hari ini) harus sudah punya PMB.
 // Cetak hari ini belum dituntut.
 const pastikanPemakaianBahan = async (q, daftarSpk) => {
-  if (daftarSpk.length === 0) {
+  if (!GATE_PEMAKAIAN_AKTIF || daftarSpk.length === 0) {
     return;
   }
   const [cetak] = await q.query(
