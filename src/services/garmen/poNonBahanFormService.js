@@ -536,7 +536,10 @@ const saveData = async (payload, user) => {
           `PO terkunci (${alasanKunci.join(", ")}). Ajukan "Pengajuan Ubah" dari browse PO dan minta ACC di Tools > Approve Perubahan Data.`,
         );
       }
-      bukaKunciPin = alasanKunci.length > 0 && pinStatus === "ACC";
+      // Pembatasan "isi baris saja" hanya untuk PO yang terkunci karena BPB/status.
+      // Pengajuan tutup buku murni (tanpa BPB) tetap membuka form seperti sebelumnya.
+      bukaKunciPin =
+        (Number(cekBpb.total) > 0 || statusPo !== "") && pinStatus === "ACC";
 
       po_jenis = cur.po_jenis;
       direksi = Number(cur.po_direksi) === 1; // terkunci setelah simpan
@@ -582,21 +585,6 @@ const saveData = async (payload, user) => {
     const totalQty = baris.reduce((s, d) => s + Number(d.jumlah || 0), 0);
     if (!baris.length || totalQty === 0)
       throw new Error("Jumlah kosong semua, belum bisa disimpan.");
-
-    // Diskon header (Rp atau %), dihitung sebelum PPN
-    const discTipe = po_disc_tipe === "P" ? "P" : "N";
-    const discNilai = Number(po_disc_nilai) || 0;
-    if (discNilai < 0) throw new Error("Diskon tidak boleh negatif.");
-    if (discTipe === "P" && discNilai > 100)
-      throw new Error("Diskon persen harus antara 0 sampai 100.");
-    if (discTipe === "N") {
-      const subtotalPo = baris.reduce(
-        (s, d) => s + Number(d.jumlah || 0) * Number(d.harga || 0),
-        0,
-      );
-      if (discNilai > Math.round(subtotalPo * 100) / 100)
-        throw new Error("Diskon melebihi subtotal PO.");
-    }
 
     const kunci = new Set();
     const perMb = new Map(); // nomor permintaan -> daftar kode (kosong untuk PO direksi)
@@ -686,6 +674,22 @@ const saveData = async (payload, user) => {
         if (!perMb.has(d.mbNomor)) perMb.set(d.mbNomor, []);
         perMb.get(d.mbNomor).push(d.Kode);
       }
+    }
+
+    // Diskon header (Rp atau %), dihitung sebelum PPN.
+    // Dicek SETELAH loop di atas, karena d.harga baru final di sana (baris satuan external).
+    const discTipe = po_disc_tipe === "P" ? "P" : "N";
+    const discNilai = Number(po_disc_nilai) || 0;
+    if (discNilai < 0) throw new Error("Diskon tidak boleh negatif.");
+    if (discTipe === "P" && discNilai > 100)
+      throw new Error("Diskon persen harus antara 0 sampai 100.");
+    if (discTipe === "N") {
+      const subtotalPo = baris.reduce(
+        (s, d) => s + Number(d.jumlah || 0) * Number(d.harga || 0),
+        0,
+      );
+      if (discNilai > Math.round(subtotalPo * 100) / 100)
+        throw new Error("Diskon melebihi subtotal PO.");
     }
 
     // 3b. Tiap permintaan: ada, sejenis dengan PO, barang berasal dari permintaan itu,
