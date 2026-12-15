@@ -44,7 +44,7 @@ const getManualTutupBuku = async (modulNama) => {
     const query = `
       SELECT ctgl 
       FROM pengaturan.tclose 
-      WHERE cprogram = "MANKSI" AND cid = ? 
+      WHERE cprogram = "MANKSI" AND cid = ? COLLATE utf8mb4_general_ci 
       LIMIT 1
     `;
     const [rows] = await db.query(query, [modulNama]);
