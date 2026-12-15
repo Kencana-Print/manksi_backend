@@ -266,7 +266,7 @@ const saveData = async (payload, user, files = [], pendingKeys = []) => {
           d.satuan_kirim || "",
           d.keterangan || "",
           d.is_freetext ? 1 : 0,
-          d.is_freetext ? d.nama_polos_manual || "" : null,
+          d.is_freetext ? d.nama_polos_manual || "" : "",
         ],
       );
 
