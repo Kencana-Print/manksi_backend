@@ -260,6 +260,28 @@ const alasanPoBahanTidakValid = async (po, sup, statusPpn) => {
 
 const round2 = (n) => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
 
+// ── Total BPB Non Bahan (BPG) ──
+// Total = jumlah x harga + PPN header PO Non Bahan induk (tgarmenpo_hdr.po_ppn,
+// lewat bpb_po_nomor), sama dengan perlakuan PON. BPB tanpa PO atau PO tanpa PPN
+// = tanpa PPN. BPB yang sudah punya voucher BPG bertanggal sebelum
+// TANGGAL_MULAI_PPN_BPG tetap pra-PPN (data lama, supaya sisa PPN tidak muncul
+// sebagai belum dibayar). b = alias tabel tgarmenbpb_hdr.
+const TANGGAL_MULAI_PPN_BPG = "2026-12-16";
+const sqlTotalBpg = (b) => `
+  IFNULL((
+    SELECT ROUND(SUM(x.bpbd_jumlah * x.bpbd_harga) * IF(
+      EXISTS (SELECT 1 FROM tvoucher_dtl lv
+              INNER JOIN tvoucher_hdr lh ON lh.vou_nomor = lv.voud_vou_nomor
+              WHERE lv.voud_nota = ${b}.bpb_nomor AND lv.voud_type = 'BPG'
+                AND lh.vou_tanggal < '${TANGGAL_MULAI_PPN_BPG}'),
+      1,
+      1 + IFNULL((SELECT po.po_ppn FROM tgarmenpo_hdr po
+                  WHERE po.po_nomor = ${b}.bpb_po_nomor), 0) / 100
+    ), 2)
+    FROM tgarmenbpb_dtl x
+    WHERE x.bpbd_nomor = ${b}.bpb_nomor
+  ), 0)`;
+
 // ── DP lewat voucher PO (POB/PON) yang dialokasikan ke BPB milik PO tsb ──
 // DP = total semua voucher tipe PO atas PO itu. Dialokasikan berurutan ke BPB
 // (tanggal, nomor) sampai habis. Deterministik, tidak bergantung status voucher BPB.
@@ -329,8 +351,7 @@ const getAlokasiDpBpg = async (bpbNomor) => {
   if (!(Number(dp.dp) > 0)) return { po: h.po, total: 0, alokasi: 0 };
   const [daftar] = await db.query(
     `SELECT b.bpb_nomor AS nomor,
-            IFNULL((SELECT SUM(x.bpbd_jumlah * x.bpbd_harga)
-                    FROM tgarmenbpb_dtl x WHERE x.bpbd_nomor = b.bpb_nomor), 0) AS total,
+            ${sqlTotalBpg("b")} AS total,
             IFNULL((SELECT SUM(v.voud_total) FROM tvoucher_dtl v
                     WHERE v.voud_nota = b.bpb_nomor AND v.voud_type = 'BPG'), 0) AS terbayar
      FROM tgarmenbpb_hdr b
@@ -870,28 +891,7 @@ const getNotaDetail = async (
            DATE_FORMAT(h.bpb_tanggal, '%Y-%m-%d') AS Tanggal,
            IFNULL(h.bpb_ket, '') AS Keterangan,
            h.bpb_jenis AS Jenis,
-           IFNULL((
-             SELECT SUM(d.bpbd_jumlah * d.bpbd_harga)
-             FROM tgarmenbpb_dtl d
-             WHERE d.bpbd_nomor = h.bpb_nomor
-           ), 0) AS Total,
-           IFNULL((
-             SELECT SUM(voud_total) FROM tvoucher_dtl
-             WHERE voud_nota = h.bpb_nomor
-           ), 0) AS SudahDibayar
-    FROM tgarmenbpb_hdr h
-    WHERE h.bpb_nomor = ?`;
-  } else if (resolvedType === "BPG") {
-    sql = `
-    SELECT 'BPG' AS Tipe, h.bpb_nomor AS Nomor,
-           DATE_FORMAT(h.bpb_tanggal, '%Y-%m-%d') AS Tanggal,
-           IFNULL(h.bpb_ket, '') AS Keterangan,
-           h.bpb_jenis AS Jenis,
-           IFNULL((
-             SELECT SUM(d.bpbd_jumlah * d.bpbd_harga)
-             FROM tgarmenbpb_dtl d
-             WHERE d.bpbd_nomor = h.bpb_nomor
-           ), 0) AS Total,
+           ${sqlTotalBpg("h")} AS Total,
            IFNULL((
              SELECT SUM(voud_total) FROM tvoucher_dtl
              WHERE voud_nota = h.bpb_nomor
@@ -1160,11 +1160,7 @@ const searchNota = async (type, supKode, search = "") => {
            IFNULL(s.sup_nama, '') AS Supplier,
            IFNULL(h.bpb_sup_kode, '') AS SupKode,
            h.bpb_jenis AS Jenis,
-           IFNULL((
-             SELECT SUM(d.bpbd_jumlah * d.bpbd_harga)
-             FROM tgarmenbpb_dtl d
-             WHERE d.bpbd_nomor = h.bpb_nomor
-           ), 0) AS Total,
+           ${sqlTotalBpg("h")} AS Total,
            IFNULL((
              SELECT SUM(voud_total) FROM tvoucher_dtl
              WHERE voud_nota = h.bpb_nomor AND voud_type = 'BPG'
@@ -1339,12 +1335,13 @@ const getDetailForm = async (nomor) => {
         };
         if (r.voud_type === "BPG") {
           const [[g]] = await db.query(
-            `SELECT IFNULL((SELECT SUM(x.bpbd_jumlah * x.bpbd_harga)
-                            FROM tgarmenbpb_dtl x WHERE x.bpbd_nomor = ?), 0) AS total,
+            `SELECT ${sqlTotalBpg("h")} AS total,
                     IFNULL((SELECT SUM(v.voud_total) FROM tvoucher_dtl v
-                            WHERE v.voud_nota = ? AND v.voud_type = 'BPG'
-                              AND v.voud_vou_nomor <> ?), 0) AS lain`,
-            [r.voud_nota, r.voud_nota, nomor],
+                            WHERE v.voud_nota = h.bpb_nomor AND v.voud_type = 'BPG'
+                              AND v.voud_vou_nomor <> ?), 0) AS lain
+             FROM tgarmenbpb_hdr h
+             WHERE h.bpb_nomor = ?`,
+            [nomor, r.voud_nota],
           );
           const dpBpg = await getAlokasiDpBpg(r.voud_nota);
           baris.nilaiMax =
@@ -1827,9 +1824,7 @@ const save = async (payload, userKode) => {
     }
     const [[bpg]] = await db.query(
       `SELECT h.bpb_nomor,
-              IFNULL((SELECT SUM(x.bpbd_jumlah * x.bpbd_harga)
-                      FROM tgarmenbpb_dtl x
-                      WHERE x.bpbd_nomor = h.bpb_nomor), 0) AS Total
+              ${sqlTotalBpg("h")} AS Total
        FROM tgarmenbpb_hdr h
        WHERE h.bpb_nomor = ?`,
       [d.nomor],
