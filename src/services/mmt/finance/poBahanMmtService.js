@@ -4,6 +4,22 @@ const pool = require("../../../config/database");
 const { format, parseISO } = require("date-fns");
 const { normalizeSatuanHarga, hitungTotalBaris } = require("../transaksi-khusus/satuan-harga/satuanHarga");
 
+// Kolom pod_harga_inc (harga include yang diketik user) baru ada setelah
+// migrasi dijalankan. Selama belum ada, simpan/baca jalan tanpa kolom itu.
+const hargaIncCol = { ada: false, cek: 0 };
+const adaHargaInc = async () => {
+  if (hargaIncCol.ada) return true;
+  if (Date.now() - hargaIncCol.cek < 30000) return false;
+  hargaIncCol.cek = Date.now();
+  const [r] = await pool.query(
+    `SELECT 1 FROM information_schema.COLUMNS
+     WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'tpo_mmt_dtl'
+       AND COLUMN_NAME = 'pod_harga_inc' LIMIT 1`,
+  );
+  hargaIncCol.ada = r.length > 0;
+  return hargaIncCol.ada;
+};
+
 // --- Helper: Penanganan Error Database ---
 const throwDbError = (message, error) => {
   console.error(`${message}:`, error);
@@ -338,11 +354,13 @@ const getPOById = async (nomor) => {
   if (headerRows.length === 0) return null;
   const header = headerRows[0];
 
+  const adaInc = await adaHargaInc();
   const [detailRows] = await pool.query(
     `SELECT d.pod_nourut AS no, d.pod_brg_kode AS kode, 
       COALESCE(b.brg_nama, t.brg_nama) AS nama,
       d.pod_keterangan AS namaext, d.pod_brg_satuan AS satuan, d.pod_qty AS jumlah, ${PO_M2_VALUE_SQL} AS m2,
-      d.pod_harga AS harga, d.pod_discpr AS diskon, d.pod_spk_nomor AS spk,
+      d.pod_harga AS harga, ${adaInc ? "d.pod_harga_inc" : "NULL"} AS hargaInc,
+      d.pod_discpr AS diskon, d.pod_spk_nomor AS spk,
       d.pod_mb_nomor AS mb_nomor, 
       COALESCE(b.brg_panjang, 0) AS panjang, 
       COALESCE(b.brg_lebar, 0) AS lebar,
@@ -511,13 +529,19 @@ const savePoMmt = async (data, nomorToEdit, currentUser) => {
       );
     }
 
+    const simpanInc = await adaHargaInc();
     for (const [index, item] of validItems.entries()) {
       const { m2: m2Value } = hitungan.get(index);
+      // NULL = harga include tidak diketik (diturunkan dari DPP saat ditampilkan)
+      const hargaInc =
+        item.hargaManual && Number(item.hargaInc) > 0
+          ? Number(item.hargaInc)
+          : null;
       await connection.query(
         `INSERT INTO tpo_mmt_dtl (
           pod_po_nomor, pod_nourut, pod_mb_nomor, pod_brg_kode, pod_brg_satuan,
-          pod_qty, pod_m2, pod_harga, pod_discpr, pod_keterangan, pod_spk_nomor
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          pod_qty, pod_m2, pod_harga, pod_discpr, pod_keterangan, pod_spk_nomor${simpanInc ? ", pod_harga_inc" : ""}
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?${simpanInc ? ", ?" : ""})`,
         [
           poNomor,
           index + 1,
@@ -530,6 +554,7 @@ const savePoMmt = async (data, nomorToEdit, currentUser) => {
           Number(item.diskon) || 0,
           String(item.namaext || item.nama || ""),
           item.spk || null,
+          ...(simpanInc ? [hargaInc] : []),
         ],
       );
     }
@@ -715,6 +740,13 @@ const getPoDataForPrint = async (nomor) => {
         .toUpperCase() === "M2";
     const qtyHitung = isHargaM2 && m2 > 0 ? qty * m2 : qty;
     const total = qtyHitung * harga * (1 - diskon / 100);
+    // Harga cetak = harga include PPN (yang disepakati dengan supplier)
+    const faktorPpn =
+      1 + (Number(poData.IsPpn) === 1 ? Number(poData.PpnRate) || 11 : 0) / 100;
+    const unitInc =
+      Number(d.hargaInc) > 0
+        ? Number(d.hargaInc)
+        : Math.round(harga * faktorPpn * 100) / 100;
 
     return {
       NoUrut: d.no,
@@ -724,12 +756,14 @@ const getPoDataForPrint = async (nomor) => {
       Lebar: lebar,
       Quantity: qty,
       Satuan: d.satuan,
-      UnitPrice: harga,
+      UnitPrice: unitInc,
+      UnitPriceDpp: harga,
       SatuanHarga: isHargaM2
         ? "M2"
         : normalizeSatuanHarga(d.brg_satuan_harga) || "ROLL",
       Diskon: diskon,
-      Total: total,
+      Total: Math.round(total * faktorPpn * 100) / 100,
+      TotalDpp: total,
       _qty: qty,
       _m2: m2,
       _qtyHitung: qtyHitung,
@@ -738,7 +772,7 @@ const getPoDataForPrint = async (nomor) => {
 
   // 2. Akumulasi SubTotal dan hitung PPN Exclude (sama dengan form Detail & getPOById)
   const { ppnRate, subTotal, totalPpn, grandTotal } = calculatePoTotals(
-    detailPrint,
+    detailPrint.map((x) => ({ Total: x.TotalDpp })), // subtotal dihitung dari DPP
     poData.IsPpn,
     poData.PpnRate,
   );
@@ -753,7 +787,8 @@ const getPoDataForPrint = async (nomor) => {
       IsPpn: poData.IsPpn,
       PpnRate: ppnRate,
 
-      SubTotal: subTotal,
+      SubTotal: subTotal, // DPP
+      SubTotalIncl: grandTotal,
       TotalPpn: totalPpn,
       GrandTotal: grandTotal,
 
