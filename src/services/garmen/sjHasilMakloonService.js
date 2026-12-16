@@ -130,7 +130,7 @@ const getOutstanding = async ({ startDate, endDate, cab, semuaCabang, keyword })
       ${p05CabFilter}
       ${p05KwFilter}
       AND NOT EXISTS (
-        SELECT 1 FROM tsj_maklon_dtl sd WHERE sd.sjmd_lhk_nomor = md.ld_lnomor
+        SELECT 1 FROM tsj_maklon_dtl sd JOIN tsj_maklon_hdr sh ON sh.sjm_nomor = sd.sjmd_sjm_nomor WHERE sd.sjmd_lhk_nomor = md.ld_lnomor AND sh.sjm_mkl_nomor = TRIM(md.ld_spk_nomor)
       )
   `;
 
@@ -186,7 +186,7 @@ const getOutstanding = async ({ startDate, endDate, cab, semuaCabang, keyword })
       ${p02CabFilter}
       ${p02KwFilter}
       AND NOT EXISTS (
-        SELECT 1 FROM tsj_maklon_dtl sd WHERE sd.sjmd_lhk_nomor = cd.lcd_lch_nomor
+        SELECT 1 FROM tsj_maklon_dtl sd JOIN tsj_maklon_hdr sh ON sh.sjm_nomor = sd.sjmd_sjm_nomor WHERE sd.sjmd_lhk_nomor = cd.lcd_lch_nomor AND sh.sjm_mkl_nomor = TRIM(cd.lcd_spk_nomor)
       )
   `;
 
@@ -231,7 +231,7 @@ const getAvailableMaklon = async ({ cab, semuaCabang } = {}) => {
     LEFT JOIN tpabrik ga ON ga.pab_kode = h.mkl_cab_asal
     LEFT JOIN tpabrik gt ON gt.pab_kode = h.mkl_cab_tujuan
     WHERE NOT EXISTS (
-      SELECT 1 FROM tsj_maklon_dtl sd WHERE sd.sjmd_lhk_nomor = md.ld_lnomor
+      SELECT 1 FROM tsj_maklon_dtl sd JOIN tsj_maklon_hdr sh ON sh.sjm_nomor = sd.sjmd_sjm_nomor WHERE sd.sjmd_lhk_nomor = md.ld_lnomor AND sh.sjm_mkl_nomor = TRIM(md.ld_spk_nomor)
     )
     ${p05CabFilter}
     GROUP BY TRIM(md.ld_spk_nomor), h.mkl_tanggal, h.mkl_cab_asal, ga.pab_nama, h.mkl_cab_tujuan, gt.pab_nama, h.mkl_keterangan
@@ -262,7 +262,7 @@ const getAvailableMaklon = async ({ cab, semuaCabang } = {}) => {
     LEFT JOIN tpabrik ga ON ga.pab_kode = h.mkl_cab_asal
     LEFT JOIN tpabrik gt ON gt.pab_kode = h.mkl_cab_tujuan
     WHERE NOT EXISTS (
-      SELECT 1 FROM tsj_maklon_dtl sd WHERE sd.sjmd_lhk_nomor = cd.lcd_lch_nomor
+      SELECT 1 FROM tsj_maklon_dtl sd JOIN tsj_maklon_hdr sh ON sh.sjm_nomor = sd.sjmd_sjm_nomor WHERE sd.sjmd_lhk_nomor = cd.lcd_lch_nomor AND sh.sjm_mkl_nomor = TRIM(cd.lcd_spk_nomor)
     )
     ${p02CabFilter}
     GROUP BY TRIM(cd.lcd_spk_nomor), h.mkl_tanggal, h.mkl_cab_asal, ga.pab_nama, h.mkl_cab_tujuan, gt.pab_nama, h.mkl_keterangan
@@ -387,7 +387,7 @@ const getCreateData = async (arg) => {
   // 1. P05
   let p05Where = `
     NOT EXISTS (
-      SELECT 1 FROM tsj_maklon_dtl sd WHERE sd.sjmd_lhk_nomor = md.ld_lnomor
+      SELECT 1 FROM tsj_maklon_dtl sd JOIN tsj_maklon_hdr sh ON sh.sjm_nomor = sd.sjmd_sjm_nomor WHERE sd.sjmd_lhk_nomor = md.ld_lnomor AND sh.sjm_mkl_nomor = TRIM(md.ld_spk_nomor)
     )
   `;
   const p05Params = [];
@@ -445,7 +445,7 @@ const getCreateData = async (arg) => {
   // 2. P02 (Spanduk / Cetak)
   let p02Where = `
     NOT EXISTS (
-      SELECT 1 FROM tsj_maklon_dtl sd WHERE sd.sjmd_lhk_nomor = cd.lcd_lch_nomor
+      SELECT 1 FROM tsj_maklon_dtl sd JOIN tsj_maklon_hdr sh ON sh.sjm_nomor = sd.sjmd_sjm_nomor WHERE sd.sjmd_lhk_nomor = cd.lcd_lch_nomor AND sh.sjm_mkl_nomor = TRIM(cd.lcd_spk_nomor)
     )
   `;
   const p02Params = [];
