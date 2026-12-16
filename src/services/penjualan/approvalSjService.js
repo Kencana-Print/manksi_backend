@@ -556,58 +556,46 @@ const approveBulk = async (nomorList) => {
   const results = { success: [], failed: [] };
 
   try {
-    await conn.beginTransaction();
+    // Satu transaksi per SJ + READ COMMITTED. Trigger tsj_approve meng-UPDATE lalu SELECT tspk;
+    // di REPEATABLE READ dengan transaksi panjang, perubahan SPK oleh transaksi lain
+    // memicu error 1020 "Record has changed since last read in table 'tspk'".
+    await conn.query("SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED");
 
     for (const nomor of nomorList) {
-      await conn.query("SAVEPOINT sj_item");
       try {
+        await conn.beginTransaction();
         const [[hdr]] = await conn.query(
           `SELECT sj_nomor, sj_gdg_kode, sj_approve, sj_prasj_released
            FROM tsj_hdr WHERE sj_nomor = ? FOR UPDATE`,
           [nomor],
         );
-        if (!hdr) {
-          results.failed.push({ nomor, reason: "Tidak ditemukan" });
-          continue;
-        }
-        if (hdr.sj_approve === 1) {
-          results.failed.push({ nomor, reason: "Sudah di approve" });
-          continue;
-        }
-        if (hdr.sj_gdg_kode === "GFG01") {
-          results.failed.push({
-            nomor,
-            reason: "SJ Gudang FG tidak bisa di-approve massal.",
-          });
-          continue;
-        }
-        if (hdr.sj_approve === 2) {
-          results.failed.push({ nomor, reason: "SJ ini sudah batal" });
-          continue;
-        }
+        let gagal = null;
+        if (!hdr) gagal = "Tidak ditemukan";
+        else if (hdr.sj_approve === 1) gagal = "Sudah di approve";
+        else if (hdr.sj_approve === 2) gagal = "SJ ini sudah batal";
+        else if (hdr.sj_gdg_kode === "GFG01")
+          gagal = "SJ Gudang FG tidak bisa di-approve massal.";
 
-        if (hdr.sj_approve === 2) {
-          results.failed.push({ nomor, reason: "SJ ini sudah batal" });
+        if (gagal) {
+          await conn.rollback();
+          results.failed.push({ nomor, reason: gagal });
           continue;
         }
 
         await terapkanApprove(conn, nomor, hdr);
-
-        await conn.query("RELEASE SAVEPOINT sj_item");
+        await conn.commit();
         results.success.push(nomor);
       } catch (e) {
-        // Batalkan semua tulisan SJ ini saja (UPDATE hdr + INSERT approve parsial)
-        await conn.query("ROLLBACK TO SAVEPOINT sj_item");
+        await conn.rollback().catch(() => {});
         results.failed.push({ nomor, reason: e.message });
       }
     }
-
-    await conn.commit();
     return results;
-  } catch (err) {
-    await conn.rollback();
-    throw err;
   } finally {
+    // Koneksi kembali ke pool: kembalikan isolasi default
+    await conn
+      .query("SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+      .catch(() => {});
     conn.release();
   }
 };
