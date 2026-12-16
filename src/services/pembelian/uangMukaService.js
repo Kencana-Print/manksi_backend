@@ -879,7 +879,8 @@ const kunciItemPengajuanDanaBbk = async (
       throw new Error(`Item Pengajuan Dana ${label} tidak ditemukan.`);
 
     const [ok] = await conn.query(
-      `SELECT d.pjd_nama AS nama
+      `SELECT d.pjd_nama AS nama, d.pjd_satuan AS satuan,
+              (d.pjd_qty - ${SQL_QTY_BUYED_ITEM}) AS qtySisa
        FROM ga2.tpengajuan2_hdr a
        JOIN ga2.tpengajuan2_dtl d ON d.pjd_pjh_nomor = a.pjh_nomor
        WHERE a.pjh_nomor = ? AND d.pjd_nourut = ? AND a.pjh_tanggal >= ?
@@ -920,7 +921,11 @@ const kunciItemPengajuanDanaBbk = async (
         `Item ${label} sudah diajukan di Pengajuan Transfer ${pjtLain[0].ptd_nomor}.`,
       );
 
-    hasil.set(`${nomor}|${nourut}`, { nama: String(ok[0].nama).trim() });
+    hasil.set(`${nomor}|${nourut}`, {
+      nama: String(ok[0].nama).trim(),
+      satuan: String(ok[0].satuan || "").trim(),
+      qtySisa: Number(ok[0].qtySisa) || 0,
+    });
   }
   return hasil;
 };

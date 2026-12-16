@@ -609,19 +609,24 @@ const validasiPengajuanDanaBbk = async (
     daftar.push({ nomor, nourut: Number(nourut), kunci, baris: d });
   }
 
-  await kunciItemPengajuanDanaBbk(
+  const dataPgj = await kunciItemPengajuanDanaBbk(
     conn,
     daftar.map((x) => ({ nomor: x.nomor, nourut: x.nourut })),
     { mulai: PGJ_BBK_MULAI, bbkNomor: nomorSendiri },
   );
 
-  // Nominal boleh diubah (keputusan user). jurd_mb harus kosong (trigger stok).
+  // Nominal boleh diubah (keputusan user). Qty dan satuan mengikuti item
+  // pengajuan (dari server, bukan dari klien); harga satuan = total / qty.
+  // jurd_mb harus kosong (trigger stok).
   for (const x of daftar) {
     const d = x.baris;
+    const info = dataPgj.get(x.kunci);
+    const qty = info && info.qtySisa > 0 ? info.qtySisa : 1;
+    const total = Number(d.total) || 0;
     d.pgj = x.kunci;
-    d.qty = 1;
-    d.harga = Number(d.total) || 0;
-    d.satuan = "";
+    d.qty = qty;
+    d.harga = Math.round((total / qty) * 1e6) / 1e6;
+    d.satuan = info ? info.satuan : "";
     d.mb = "";
     d.kdbrg = "";
     d.cckode = Number(d.cckode) || 0;
