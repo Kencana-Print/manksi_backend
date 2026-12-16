@@ -241,9 +241,9 @@ const bacaTandaTerima = async (executor, lhkNomor) => {
               (SELECT SUM(r.lmr_total_m) FROM tlhkpola_marker_rasio r
                 WHERE r.lmr_ldm_id = d.ldm_id) AS totalKebutuhan
          FROM tlhkpola_marker_dtl d
-         LEFT JOIN tspk s ON s.spk_nomor = d.ldm_spk_nomor
-         LEFT JOIN tmemospk m ON m.mspk_nomor = d.ldm_spk_nomor
-         LEFT JOIN tbahan bh ON bh.Bhn_kode = d.ldm_bhn_kode
+         LEFT JOIN tspk s ON s.spk_nomor = CONVERT(d.ldm_spk_nomor USING latin1)
+         LEFT JOIN tmemospk m ON m.mspk_nomor = CONVERT(d.ldm_spk_nomor USING latin1)
+         LEFT JOIN tbahan bh ON bh.Bhn_kode = CONVERT(d.ldm_bhn_kode USING latin1)
         WHERE d.ldm_nomor = ? AND d.ldm_pm_nomor = ?
         ORDER BY d.ldm_urut`,
       [lhkNomor, t.pmNomor],

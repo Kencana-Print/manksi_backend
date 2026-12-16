@@ -48,8 +48,8 @@ const SELECT_HEADER = `
     (SELECT GROUP_CONCAT(DISTINCT IFNULL(s.spk_nama, m.mspk_nama)
                          ORDER BY d.pm2_spk_nomor SEPARATOR ', ')
        FROM tpermintaan_marker_detail d
-       LEFT JOIN tspk s ON s.spk_nomor = d.pm2_spk_nomor
-       LEFT JOIN tmemospk m ON m.mspk_nomor = d.pm2_spk_nomor
+       LEFT JOIN tspk s ON s.spk_nomor = CONVERT(d.pm2_spk_nomor USING latin1)
+       LEFT JOIN tmemospk m ON m.mspk_nomor = CONVERT(d.pm2_spk_nomor USING latin1)
       WHERE d.pm2_pm_nomor = h.pm_nomor) AS spkNama,
     (SELECT COUNT(DISTINCT d.pm2_spk_nomor)
        FROM tpermintaan_marker_detail d
@@ -60,8 +60,8 @@ const SELECT_HEADER = `
              AND l.ldm_spk_nomor = d.pm2_spk_nomor
         )) AS jmlSpkSelesai
   FROM tpermintaan_marker h
-  LEFT JOIN tuser u ON u.user_kode = h.pm_pic
-  LEFT JOIN tuser ua ON ua.user_kode = h.pm_pic_asal
+  LEFT JOIN tuser u ON u.user_kode = CONVERT(h.pm_pic USING latin1)
+  LEFT JOIN tuser ua ON ua.user_kode = CONVERT(h.pm_pic_asal USING latin1)
   LEFT JOIN (
     SELECT pm2_pm_nomor,
            COUNT(*) AS jmlBaris,
@@ -154,7 +154,7 @@ const getStatusBahan = async (executor, nomorList) => {
     `SELECT DISTINCT d.pm2_pm_nomor AS pm, d.pm2_bhn_kode AS kode,
             IFNULL(b.Bhn_Name, '') AS nama
        FROM tpermintaan_marker_detail d
-       LEFT JOIN tbahan b ON b.Bhn_kode = d.pm2_bhn_kode
+       LEFT JOIN tbahan b ON b.Bhn_kode = CONVERT(d.pm2_bhn_kode USING latin1)
       WHERE d.pm2_pm_nomor IN (?)`,
     [nomorList],
   );
@@ -204,8 +204,8 @@ const getAntrean = async (user) => {
       `SELECT DISTINCT d.pm2_pm_nomor AS pm, d.pm2_spk_nomor AS nomor,
               IFNULL(s.spk_nama, m.mspk_nama) AS nama
          FROM tpermintaan_marker_detail d
-         LEFT JOIN tspk s ON s.spk_nomor = d.pm2_spk_nomor
-         LEFT JOIN tmemospk m ON m.mspk_nomor = d.pm2_spk_nomor
+         LEFT JOIN tspk s ON s.spk_nomor = CONVERT(d.pm2_spk_nomor USING latin1)
+         LEFT JOIN tmemospk m ON m.mspk_nomor = CONVERT(d.pm2_spk_nomor USING latin1)
         WHERE d.pm2_pm_nomor IN (?)
         ORDER BY d.pm2_pm_nomor, d.pm2_spk_nomor`,
       [nomors],
@@ -256,9 +256,9 @@ const getDetail = async ({ startDate, endDate }) => {
             ), '') AS lhkNomor
        FROM tpermintaan_marker_detail d
        INNER JOIN tpermintaan_marker h ON h.pm_nomor = d.pm2_pm_nomor
-       LEFT JOIN tspk s ON s.spk_nomor = d.pm2_spk_nomor
-       LEFT JOIN tmemospk m ON m.mspk_nomor = d.pm2_spk_nomor
-       LEFT JOIN tbahan b ON b.Bhn_kode = d.pm2_bhn_kode
+       LEFT JOIN tspk s ON s.spk_nomor = CONVERT(d.pm2_spk_nomor USING latin1)
+       LEFT JOIN tmemospk m ON m.mspk_nomor = CONVERT(d.pm2_spk_nomor USING latin1)
+       LEFT JOIN tbahan b ON b.Bhn_kode = CONVERT(d.pm2_bhn_kode USING latin1)
       WHERE h.pm_tanggal BETWEEN ? AND ?
       ORDER BY h.pm_tanggal DESC, h.pm_nomor DESC, d.pm2_spk_nomor, d.pm2_id`,
     [startDate, endDate],
