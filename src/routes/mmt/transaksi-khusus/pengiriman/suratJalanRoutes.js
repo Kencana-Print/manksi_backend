@@ -53,6 +53,7 @@ router.get(
 // ==========================================
 
 // Approve Surat Jalan
+router.post("/approve-bulk", verifyToken, sjController.approveBulk);
 router.post("/approve", verifyToken, sjController.approveSj);
 router.post("/approve/:nomor", verifyToken, sjController.approveSj);
 

@@ -196,6 +196,18 @@ const approveSj = async (req, res) => {
 };
 
 /**
+ * Approve banyak Surat Jalan sekaligus (body: { nomorList: [...] })
+ */
+const approveBulk = async (req, res) => {
+  try {
+    const data = await sjService.approveBulk(req.body.nomorList);
+    res.status(200).json({ data });
+  } catch (error) {
+    res.status(400).json({ message: error.message });
+  }
+};
+
+/**
  * Akses Pending Surat Jalan
  */
 const pendingSj = async (req, res) => {
@@ -248,6 +260,7 @@ module.exports = {
   browseMasterApprovalSj,
   getDetailApprovalSj,
   approveSj,
+  approveBulk,
   pendingSj,
   batalSj,
 };
