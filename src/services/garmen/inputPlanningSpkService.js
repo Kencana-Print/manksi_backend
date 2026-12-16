@@ -93,8 +93,7 @@ const getBrowseList = async (query) => {
         SUM(plan_finishing) AS plan_finishing,
         SUM(plan_kirim) AS plan_kirim
       FROM tplanningspk
-      WHERE plan_tanggal >= CONCAT(?, ' 00:00:00')
-        AND plan_spk IN (
+      WHERE plan_spk IN (
           SELECT Nomor FROM base_orders
           UNION
           SELECT RefNomor FROM base_orders
@@ -114,20 +113,23 @@ const getBrowseList = async (query) => {
           AND r.promin_tanggal >= CONCAT(?, ' 00:00:00')
       ), 'SUDAH', 'BELUM') AS RPB,
 
-      IF(IFNULL(p1.plan_datang, 0) + IFNULL(p2.plan_datang, 0) = 0, 1,
-        IF(IFNULL(p1.plan_cutting, 0) + IFNULL(p2.plan_cutting, 0) = 0, 2,
-          IF(IFNULL(p1.plan_cetak, 0) + IFNULL(p2.plan_cetak, 0)
-             + IFNULL(p1.plan_sublim, 0) + IFNULL(p2.plan_sublim, 0) = 0, 3,
-            IF(IFNULL(p1.plan_bordir, 0) + IFNULL(p2.plan_bordir, 0) = 0, 4,
-              IF(IFNULL(p1.plan_jahit, 0) + IFNULL(p2.plan_jahit, 0) = 0, 5,
-                IF(IFNULL(p1.plan_finishing, 0) + IFNULL(p2.plan_finishing, 0) = 0, 6,
-                  IF(IFNULL(p1.plan_kirim, 0) + IFNULL(p2.plan_kirim, 0) = 0, 7, 0)
-                )
-              )
-            )
-          )
-        )
-      ) AS Belum
+      -- Tahap Cetak (3) hanya dicek kalau SPK punya pengerjaan cetak
+      -- (Sablon = 'Y' ATAU Sublim = 'Y'). Kalau keduanya bukan 'Y',
+      -- tahap cetak di-skip dan warna lanjut ke tahap berikutnya.
+      -- Tahap Bordir (4) hanya dicek kalau Bordir = 'Y', selain itu di-skip.
+      CASE
+        WHEN IFNULL(p1.plan_datang, 0) + IFNULL(p2.plan_datang, 0) = 0 THEN 1
+        WHEN IFNULL(p1.plan_cutting, 0) + IFNULL(p2.plan_cutting, 0) = 0 THEN 2
+        WHEN (x.Sablon = 'Y' OR x.Sublim = 'Y')
+          AND IFNULL(p1.plan_cetak, 0) + IFNULL(p2.plan_cetak, 0)
+            + IFNULL(p1.plan_sublim, 0) + IFNULL(p2.plan_sublim, 0) = 0 THEN 3
+        WHEN x.Bordir = 'Y'
+          AND IFNULL(p1.plan_bordir, 0) + IFNULL(p2.plan_bordir, 0) = 0 THEN 4
+        WHEN IFNULL(p1.plan_jahit, 0) + IFNULL(p2.plan_jahit, 0) = 0 THEN 5
+        WHEN IFNULL(p1.plan_finishing, 0) + IFNULL(p2.plan_finishing, 0) = 0 THEN 6
+        WHEN IFNULL(p1.plan_kirim, 0) + IFNULL(p2.plan_kirim, 0) = 0 THEN 7
+        ELSE 0
+      END AS Belum
 
     FROM base_orders x
     LEFT JOIN plan_agg p1 ON p1.plan_spk = x.Nomor
@@ -144,7 +146,6 @@ const getBrowseList = async (query) => {
     endDate, // base_orders: tsalesorder
     startDate,
     endDate, // base_orders: tmemospk
-    startDate, // plan_agg
     startDate, // RPB
   ]);
 
