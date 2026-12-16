@@ -392,48 +392,55 @@ const getDetailSj = async (startDate, endDate, cab, pendingOnly = false) => {
 };
 
 /**
+ * Inti approve satu SJ di dalam transaksi milik pemanggil.
+ * Gudang diambil dari tsj_hdr (bukan dari klien).
+ */
+const terapkanApprove = async (conn, nomor, kodeGdg) => {
+  const [check] = await conn.query(
+    "SELECT sj_approve, sj_gdg_kode FROM tsj_hdr WHERE sj_nomor = ? FOR UPDATE",
+    [nomor],
+  );
+  if (!check.length) throw new Error("Data Surat Jalan tidak ditemukan.");
+
+  const currentStatus = check[0].sj_approve;
+  if (currentStatus === 1) throw new Error("Sudah di approve.");
+  if (currentStatus === 2)
+    throw new Error("Masukkan ke Pending dulu baru di Approve.");
+
+  await conn.query("UPDATE tsj_hdr SET sj_approve = 1 WHERE sj_nomor = ?", [
+    nomor,
+  ]);
+
+  const [details] = await conn.query(
+    "SELECT SJD_SJ_Nomor, sjd_spk_nomor, sjd_ukuran, SJD_jumlah FROM tsj_dtl WHERE SJD_SJ_Nomor = ?",
+    [nomor],
+  );
+
+  if (details.length > 0) {
+    const gdg = check[0].sj_gdg_kode || kodeGdg;
+    const values = details.map((d) => [
+      d.SJD_SJ_Nomor,
+      d.sjd_spk_nomor,
+      d.sjd_ukuran,
+      d.SJD_jumlah,
+      gdg,
+    ]);
+    await conn.query(
+      `INSERT INTO tsj_approve (sja_nomor, sja_spk_nomor, sja_size, sja_jumlah, sja_gdg_kode) VALUES ?`,
+      [values],
+    );
+  }
+};
+
+/**
  * Proses Approval (Approve1Click)
  */
 const approveSj = async (nomor, kodeGdg) => {
   const conn = await pool.getConnection();
   try {
+    await conn.query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED");
     await conn.beginTransaction();
-
-    const [check] = await conn.query(
-      "SELECT sj_approve FROM tsj_hdr WHERE sj_nomor = ?",
-      [nomor],
-    );
-    if (!check.length) throw new Error("Data Surat Jalan tidak ditemukan.");
-
-    const currentStatus = check[0].sj_approve;
-    if (currentStatus === 1) throw new Error("Sudah di approve.");
-    if (currentStatus === 2)
-      throw new Error("Masukkan ke Pending dulu baru di Approve.");
-
-    await conn.query("UPDATE tsj_hdr SET sj_approve = 1 WHERE sj_nomor = ?", [
-      nomor,
-    ]);
-
-    const [details] = await conn.query(
-      "SELECT SJD_SJ_Nomor, sjd_spk_nomor, sjd_ukuran, SJD_jumlah FROM tsj_dtl WHERE SJD_SJ_Nomor = ?",
-      [nomor],
-    );
-
-    if (details.length > 0) {
-      const sqlInsApprove = `
-                INSERT INTO tsj_approve (sja_nomor, sja_spk_nomor, sja_size, sja_jumlah, sja_gdg_kode) 
-                VALUES ?
-            `;
-      const values = details.map((d) => [
-        d.SJD_SJ_Nomor,
-        d.sjd_spk_nomor,
-        d.sjd_ukuran,
-        d.SJD_jumlah,
-        kodeGdg,
-      ]);
-      await conn.query(sqlInsApprove, [values]);
-    }
-
+    await terapkanApprove(conn, nomor, kodeGdg);
     await conn.commit();
     return { success: true, message: "Sukses Approve." };
   } catch (error) {
@@ -445,15 +452,50 @@ const approveSj = async (nomor, kodeGdg) => {
 };
 
 /**
+ * Approve banyak SJ: satu transaksi per SJ + READ COMMITTED.
+ * Trigger tsj_approve meng-UPDATE lalu SELECT tspk; transaksi panjang / paralel di
+ * REPEATABLE READ memicu error 1020 "Record has changed since last read in table 'tspk'".
+ * Satu SJ gagal tidak menggagalkan yang lain.
+ */
+const approveBulk = async (nomorList) => {
+  if (!Array.isArray(nomorList) || !nomorList.length) {
+    throw new Error("Tidak ada data yang akan di approval.");
+  }
+  const conn = await pool.getConnection();
+  const results = { success: [], failed: [] };
+  try {
+    await conn.query("SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED");
+    for (const nomor of nomorList) {
+      try {
+        await conn.beginTransaction();
+        await terapkanApprove(conn, nomor);
+        await conn.commit();
+        results.success.push(nomor);
+      } catch (e) {
+        await conn.rollback().catch(() => {});
+        results.failed.push({ nomor, reason: e.message });
+      }
+    }
+    return results;
+  } finally {
+    await conn
+      .query("SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+      .catch(() => {});
+    conn.release();
+  }
+};
+
+/**
  * Proses Pending (Membatalkan Status Approve)
  */
 const pendingSj = async (nomor) => {
   const conn = await pool.getConnection();
   try {
+    await conn.query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED");
     await conn.beginTransaction();
 
     const [check] = await conn.query(
-      "SELECT sj_approve FROM tsj_hdr WHERE sj_nomor = ?",
+      "SELECT sj_approve FROM tsj_hdr WHERE sj_nomor = ? FOR UPDATE",
       [nomor],
     );
     if (!check.length) throw new Error("Data tidak ditemukan.");
@@ -481,10 +523,11 @@ const pendingSj = async (nomor) => {
 const batalSj = async (nomor) => {
   const conn = await pool.getConnection();
   try {
+    await conn.query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED");
     await conn.beginTransaction();
 
     const [check] = await conn.query(
-      "SELECT sj_approve FROM tsj_hdr WHERE sj_nomor = ?",
+      "SELECT sj_approve FROM tsj_hdr WHERE sj_nomor = ? FOR UPDATE",
       [nomor],
     );
     if (!check.length) throw new Error("Data tidak ditemukan.");
@@ -530,6 +573,7 @@ module.exports = {
   getMasterSj,
   getDetailSj,
   approveSj,
+  approveBulk,
   pendingSj,
   batalSj,
 };

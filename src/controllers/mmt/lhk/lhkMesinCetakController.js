@@ -92,7 +92,7 @@ exports.getDetailForLookup = async (req, res) => {
 exports.deleteHeader = async (req, res) => {
   try {
     const { nomor } = req.params; // Ambil 'nomor' dari URL
-    const result = await lhkCetakService.deleteLhk(nomor);
+    const result = await lhkCetakService.deleteLhk(nomor, req.user?.kode);
     res.json(result);
   } catch (error) {
     res.status(500).json({ message: error.message });
@@ -143,7 +143,8 @@ exports.saveLhk = async (req, res) => {
       message: result.message || 'LHK berhasil disimpan.',
       nomor: result.nomor,
       isEdit: result.isEdit || false,
-      afalData: result.afalData // <-- PASTI KAN BARIS INI ADA DI CONTROLLER
+      afalData: result.afalData, // <-- PASTI KAN BARIS INI ADA DI CONTROLLER
+      peringatan: result.peringatan || []
     });
 
   } catch (error) {

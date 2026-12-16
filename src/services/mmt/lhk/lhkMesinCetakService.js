@@ -1,5 +1,6 @@
 const pool = require("../../../config/database"); // Pastikan path ini benar
 const { format } = require("date-fns");
+const { rekonRantai } = require("./lhkRantai");
 
 // --- KONSTANTA ---
 const NOMERATOR = "MMT-LHK-M";
@@ -467,72 +468,6 @@ const getNextSuffix = async (conn, originalBarcode) => {
 };
 
 // =========================================================================
-// HELPER: CASCADE SYNC LHK PENERUS
-// Meng-update otomatis stok awal (ld_ambilbahan) LHK B jika LHK A diedit
-// =========================================================================
-const syncNextLhkChain = async (
-  conn,
-  barcode,
-  currentLhkNomor,
-  newSisaPanjang,
-  newSisaLebar,
-) => {
-  // Cari LHK penerus yang menggunakan barcode sama dan dibuat setelah LHK saat ini
-  const [nextLhks] = await conn.query(
-    `
-        SELECT d.ld_lnomor, h.ldate_create
-        FROM tlhk_mesin_dtl d
-        INNER JOIN tlhk_mesin_hdr h ON h.lnomor = d.ld_lnomor
-        WHERE d.ld_barcode = ? 
-          AND d.ld_lnomor != ?
-          AND (
-            h.ldate_create > (SELECT ldate_create FROM tlhk_mesin_hdr WHERE lnomor = ?)
-            OR h.lnomor > ?
-          )
-        GROUP BY d.ld_lnomor, h.ldate_create
-        ORDER BY h.ldate_create ASC, h.lnomor ASC
-        LIMIT 1
-    `,
-    [barcode, currentLhkNomor, currentLhkNomor, currentLhkNomor],
-  );
-
-  if (nextLhks.length > 0) {
-    const nextNomor = nextLhks[0].ld_lnomor;
-
-    // 1. Update ld_ambilbahan LHK B dengan Sisa Baru LHK A
-    await conn.query(
-      `
-            UPDATE tlhk_mesin_dtl 
-            SET ld_ambilbahan = ?, 
-                ld_ambilbahan_lebar = ?
-            WHERE ld_lnomor = ?
-        `,
-      [newSisaPanjang, newSisaLebar, nextNomor],
-    );
-
-    // 2. Hitung Ulang sisa meter LHK B
-    await conn.query(
-      `
-            UPDATE tlhk_mesin_dtl 
-            SET ld_sisameter = GREATEST(0, ? - ld_total_metercetak)
-            WHERE ld_lnomor = ?
-        `,
-      [newSisaPanjang, nextNomor],
-    );
-
-    // 3. Update stok mutasi LHK B di tmasterstok_mmt jika ada
-    await conn.query(
-      `
-            UPDATE tmasterstok_mmt 
-            SET mst_panjang = ? 
-            WHERE mst_noreferensi = ? AND mst_stok_out = 1 AND mst_kategori != 'STOK AFAL'
-        `,
-      [newSisaPanjang, nextNomor],
-    );
-  }
-};
-
-// =========================================================================
 // MAIN SERVICE: SAVE LHK
 // =========================================================================
 const saveLhk = async (
@@ -608,12 +543,16 @@ const saveLhk = async (
       return sum + totQty;
     }, 0);
 
+    let barcodeLama = null;
+    let tglBuatLama = null;
     if (isEditMode) {
       // ==================== PROSES LOGGING DATA LAMA ====================
       const [oldHeader] = await conn.query(
         `SELECT * FROM tlhk_mesin_hdr WHERE lnomor = ?`,
         [finalNomor],
       );
+      barcodeLama = oldHeader[0]?.lbarcode_roll || null;
+      tglBuatLama = oldHeader[0]?.ldate_create || null;
       const [oldDetails] = await conn.query(
         `SELECT * FROM tlhk_mesin_dtl WHERE ld_lnomor = ?`,
         [finalNomor],
@@ -897,18 +836,15 @@ const saveLhk = async (
       }
     }
 
-    // =========================================================================
-    // 🔥 CASCADE SYNC KE LHK PENERUS
-    // =========================================================================
-    if (isEditMode && usedBarcode) {
-      await syncNextLhkChain(
-        conn,
-        usedBarcode,
-        finalNomor,
-        finalSisaMeter,
-        finalSisaLebar,
-      );
+    // Hitung ulang rantai LHK pada roll ini menurut urutan create LHK, mulai dari LHK ini
+    // (ambil bahan = sisa LHK sebelumnya). Barcode lama ikut bila diganti saat edit.
+    const peringatan = [];
+    if (barcodeLama && barcodeLama !== usedBarcode && tglBuatLama) {
+      const r = await rekonRantai(conn, barcodeLama, { tgl: tglBuatLama, nomor: finalNomor }, userAction);
+      peringatan.push(...r.peringatan);
     }
+    const rekon = await rekonRantai(conn, usedBarcode, finalNomor, userAction, finalNomor);
+    peringatan.push(...rekon.peringatan);
 
     await conn.commit();
 
@@ -925,6 +861,7 @@ const saveLhk = async (
             lebar: Number(headerData.llebar_afal || 0),
           }
         : null,
+      peringatan,
     };
   } catch (err) {
     if (conn) await conn.rollback();
@@ -939,12 +876,21 @@ const saveLhk = async (
  * Menghapus LHK Header dan Detail
  * @param {string} nomor - Nomor LHK
  */
-const deleteLhk = async (nomor) => {
+const deleteLhk = async (nomor, userAction = "SYSTEM") => {
   const conn = await pool.getConnection();
   try {
     await conn.beginTransaction();
+    const [[lama]] = await conn.query(
+      "SELECT lbarcode_roll, ldate_create FROM tlhk_mesin_hdr WHERE lnomor = ?",
+      [nomor],
+    );
     await conn.query("DELETE FROM tlhk_mesin_dtl WHERE ld_lnomor = ?", [nomor]);
     await conn.query("DELETE FROM tlhk_mesin_hdr WHERE lnomor = ?", [nomor]);
+    // Stok LHK POSTED ikut dibatalkan (sama seperti saat LHK diedit), lalu rantai roll dihitung ulang.
+    await conn.query("DELETE FROM tmasterstok_mmt WHERE mst_noreferensi = ?", [nomor]);
+    if (lama?.lbarcode_roll) {
+      await rekonRantai(conn, lama.lbarcode_roll, { tgl: lama.ldate_create, nomor }, userAction);
+    }
 
     await conn.commit();
     return { success: true, message: "Berhasil dihapus." };
