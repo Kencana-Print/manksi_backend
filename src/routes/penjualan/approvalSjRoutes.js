@@ -110,5 +110,11 @@ router.post(
   checkPermission(MENU_SCAN_MUAT, "edit"),
   ctrl.pendingScanMuat,
 );
+router.post(
+  "/scan-muat/revisi",
+  verifyToken,
+  checkPermission(MENU_SCAN_MUAT, "insert"),
+  ctrl.revisiScanMuat,
+);
 
 module.exports = router;

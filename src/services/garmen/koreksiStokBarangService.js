@@ -161,7 +161,13 @@ const deleteData = async (nomor, user) => {
  * persis pola Retur Barang.
  */
 const ajukanPerubahan = async (payload, user) => {
-  const { nomor, tanggal, keterangan, alasan } = payload;
+  const { nomor, keterangan, alasan } = payload;
+
+  // Tanggal dari browse bisa berupa ISO UTC (2026-11-29T17:00:00.000Z).
+  // Normalisasi ke YYYY-MM-DD menurut WIB supaya aman untuk kolom DATE.
+  const tanggal = new Date(payload.tanggal).toLocaleDateString("sv-SE", {
+    timeZone: "Asia/Jakarta",
+  });
 
   const [rows] = await db.query(
     `SELECT kor_nomor FROM tgarmenkor_hdr WHERE kor_nomor = ?`,

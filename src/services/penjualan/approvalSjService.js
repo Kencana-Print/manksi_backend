@@ -669,6 +669,11 @@ const muatScanMuat = async (nomor) => {
      ORDER BY MIN(d.sjd_nourut)`,
     [nomor],
   );
+  const [baris] = await db.query(
+    `SELECT sjd_spk_nomor AS Spk, sjd_ukuran AS Ukuran, sjd_jumlah AS Pcs, sjd_koli AS Koli
+     FROM tsj_dtl WHERE sjd_sj_nomor = ? ORDER BY sjd_nourut`,
+    [nomor],
+  );
   const [scan] = await db.query(
     `SELECT s.ssc_koli_id AS KoliId, s.ssc_spk_nomor AS Spk,
             k.koli_urut AS Urut, k.koli_total AS Total, s.ssc_user AS User,
@@ -700,6 +705,12 @@ const muatScanMuat = async (nomor) => {
       pcs: Number(r.Pcs) || 0,
       koliSj: Number(r.KoliSj) || 0,
       koliScan: perSpk.get(String(r.Spk).toUpperCase()) || 0,
+    })),
+    baris: baris.map((r) => ({
+      spk: r.Spk,
+      ukuran: r.Ukuran || "",
+      pcs: Number(r.Pcs) || 0,
+      koli: Number(r.Koli) || 0,
     })),
     scan,
   };
@@ -744,6 +755,10 @@ const scanKoli = async ({ sjNomor, koliId }, user, perangkat = "") => {
     if (!k) return await tolak(`ID koli ${id} tidak dikenal.`);
     if (k.koli_status === "VOID")
       return await tolak(`Koli ${id} sudah di-VOID.`);
+    if (["HILANG", "RUSAK"].includes(k.koli_status))
+      return await tolak(
+        `Koli ${id} berstatus ${k.koli_status} (koreksi Gudang FG).`,
+      );
 
     const [[ada]] = await conn.query(
       `SELECT ssc_sj_nomor FROM tsj_scan WHERE ssc_koli_id = ?`,
@@ -948,6 +963,241 @@ const approveScanMuat = async (nomor, user, perangkat = "") => {
   }
 };
 
+// ═══════════════════════════════════════════════════════════
+// REVISI SJ DARI LAYAR SCAN (2b)
+// Gudang menyesuaikan SJ dengan hasil scan: hanya MENGURANGI, alasan wajib.
+// Koli per SPK otomatis = jumlah koli ter-scan; pcs baru diisi operator per
+// SPK + size. SPK tanpa koli ter-scan dikeluarkan dari SJ. Scan tidak dihapus.
+// ═══════════════════════════════════════════════════════════
+const TOL_PCS = 0.001;
+
+const revisiScanMuat = async (
+  { sjNomor, alasan, detail },
+  user,
+  perangkat = "",
+) => {
+  const nomor = String(sjNomor || "").trim();
+  const sebab = bersihLog(alasan, 200);
+  if (!nomor) throw new Error("SJ belum dipilih.");
+  if (sebab.length < 5)
+    throw new Error("Alasan revisi wajib diisi (minimal 5 karakter).");
+  if (!Array.isArray(detail)) throw new Error("Data pcs baru tidak valid.");
+
+  const kunci = (spk, ukuran) =>
+    `${String(spk || "")
+      .trim()
+      .toUpperCase()}|${String(ukuran || "")
+      .trim()
+      .toUpperCase()}`;
+  const diminta = new Map(
+    detail.map((x) => [kunci(x.spk, x.ukuran), Number(x.jumlah)]),
+  );
+
+  const conn = await db.getConnection();
+  try {
+    await conn.beginTransaction();
+    const hdr = await kunciSjScan(conn, nomor);
+
+    const [[inv]] = await conn.query(
+      `SELECT sj_inv_nomor FROM tsj_hdr WHERE sj_nomor = ?`,
+      [nomor],
+    );
+    if (inv && inv.sj_inv_nomor)
+      throw new Error(
+        `SJ ${nomor} sudah ditagihkan (${inv.sj_inv_nomor}) dan tidak bisa direvisi.`,
+      );
+
+    const [rows] = await conn.query(
+      `SELECT sjd_spk_nomor, sjd_ukuran, sjd_jumlah, sjd_harga, sjd_koli,
+              sjd_keterangan, sjd_nourut, sjd_nokirim, sjd_idkirim
+       FROM tsj_dtl WHERE sjd_sj_nomor = ? ORDER BY sjd_nourut FOR UPDATE`,
+      [nomor],
+    );
+    if (!rows.length) throw new Error(`SJ ${nomor} tidak punya detail.`);
+
+    const [scanSpk] = await conn.query(
+      `SELECT ssc_spk_nomor AS spk, COUNT(*) AS n
+       FROM tsj_scan WHERE ssc_sj_nomor = ? GROUP BY ssc_spk_nomor`,
+      [nomor],
+    );
+    const koliScan = new Map(
+      scanSpk.map((r) => [String(r.spk).toUpperCase(), Number(r.n)]),
+    );
+    const totalScan = [...koliScan.values()].reduce((a, b) => a + b, 0);
+    if (!totalScan)
+      throw new Error(
+        "Belum ada koli yang di-scan. Untuk membatalkan seluruh SJ gunakan Batal SJ.",
+      );
+
+    const spkRows = new Map();
+    for (const r of rows) {
+      const k = String(r.sjd_spk_nomor).toUpperCase();
+      if (!spkRows.has(k)) spkRows.set(k, []);
+      spkRows.get(k).push(r);
+    }
+    for (const k of koliScan.keys())
+      if (!spkRows.has(k))
+        throw new Error(`Ada hasil scan untuk SPK ${k} yang tidak ada di SJ.`);
+
+    const baru = [];
+    let ada = false;
+    for (const [spk, list] of spkRows) {
+      const koliLama = list.reduce((a, r) => a + (Number(r.sjd_koli) || 0), 0);
+      if (!bulat(koliLama))
+        throw new Error(
+          `Jumlah koli SJ untuk SPK ${spk} bukan bilangan bulat (${koliLama}). Perbaiki SJ di menu Surat Jalan.`,
+        );
+      const koliBaru = koliScan.get(spk) || 0;
+      if (koliBaru > Math.round(koliLama))
+        throw new Error(`Koli ter-scan SPK ${spk} melebihi koli SJ.`);
+
+      let pcsLamaSpk = 0;
+      let pcsBaruSpk = 0;
+      const item = list.map((r) => {
+        const lama = Number(r.sjd_jumlah) || 0;
+        let nilai = 0;
+        if (koliBaru > 0) {
+          const v = diminta.get(kunci(r.sjd_spk_nomor, r.sjd_ukuran));
+          if (v === undefined || !Number.isFinite(v))
+            throw new Error(
+              `Pcs baru untuk ${r.sjd_spk_nomor} ${r.sjd_ukuran || ""} belum diisi.`,
+            );
+          if (v < 0)
+            throw new Error(
+              `Pcs ${r.sjd_spk_nomor} ${r.sjd_ukuran || ""} tidak boleh minus.`,
+            );
+          if (v > lama + TOL_PCS)
+            throw new Error(
+              `Pcs ${r.sjd_spk_nomor} ${r.sjd_ukuran || ""} (${v}) melebihi pcs SJ (${lama}). Revisi hanya boleh mengurangi.`,
+            );
+          nilai = v;
+        }
+        pcsLamaSpk += lama;
+        pcsBaruSpk += nilai;
+        return { r, lama, baru: nilai };
+      });
+
+      if (koliBaru > 0 && pcsBaruSpk <= 0)
+        throw new Error(
+          `SPK ${spk} punya koli ter-scan tetapi pcs barunya 0. Lepas koli atau isi pcs.`,
+        );
+      if (koliBaru < Math.round(koliLama) && pcsBaruSpk >= pcsLamaSpk - TOL_PCS)
+        throw new Error(
+          `SPK ${spk}: koli berkurang (${Math.round(koliLama)} jadi ${koliBaru}) tetapi pcs tidak berkurang.`,
+        );
+      if (koliBaru < Math.round(koliLama) || pcsBaruSpk < pcsLamaSpk - TOL_PCS)
+        ada = true;
+
+      // Koli baru dibagi ke baris yang tetap ada: pertahankan koli lama per baris
+      // dari atas sampai jumlah tercapai; sisa ditaruh di baris pertama.
+      let sisa = koliBaru;
+      const tetap = item.filter((x) => x.baru > TOL_PCS);
+      for (const x of tetap) {
+        const k = Math.min(Number(x.r.sjd_koli) || 0, sisa);
+        x.koliBaru = k;
+        sisa -= k;
+      }
+      if (sisa > 0 && tetap.length) tetap[0].koliBaru += sisa;
+      for (const x of item) baru.push({ spk, ...x, koliBaru: x.koliBaru || 0 });
+    }
+    if (!ada)
+      throw new Error("Tidak ada yang direvisi: koli dan pcs sama dengan SJ.");
+
+    // Reservasi SJ yang sedang di-release (Pending) dikembalikan dulu supaya
+    // trigger hapus/insert tsj_dtl tidak membuat spk_prasj minus.
+    if (hdr.sj_prasj_released === 1) {
+      await conn.query(
+        `UPDATE tspk s
+         SET s.spk_prasj = s.spk_prasj + IFNULL((
+           SELECT SUM(d.sjd_jumlah) FROM tsj_dtl d
+           WHERE d.sjd_sj_nomor = ? AND d.sjd_spk_nomor = s.spk_nomor
+         ), 0)
+         WHERE s.spk_nomor IN (
+           SELECT sjd_spk_nomor FROM tsj_dtl WHERE sjd_sj_nomor = ?
+         )`,
+        [nomor, nomor],
+      );
+    }
+
+    const [[mx]] = await conn.query(
+      `SELECT IFNULL(MAX(srv_revisi), 0) AS n FROM tsj_revisi WHERE srv_sj_nomor = ?`,
+      [nomor],
+    );
+    const revisiKe = Number(mx.n) + 1;
+    await conn.query(
+      `INSERT INTO tsj_revisi
+         (srv_sj_nomor, srv_revisi, srv_spk_nomor, srv_ukuran, srv_koli_lama,
+          srv_koli_baru, srv_pcs_lama, srv_pcs_baru, srv_koli_scan, srv_alasan,
+          srv_user, srv_perangkat)
+       VALUES ?`,
+      [
+        baru.map((x) => [
+          nomor,
+          revisiKe,
+          x.r.sjd_spk_nomor,
+          x.r.sjd_ukuran || "",
+          Number(x.r.sjd_koli) || 0,
+          x.koliBaru,
+          x.lama,
+          x.baru,
+          koliScan.get(x.spk) || 0,
+          sebab,
+          bersihLog(user.kode, 30),
+          bersihLog(perangkat, 100),
+        ]),
+      ],
+    );
+
+    await conn.query(`DELETE FROM tsj_dtl WHERE sjd_sj_nomor = ?`, [nomor]);
+    let urut = 1;
+    for (const x of baru) {
+      if (x.baru <= TOL_PCS) continue;
+      await conn.query(
+        `INSERT INTO tsj_dtl
+           (sjd_sj_nomor, sjd_spk_nomor, sjd_jumlah, sjd_harga,
+            sjd_koli, sjd_ukuran, sjd_keterangan, sjd_nourut,
+            sjd_nokirim, sjd_idkirim)
+         VALUES (?,?,?,?,?,?,?,?,?,?)`,
+        [
+          nomor,
+          x.r.sjd_spk_nomor,
+          x.baru,
+          Number(x.r.sjd_harga) || 0,
+          x.koliBaru,
+          x.r.sjd_ukuran || "",
+          x.r.sjd_keterangan || "",
+          urut++,
+          x.r.sjd_nokirim || "",
+          Number(x.r.sjd_idkirim) || 0,
+        ],
+      );
+    }
+    if (hdr.sj_prasj_released === 1)
+      await conn.query(
+        `UPDATE tsj_hdr SET sj_prasj_released = 0 WHERE sj_nomor = ?`,
+        [nomor],
+      );
+
+    await tulisLogKoli(conn, [
+      barisLog(
+        nomor,
+        "REVISI_SJ",
+        "OK",
+        `Revisi ke-${revisiKe}: ${sebab}`,
+        user.kode,
+        perangkat,
+      ),
+    ]);
+    await conn.commit();
+    return { nomor, revisi: revisiKe };
+  } catch (err) {
+    await conn.rollback();
+    throw err;
+  } finally {
+    conn.release();
+  }
+};
+
 // Pending SJ Gudang FG (hanya dari menu Scan Muat)
 const pendingScanMuat = (nomor, user, perangkat = "") =>
   setPending(nomor, { dariScan: true, user: user.kode, perangkat });
@@ -1052,6 +1302,7 @@ module.exports = {
   scanKoli,
   lepasKoli,
   approveScanMuat,
+  revisiScanMuat,
   pendingScanMuat,
   getExportData,
   getExportDetail,

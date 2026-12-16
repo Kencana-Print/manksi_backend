@@ -236,7 +236,8 @@ const getDataCetak = async ({ tglAwal, tglAkhir, gudang = "" }) => {
  * gudang jadi dan biarkan backend/controller filter jika perlu.
  */
 const getListGudang = async (divisi = null) => {
-  let query = `SELECT gdg_kode AS Kode, gdg_nama AS Nama FROM tgudang WHERE gdg_jadi <> 0`;
+  // Gudang FG (GFG01) bukan gudang jadwal kirim: jadwal tetap per gudang produksi
+  let query = `SELECT gdg_kode AS Kode, gdg_nama AS Nama FROM tgudang WHERE gdg_jadi <> 0 AND gdg_kode <> 'GFG01'`;
   const params = [];
 
   if (divisi === 1 || divisi === 5) {

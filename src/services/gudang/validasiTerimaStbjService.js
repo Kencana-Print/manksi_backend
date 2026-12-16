@@ -31,9 +31,10 @@ const getBrowse = async (tglAwal, tglAkhir, status = "SEMUA", cab = "") => {
         h.ktr_tgl_selesai AS TglSelesai,
         (SELECT COUNT(*) FROM tkoli k
           WHERE k.koli_kch_nomor = h.ktr_kch_nomor
-            AND k.koli_status <> 'VOID') AS KoliAktif,
+            AND k.koli_status NOT IN ('VOID','HILANG','RUSAK')) AS KoliAktif,
         (SELECT COUNT(*) FROM tkoli k
-          WHERE k.koli_ktr_nomor = h.ktr_nomor) AS KoliDiterima,
+          WHERE k.koli_ktr_nomor = h.ktr_nomor
+            AND k.koli_status = 'DITERIMA_FG') AS KoliDiterima,
         (SELECT COUNT(*) FROM tkoli_terima_dtl d
           WHERE d.ktd_ktr_nomor = h.ktr_nomor) AS JumlahSpk,
         (SELECT COUNT(*) FROM tkoli_terima_dtl d
@@ -73,9 +74,9 @@ const getDetail = async (nomor) => {
   const [koli] = await db.query(
     `SELECT
         k.koli_spk_nomor AS SpkNomor,
-        SUM(k.koli_status <> 'VOID') AS Aktif,
-        SUM(k.koli_ktr_nomor = ?) AS Diterima,
-        SUM(k.koli_status = 'VOID') AS Void
+        SUM(k.koli_status NOT IN ('VOID','HILANG','RUSAK')) AS Aktif,
+        SUM(k.koli_ktr_nomor = ? AND k.koli_status = 'DITERIMA_FG') AS Diterima,
+        SUM(k.koli_status IN ('VOID','HILANG','RUSAK')) AS Void
      FROM tkoli k
      WHERE k.koli_kch_nomor = ?
      GROUP BY k.koli_spk_nomor`,

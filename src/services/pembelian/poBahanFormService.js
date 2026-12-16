@@ -1,5 +1,6 @@
 const db = require("../../config/database");
 const tutupBukuService = require("../tutupBukuService");
+const { muatPetaSatuan, faktorOtomatis } = require("../master/uomService");
 
 // Jenis PO Spanduk (jenis 5, prefix PS): bahan dibatasi kode SB
 const JENIS_SPANDUK = 5;
@@ -385,6 +386,133 @@ const isiSpkPoDariMppb = async (conn, mppb, spk, mapNomor = "") => {
   return res.affectedRows;
 };
 
+// ─────────────────────────────────────────────
+// SATUAN EXTERNAL (satuan yang dipakai supplier, mis. YARD untuk bahan MTR)
+//  - user mengetik Qty External + Harga External (+ faktor bila beda dimensi)
+//  - Jumlah (satuan master) = Qty External x faktor, dibulatkan ke desimal
+//    satuan master (tsatuan.sat_desimal)
+//  - total baris tetap = Qty External x Harga External; harga per satuan
+//    master diturunkan dari total itu (basis harga mengikuti mode PO:
+//    include PPN atau DPP)
+//  - faktor otomatis bila sedimensi (YARD -> MTR); selain itu wajib manual
+// ─────────────────────────────────────────────
+const terapkanSatuanExt = async (conn, items, { modeInc, aktif }) => {
+  const baris = (items || []).filter(
+    (it) => it && it.kode && String(it.kode).trim() !== "",
+  );
+
+  const pakai = (it) =>
+    String(it.satuanExt || "").trim() !== "" ||
+    Number(it.qtyExt) > 0 ||
+    Number(it.hargaExt) > 0;
+
+  const kosongkan = (it) => {
+    it.satuanExt = "";
+    it.qtyExt = 0;
+    it.hargaExt = 0;
+    it.faktorExt = 0;
+  };
+
+  if (!aktif) {
+    for (const it of baris) {
+      if (pakai(it)) {
+        throw new Error("PO Celup tidak memakai satuan external.");
+      }
+      kosongkan(it);
+    }
+    return;
+  }
+
+  const target = baris.filter(pakai);
+  for (const it of baris) if (!pakai(it)) kosongkan(it);
+  if (target.length === 0) return;
+
+  const kodeBahan = [
+    ...new Set(target.map((it) => String(it.kode).trim().toUpperCase())),
+  ];
+  const [bhnRows] = await conn.query(
+    `SELECT bhn_kode, bhn_satuan FROM tbahan WHERE bhn_kode IN (?)`,
+    [kodeBahan],
+  );
+  const bhnMap = new Map(
+    bhnRows.map((r) => [String(r.bhn_kode).toUpperCase(), r]),
+  );
+  const peta = await muatPetaSatuan(conn);
+
+  for (const it of target) {
+    const no = baris.indexOf(it) + 1;
+    const bhn = bhnMap.get(String(it.kode).trim().toUpperCase());
+    if (!bhn) throw new Error(`Baris ${no}: Bahan ${it.kode} tidak ditemukan.`);
+
+    const satuanExtTeks = String(it.satuanExt || "").trim();
+    const qtyExt = bulat(it.qtyExt, 4);
+    const hargaExtRaw = Number(it.hargaExt);
+    if (
+      !satuanExtTeks ||
+      !(qtyExt > 0) ||
+      !Number.isFinite(hargaExtRaw) ||
+      hargaExtRaw < 0
+    ) {
+      throw new Error(
+        `Baris ${no}: satuan, qty, dan harga external harus diisi semua (harga 0 untuk barang gratis).`,
+      );
+    }
+    const hargaExt = bulat(hargaExtRaw, 4);
+
+    const ext = peta.cari(satuanExtTeks);
+    if (!ext || Number(ext.sat_aktif) !== 1) {
+      throw new Error(
+        `Baris ${no}: satuan external ${satuanExtTeks} tidak terdaftar atau tidak aktif di master UoM.`,
+      );
+    }
+    const master = peta.cari(bhn.bhn_satuan);
+
+    // Faktor: isian user (boleh diubah per baris) → kalau kosong, otomatis
+    let faktor = Number(it.faktorExt);
+    if (!(faktor > 0)) faktor = faktorOtomatis(ext, master);
+    if (faktor === null || !(faktor > 0)) {
+      throw new Error(
+        `Baris ${no}: faktor konversi ${ext.sat_kode} ke ${String(bhn.bhn_satuan || "").trim() || "satuan master"} tidak bisa dihitung otomatis. Isi faktor secara manual.`,
+      );
+    }
+    faktor = bulat(faktor, 8);
+    if (!(faktor > 0) || faktor > 1e9) {
+      throw new Error(`Baris ${no}: faktor konversi tidak valid.`);
+    }
+
+    const desimal = master ? Number(master.sat_desimal) : 4;
+    const jumlah = bulat(qtyExt * faktor, desimal);
+    if (!(jumlah > 0)) {
+      throw new Error(
+        `Baris ${no}: Jumlah hasil konversi menjadi 0. Periksa qty external dan faktor.`,
+      );
+    }
+
+    // total tetap dari sisi external; harga per satuan master diturunkan
+    const hargaMaster = bulat((qtyExt * hargaExt) / jumlah, 6);
+
+    it.satuanExt = ext.sat_kode;
+    it.qtyExt = qtyExt;
+    it.hargaExt = hargaExt;
+    it.faktorExt = faktor;
+    it.jumlah = jumlah;
+    if (modeInc) it.hargaInc = hargaMaster;
+    else it.harga = hargaMaster;
+  }
+};
+
+// Daftar satuan aktif untuk dropdown satuan external di form PO
+const getSatuanExt = async () => {
+  const [rows] = await db.query(
+    `SELECT sat_kode AS Kode, sat_nama AS Nama, sat_dimensi AS Dimensi,
+            sat_pembilang AS Pembilang, sat_penyebut AS Penyebut,
+            sat_alias AS Alias, sat_desimal AS Desimal
+     FROM tsatuan WHERE sat_aktif = 1
+     ORDER BY sat_dimensi, sat_dasar DESC, sat_kode`,
+  );
+  return rows;
+};
+
 // --- 3. SAVE DATA (INSERT & UPDATE MASSIVE TRANSACTION) ---
 const saveData = async (payload, userKode) => {
   const conn = await db.getConnection();
@@ -432,6 +560,10 @@ const saveData = async (payload, userKode) => {
             inc: bulat(it.hargaInc, 4),
           }
         : { dpp: Number(it.harga) || 0, inc: 0 };
+
+    // Satuan external: hitung Jumlah (satuan master) dan harga per satuan master
+    // dari isian external. PO Celup tidak memakai satuan external.
+    await terapkanSatuanExt(conn, items, { modeInc, aktif: jpo !== 2 });
 
     // A. Validasi Tutup Buku Lanjutan
     const zdtClose = await tutupBukuService.getTanggalTutupBuku();
@@ -925,8 +1057,9 @@ const saveData = async (payload, userKode) => {
                 pod_po_nomor, pod_nourut, pod_bhn_kode, pod_namaext, pod_bhn_satuan,
                 pod_gramasia, pod_gramasia_awal, pod_setting, pod_roll, pod_jumlah,
                 pod_disc, pod_hargabeli, pod_harga_inc, pod_spk_nomor, pod_mkb_nomor, pod_sup_kode,
-                pod_ppn, pod_keterangan, pod_mppb_nomor
-              ) VALUES (?, ?, ?, ?, ?, '', '', '', 0, ?, ?, ?, ?, ?, '', NULL, 0, ?, ?)
+                pod_ppn, pod_keterangan, pod_mppb_nomor,
+                pod_satuan_ext, pod_qty_ext, pod_harga_ext, pod_faktor_ext
+              ) VALUES (?, ?, ?, ?, ?, '', '', '', 0, ?, ?, ?, ?, ?, '', NULL, 0, ?, ?, ?, ?, ?, ?)
             `,
             [
               nomorPO,
@@ -941,6 +1074,10 @@ const saveData = async (payload, userKode) => {
               String(item.spk || "").trim(),
               String(item.keterangan || "").trim(),
               mppbBaris(item),
+              item.satuanExt || "",
+              Number(item.qtyExt) || 0,
+              Number(item.hargaExt) || 0,
+              Number(item.faktorExt) || 0,
             ],
           );
           nourut++;
@@ -958,8 +1095,8 @@ const saveData = async (payload, userKode) => {
             INSERT INTO tpo_dtl (
               pod_po_nomor, pod_nourut, pod_bhn_kode, pod_namaext, pod_bhn_satuan, 
               pod_gramasia, pod_gramasia_awal, pod_setting, pod_roll, pod_jumlah, pod_disc, pod_hargabeli, pod_harga_inc, pod_spk_nomor, pod_mkb_nomor, pod_sup_kode, pod_ppn,
-              pod_mppb_nomor
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              pod_mppb_nomor, pod_satuan_ext, pod_qty_ext, pod_harga_ext, pod_faktor_ext
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           `,
           [
             nomorPO,
@@ -980,6 +1117,10 @@ const saveData = async (payload, userKode) => {
             isLainLain ? item.supKode : null,
             isLainLain ? Number(item.ppn) || 0 : 0,
             mppbBaris(item),
+            item.satuanExt || "",
+            Number(item.qtyExt) || 0,
+            Number(item.hargaExt) || 0,
+            Number(item.faktorExt) || 0,
           ],
         );
 
@@ -1234,4 +1375,6 @@ module.exports = {
   isiSpkPoDariMppb,
   dppDariInclude,
   bulat,
+  terapkanSatuanExt,
+  getSatuanExt,
 };

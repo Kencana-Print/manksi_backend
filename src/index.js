@@ -39,6 +39,8 @@ const jenisBarangRoutes = require("./routes/master/jenisBarangRoutes");
 const customerRoutes = require("./routes/master/customerRoutes");
 const jenisOrderRoutes = require("./routes/master/jenisOrderRoutes");
 const smvRoutes = require("./routes/master/smvRoutes");
+const uomRoutes = require("./routes/master/uomRoutes");
+const uomFormRoutes = require("./routes/master/uomFormRoutes");
 const kapasitasMingguanRoutes = require("./routes/master/kapasitasMingguanRoutes");
 const salesRoutes = require("./routes/master/salesRoutes");
 const masterCostCenterRoutes = require("./routes/master/costCenterRoutes");
@@ -202,6 +204,8 @@ const lhkPolaFormRoutes = require("./routes/garmen/lhkPolaFormRoutes");
 // Gudang Routes
 const validasiTerimaStbjRoutes = require("./routes/gudang/validasiTerimaStbjRoutes");
 const validasiTerimaStbjFormRoutes = require("./routes/gudang/validasiTerimaStbjFormRoutes");
+const koreksiFgRoutes = require("./routes/gudang/koreksiFgRoutes");
+const koreksiFgFormRoutes = require("./routes/gudang/koreksiFgFormRoutes");
 
 // Pembelian Routes
 const mkbRoutes = require("./routes/pembelian/mkbRoutes");
@@ -677,6 +681,8 @@ app.use("/api/master/customer", customerRoutes);
 app.use("/api/master/jenis-order", jenisOrderRoutes);
 app.use("/api/master/smv", smvRoutes);
 app.use("/api/master/kapasitas-mingguan", kapasitasMingguanRoutes);
+app.use("/api/master/uom", uomRoutes);
+app.use("/api/master/uom-form", uomFormRoutes);
 app.use("/api/master/sales", salesRoutes);
 app.use("/api/master/cost-center", masterCostCenterRoutes);
 app.use("/api/master/account", masterAccountRoutes);
@@ -907,6 +913,8 @@ app.use("/api/garmen/lhk-pola-form", lhkPolaFormRoutes);
 
 app.use("/api/gudang/validasi-terima-stbj", validasiTerimaStbjRoutes);
 app.use("/api/gudang/validasi-terima-stbj-form", validasiTerimaStbjFormRoutes);
+app.use("/api/gudang/koreksi-fg", koreksiFgRoutes);
+app.use("/api/gudang/koreksi-fg-form", koreksiFgFormRoutes);
 
 app.use("/api/penjualan/mppb", mppbRoutes);
 app.use("/api/penjualan/mppb/form", mppbFormRoutes);
