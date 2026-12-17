@@ -31,6 +31,8 @@ const assertBagianDivisi = (divisi, bagian, userKode) => {
 // (HO-, kosong, dst) tidak dibatasi; ADMIN dan BAGIAN_BEBAS_KONFIRMASI juga bebas.
 const DIVISI_PER_CABANG = { P02: [1], P01: [4], P04: [4], P05: [5] };
 
+const WORKSHOP_VALID = ["P01", "P02", "P04", "P05"];
+
 const divisiBolehUser = (user) => {
   if (!user) return null;
   if (String(user.kode || "").toUpperCase() === "ADMIN") return null;
@@ -47,7 +49,10 @@ const assertDivisiCabang = (divisi, user) => {
 };
 
 // --- BROWSE: daftar Pra Order yang butuh/sudah dikonfirmasi PPIC ---
-const getBrowse = async ({ startDate, endDate, divisi, status }, user) => {
+const getBrowse = async (
+  { startDate, endDate, divisi, status, workshop },
+  user,
+) => {
   const params = [];
   const phDivisi = DIVISI_TANPA_KONFIRMASI.map(() => "?").join(", ");
   let where = `WHERE UPPER(IFNULL(v.Divisi, '')) NOT IN (${phDivisi})`;
@@ -70,6 +75,17 @@ const getBrowse = async ({ startDate, endDate, divisi, status }, user) => {
     params.push(status);
   }
 
+  // Filter workshop: P01/P02/P04/P05, atau KOSONG untuk yang belum diisi
+  const ws = String(workshop || "")
+    .trim()
+    .toUpperCase();
+  if (ws === "KOSONG") {
+    where += ` AND (h.pro_workshop IS NULL OR TRIM(h.pro_workshop) = '')`;
+  } else if (WORKSHOP_VALID.includes(ws)) {
+    where += ` AND UPPER(TRIM(h.pro_workshop)) = ?`;
+    params.push(ws);
+  }
+
   const boleh = divisiBolehUser(user);
   if (boleh) {
     where += ` AND h.pro_divisi IN (${boleh.map(() => "?").join(", ")})`;
@@ -80,6 +96,7 @@ const getBrowse = async ({ startDate, endDate, divisi, status }, user) => {
     `SELECT
        h.pro_nomor AS Nomor,
        v.Divisi AS Divisi,
+       h.pro_workshop AS Workshop,
        DATE_FORMAT(h.pro_tanggal, '%Y-%m-%d') AS Tanggal,
        h.pro_cus_kode AS CusKode,
        h.pro_cus_nama AS Customer,
