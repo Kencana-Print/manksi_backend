@@ -15,6 +15,12 @@ router.get(
   poNonBahanFormController.getSupplierByKode,
 );
 router.get(
+  "/satuan",
+  verifyToken,
+  checkPermission(menuId, "view"),
+  poNonBahanFormController.getSatuanExt,
+);
+router.get(
   "/detail/:nomor",
   verifyToken,
   checkPermission(menuId, "view"),

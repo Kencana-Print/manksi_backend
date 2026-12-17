@@ -1,4 +1,5 @@
 const poNonBahanFormService = require("../../services/garmen/poNonBahanFormService");
+const poBahanFormService = require("../../services/pembelian/poBahanFormService");
 
 const getDetailForm = async (req, res) => {
   try {
@@ -42,7 +43,18 @@ const getSupplierByKode = async (req, res) => {
   }
 };
 
+// Daftar satuan master untuk dropdown satuan external (query sama dengan PO Bahan)
+const getSatuanExt = async (req, res) => {
+  try {
+    const data = await poBahanFormService.getSatuanExt();
+    res.status(200).json({ success: true, data });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
 module.exports = {
+  getSatuanExt,
   getDetailForm,
   getPermintaanDetail,
   saveData,

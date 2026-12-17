@@ -319,6 +319,11 @@ const save = async (data, userKode, isNew) => {
   // ── Validasi dasar — sesuai Delphi VK_F10 ───────────────
   if (!KodePerush) throw new Error("Perusahaan belum di isi.");
   if (!GudangKode) throw new Error("Gudang tidak boleh kosong.");
+  if (String(GudangKode).trim().toUpperCase() === "GFG01") {
+    throw new Error(
+      "Pra SJ tidak memakai Gudang FG. Gudang SJ ditentukan otomatis saat Pra SJ dijadikan SJ (SPK baru = GFG01).",
+    );
+  }
   if (!KodeCus) throw new Error("Customer belum di isi.");
 
   const validDetail = Detail.filter((r) => r.Nama && Number(r.Jumlah) !== 0);

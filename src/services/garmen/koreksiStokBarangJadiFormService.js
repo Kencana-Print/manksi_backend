@@ -155,6 +155,16 @@ const saveData = async (payload, user, isEdit) => {
     }
   }
 
+  // Jumlah hasil hitung wajib angka >= 0: koreksi tidak boleh membuat stok minus
+  for (const d of validDetails) {
+    const jml = Number(d.jumlah);
+    if (!Number.isFinite(jml) || jml < 0) {
+      throw new Error(
+        `Barang ${d.kode}: jumlah koreksi harus angka 0 atau lebih.`,
+      );
+    }
+  }
+
   // Validasi tambahan (bukan dari source, defense-in-depth): duplikat
   // kode dalam 1 payload
   const kodeSet = new Set();
@@ -192,6 +202,13 @@ const saveData = async (payload, user, isEdit) => {
     } else {
       const gudang = await validateGudang(gdgKode);
       if (!gudang) throw new Error("Kode gudang tsb tidak ada.");
+
+      // Stok Gudang FG mengikuti scan koli (terima FG dan SJ), bukan koreksi manual
+      if (String(gdgKode).toUpperCase() === "GFG01") {
+        throw new Error(
+          "Stok Gudang FG tidak bisa dikoreksi lewat menu ini. Stoknya mengikuti scan koli.",
+        );
+      }
 
       finalNomor = await getMaxNomor(conn, tanggal);
 

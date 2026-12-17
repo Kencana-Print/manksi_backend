@@ -179,6 +179,9 @@ const approveScanMuat = bungkus((req) =>
 const pendingScanMuat = bungkus((req) =>
   svc.pendingScanMuat(req.body?.nomor, userDari(req), perangkatDari(req)),
 );
+const revisiScanMuat = bungkus((req) =>
+  svc.revisiScanMuat(req.body, userDari(req), perangkatDari(req)),
+);
 
 module.exports = {
   getBrowse,
@@ -198,4 +201,5 @@ module.exports = {
   lepasKoli,
   approveScanMuat,
   pendingScanMuat,
+  revisiScanMuat,
 };

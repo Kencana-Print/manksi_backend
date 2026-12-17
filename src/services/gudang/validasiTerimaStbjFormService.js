@@ -87,7 +87,7 @@ const hitungStatus = async (conn, hdr) => {
             COUNT(*) AS aktif,
             SUM(koli_status = 'DITERIMA_FG' AND koli_ktr_nomor = ?) AS diterima
      FROM tkoli
-     WHERE koli_kch_nomor = ? AND koli_status <> 'VOID'
+     WHERE koli_kch_nomor = ? AND koli_status NOT IN ('VOID','HILANG','RUSAK')
      GROUP BY koli_spk_nomor`,
     [hdr.ktr_nomor, hdr.ktr_kch_nomor],
   );
@@ -138,6 +138,16 @@ const hitungStatus = async (conn, hdr) => {
 // Gudang asal dibaca dari tstbj_hdr (bukan dari dokumen).
 // ─────────────────────────────────────────────
 const balikStokFg = async (conn, ktrNomor) => {
+  const [[hl]] = await conn.query(
+    `SELECT COUNT(*) AS n FROM tkoli
+     WHERE koli_ktr_nomor = ? AND koli_status IN ('HILANG','RUSAK')`,
+    [ktrNomor],
+  );
+  if (Number(hl.n) > 0) {
+    throw new Error(
+      `Dokumen ${ktrNomor} punya koli HILANG/RUSAK. Batalkan dokumen Koreksi FG terkait lebih dulu.`,
+    );
+  }
   const [r] = await conn.query(
     `DELETE FROM tmasterstok_jadi
      WHERE mst_noreferensi = ? AND mst_gdg_kode IN (?)`,
@@ -369,7 +379,7 @@ const muat = async ({ ktrNomor, stbjNomor }) => {
       });
     }
     const s = spkMap.get(k.spk);
-    if (k.status === "VOID") s.koliVoid += 1;
+    if (["VOID", "HILANG", "RUSAK"].includes(k.status)) s.koliVoid += 1;
     else {
       s.koliAktif += 1;
       if (k.status === "DITERIMA_FG" && k.ktrNomor === ktr) s.koliDiterima += 1;
@@ -459,6 +469,8 @@ const validasiScan = async ({ stbjNomor, koliId }, user, perangkat = "") => {
   const k = rows[0];
 
   if (k.koli_status === "VOID") return tolak(`Koli ${id} sudah di-VOID.`);
+  if (["HILANG", "RUSAK"].includes(k.koli_status))
+    return tolak(`Koli ${id} berstatus ${k.koli_status} (koreksi Gudang FG).`);
   if (k.koli_status === "DIMUAT") return tolak(`Koli ${id} sudah dimuat.`);
   if (k.koli_status === "DITERIMA_FG") {
     let nama = k.koli_user_terima || "";
@@ -644,7 +656,7 @@ const simpanPcsFisik = async (payload, user, perangkat = "") => {
       `SELECT COUNT(*) AS aktif,
               SUM(koli_status = 'DITERIMA_FG' AND koli_ktr_nomor = ?) AS diterima
        FROM tkoli
-       WHERE koli_kch_nomor = ? AND koli_spk_nomor = ? AND koli_status <> 'VOID'
+       WHERE koli_kch_nomor = ? AND koli_spk_nomor = ? AND koli_status NOT IN ('VOID','HILANG','RUSAK')
        FOR UPDATE`,
       [ktrNomor, hdr.ktr_kch_nomor, spk],
     );

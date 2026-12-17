@@ -61,6 +61,15 @@ const getSupplierByKode = async (req, res) => {
   }
 };
 
+const getSatuanExt = async (req, res) => {
+  try {
+    const data = await poBahanFormService.getSatuanExt();
+    res.status(200).json({ success: true, data });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
 const getMbbOutstanding = async (req, res) => {
   try {
     const { jenis, exclude } = req.query;
@@ -102,6 +111,7 @@ module.exports = {
   save,
   getMkbDetail,
   getSupplierByKode,
+  getSatuanExt,
   getMbbOutstanding,
   getRekap,
   saveRekap,

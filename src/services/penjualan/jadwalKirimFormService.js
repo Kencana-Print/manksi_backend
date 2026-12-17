@@ -1,6 +1,7 @@
 const db = require("../../config/database");
 
 const GUDANG_SPANDUK = "WH002";
+const GUDANG_FG = "GFG01";
 
 // Spanduk: hanya SPK (bukan MAP) divisi 1
 const bukanSpkSpanduk = (spk) => spk.src !== "SPK" || Number(spk.divisi) !== 1;
@@ -272,6 +273,11 @@ const save = async (data, userKode, isNewMode) => {
 
   // ── Validasi ──────────────────────────────────────────
   if (!Gudang?.trim()) throw new Error("Kode Gudang belum diisi.");
+  if (Gudang.trim().toUpperCase() === GUDANG_FG) {
+    throw new Error(
+      "Jadwal kirim tidak dibuat atas Gudang FG. Pilih gudang produksi asal barang.",
+    );
+  }
   if (!NomorSpk?.trim()) throw new Error("SPK belum diisi.");
 
   // Filter baris kosong (jumlah = 0 tidak disimpan, sesuai Delphi)

@@ -4175,6 +4175,7 @@ const getMapVsSpkDashboard = async (user, startDate, endDate) => {
     ) so ON so.so_memo = m.mspk_nomor
     WHERE m.mspk_tanggal >= ? AND m.mspk_tanggal <= ?
       AND m.mspk_aktif = 'Y'
+      AND (m.mspk_close = 'N' OR COALESCE(spk.nomor, so.nomor) IS NOT NULL)
     ${whereExtra}
   `;
   const sqlDivisi = `
@@ -4205,6 +4206,7 @@ const getMapVsSpkDashboard = async (user, startDate, endDate) => {
       ) so ON so.so_memo = m.mspk_nomor
       WHERE m.mspk_tanggal >= ? AND m.mspk_tanggal <= ?
         AND m.mspk_aktif = 'Y'
+        AND (m.mspk_close = 'N' OR COALESCE(spk.nomor, so.nomor) IS NOT NULL)
       ${whereExtra}
       GROUP BY DivisiGroup
     ) x
@@ -4259,6 +4261,7 @@ const getMapBelumSo = async (
     LEFT  JOIN tdivisi dv   ON dv.kode = m.mspk_divisi
     WHERE m.mspk_tanggal >= ? AND m.mspk_tanggal <= ?
       AND m.mspk_aktif = 'Y'
+      AND m.mspk_close = 'N'
     ${whereExtra}
       AND NOT EXISTS (
         SELECT 1 FROM tspk s
