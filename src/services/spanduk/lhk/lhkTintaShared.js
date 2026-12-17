@@ -41,20 +41,16 @@ const SUMBER_CAB = `
   UNION ALL
   SELECT mspk_nomor, mspk_cab FROM ${T.memoSpk}`;
 
-// Browse: hanya LHK Tinta yang LHK Cetak-nya punya SPK/MAP dari cabang user
-const filterCabang = (user, alias = "h", kolom = "lnt_lch_nomor") => {
+// Browse: LHK Tinta milik cabang user = lokasi (lnt_pab_kode) sama dengan
+// cabang user. Aturan yang sama dengan simpan, ubah, dan hapus, serta berlaku
+// untuk LHK Tinta jenis Cetak maupun Proof (Proof tidak punya nomor LHK Cetak).
+const filterCabang = (user, alias = "h") => {
   if (adalahSuperadmin(user)) {
     return { sql: "", params: [] };
   }
-  const cab = cabangUser(user);
   return {
-    sql: `AND EXISTS (
-      SELECT 1 FROM ${T.cetakDtl} dc
-      JOIN (${SUMBER_CAB}) sc ON sc.n = dc.lcd_spk_nomor
-      WHERE dc.lcd_lch_nomor = ${alias}.${kolom}
-        AND UPPER(TRIM(sc.c)) = ?
-    )`,
-    params: [cab],
+    sql: `AND UPPER(TRIM(${alias}.lnt_pab_kode)) = ?`,
+    params: [cabangUser(user)],
   };
 };
 
