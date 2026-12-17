@@ -647,31 +647,6 @@ const save = async (data, userKode, isNew, perangkat = "") => {
       );
     }
 
-    if (
-      GudangKode === koliSvc.GUDANG_SPANDUK &&
-      koliSvc.gateMemblokir(GudangKode) &&
-      String(Tanggal).slice(0, 10) >= koliSvc.mulaiQr(GudangKode)
-    ) {
-      const perSpk = new Map();
-      for (const r of validDetail) {
-        perSpk.set(
-          r.SpkNomor,
-          (perSpk.get(r.SpkNomor) ?? 0) + Number(r.Jumlah),
-        );
-      }
-      for (const [spk, jml] of perSpk) {
-        const sisa = Math.max(
-          0,
-          (await lipatBersihSpk(conn, spk)) -
-            (await getJadi(spk, "", isNew ? "" : data.Nomor)),
-        );
-        if (jml > sisa) {
-          throw new Error(
-            `SPK ${spk}: jumlah ${jml} melebihi sisa LHK Lipat (${sisa}).`,
-          );
-        }
-      }
-    }
 
     if (GudangKode === "WH003") {
       await validasiTanggalBackdate(conn, {
