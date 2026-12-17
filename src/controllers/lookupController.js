@@ -1,3 +1,4 @@
+const { cabScope } = require("../middleware/cabangScope");
 const { get } = require("../routes/authRoute");
 const lookupService = require("../services/lookupService");
 
@@ -923,9 +924,21 @@ const searchHistoryPakaiMaterial = async (req, res) => {
 const searchPoJasa = async (req, res) => {
   try {
     const { q = "", cab = "ALL", page = 1, limit = 20 } = req.query;
+    // Batasi ke cabang yang boleh diakses user (HQ/FINANCE bebas)
+    const scope = cabScope(req.user);
+    const c = String(cab || "ALL").trim().toUpperCase();
+    let cabFilter = c;
+    if (scope) {
+      if (c === "ALL") cabFilter = scope;
+      else if (scope.includes(c)) cabFilter = c;
+      else
+        return res
+          .status(200)
+          .json({ success: true, data: { items: [], total: 0 } });
+    }
     const data = await lookupService.searchPoJasa(
       q,
-      cab,
+      cabFilter,
       Number(page),
       Number(limit),
     );

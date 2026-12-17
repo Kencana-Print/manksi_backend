@@ -5,6 +5,15 @@ const {
   checkPermission,
 } = require("../../middleware/authMiddleware");
 const ctrl = require("../../controllers/garmen/bpbJasaController");
+const { batasCabangNomor } = require("../../middleware/cabangScope");
+
+// Dokumen yang sudah ada hanya boleh diakses dari cabang yang diizinkan
+const cabNomor = batasCabangNomor(
+  "tbpj_hdr",
+  "bpj_nomor",
+  "bpj_cab",
+  (req) => req.params.nomor || req.query.nomor,
+);
 
 const MENU_ID = 104;
 
@@ -27,6 +36,7 @@ router.get(
   "/cetak/:nomor",
   verifyToken,
   checkPermission(MENU_ID, "view"),
+  cabNomor,
   ctrl.getDataCetak,
 );
 
@@ -65,12 +75,14 @@ router.get(
   "/by-nomor",
   verifyToken,
   checkPermission(MENU_ID, "view"),
+  cabNomor,
   ctrl.getById,
 );
 router.put(
   "/by-nomor",
   verifyToken,
   checkPermission(MENU_ID, "edit"),
+  cabNomor,
   ctrl.update,
 );
 
@@ -97,12 +109,14 @@ router.get(
   "/:nomor/detail",
   verifyToken,
   checkPermission(MENU_ID, "view"),
+  cabNomor,
   ctrl.getDetailByNomor,
 );
 router.get(
   "/:nomor",
   verifyToken,
   checkPermission(MENU_ID, "view"),
+  cabNomor,
   ctrl.getById,
 );
 router.delete(

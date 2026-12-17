@@ -3066,7 +3066,10 @@ const searchPoJasa = async (keyword, cab, page = 1, limit = 20) => {
     const k = `%${keyword}%`;
     params.push(k, k, k);
   }
-  if (cab && cab !== "ALL") {
+  if (Array.isArray(cab)) {
+    whereClause += ` AND h.pojh_cab IN (?)`;
+    params.push(cab);
+  } else if (cab && cab !== "ALL") {
     whereClause += ` AND h.pojh_cab = ?`;
     params.push(cab);
   }

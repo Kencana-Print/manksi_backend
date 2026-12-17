@@ -2,6 +2,9 @@ const db = require("../../config/database");
 const tutupBukuService = require("../tutupBukuService");
 const spkFormService = require("../ppic/spkFormService");
 
+// Cabang yang boleh membuat BPB Jasa
+const CAB_BPB_JASA = ["P01", "P04", "P05"];
+
 // ─────────────────────────────────────────────────────────
 // GENERATE NOMOR
 // Format: BJG/NNNNN/YYYY — global (no cab filter)
@@ -415,7 +418,6 @@ const getById = async (nomor) => {
 const save = async (data, userKode, isNew) => {
   const {
     Tanggal,
-    Cab,
     PoNomor,
     SupKode,
     Jatuhtempo,
@@ -437,10 +439,24 @@ const save = async (data, userKode, isNew) => {
     // Flags validasi dari Delphi
     isCetak = false,
     isBordir = false,
+    cabs = null, // diisi controller dari login, bukan dari klien
   } = data;
 
   // ── Validasi sebelum transaksi ────────────────────────
   if (!PoNomor) throw new Error("Nomor PO tidak boleh kosong.");
+
+  // Cabang BPB mengikuti cabang PO (bukan kiriman klien). Hanya P01/P04/P05,
+  // dan harus dalam izin cabang user.
+  const [[poCab]] = await db.query(
+    `SELECT pojh_cab FROM tpojasa_hdr WHERE pojh_nomor = ?`,
+    [PoNomor],
+  );
+  if (!poCab) throw new Error(`PO ${PoNomor} tidak ditemukan.`);
+  const Cab = String(poCab.pojh_cab || data.Cab || "").trim().toUpperCase();
+  if (Cab && !CAB_BPB_JASA.includes(Cab))
+    throw new Error(`Cabang ${Cab} tidak bisa membuat BPB Jasa.`);
+  if (Cab && cabs && !cabs.includes(Cab))
+    throw new Error("PO tsb bukan cabang anda.");
   if (!SupKode) throw new Error("PO tidak valid.");
   if (!JumlahTerima || Number(JumlahTerima) <= 0)
     throw new Error("Jumlah Terima masih kosong.");

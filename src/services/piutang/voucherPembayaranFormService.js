@@ -258,6 +258,15 @@ const alasanPoBahanTidakValid = async (po, sup, statusPpn) => {
   return `PO ${po} tidak memiliki baris bahan.`;
 };
 
+// Cabang efektif untuk nota BPB Jasa: irisan izin user (cabs; null = semua) dengan
+// cabang yang dipilih (mis. "P05" untuk BPB Jasa MMT). null = tanpa filter cabang.
+const cabEfektif = (cabs, pilih) => {
+  const p = String(pilih || "").trim().toUpperCase();
+  if (!p) return cabs;
+  if (cabs && !cabs.includes(p)) return [];
+  return [p];
+};
+
 // ── PO External MMT (POE) dan PO Jasa MMT (POJ) ──────────────────────
 // Diperlakukan seperti PO Bahan: supplier harus cocok, voucher yang sedang diedit tidak
 // dihitung "sudah dibayar", dan voucher atas BPB milik PO (khusus POE: tbpbpoexternal_hdr)
@@ -683,6 +692,7 @@ const getNotaDetail = async (
   type = null,
   supKode = "",
   cabs = null,
+  cabPilih = "",
 ) => {
   const prefix = kode.substring(0, 3).toUpperCase();
 
@@ -874,6 +884,11 @@ const getNotaDetail = async (
   let sql = "";
   let params = [kode];
 
+  // BPB Jasa: batasi cabang (izin user + pilihan "BPB Jasa MMT" = P05)
+  const bpjCab = cabEfektif(cabs, cabPilih);
+  if (bpjCab && bpjCab.length === 0 && (prefix === "BJG" || type === "BPJ"))
+    throw new Error("BPB Jasa bukan cabang anda.");
+
   if (prefix === "RTG") {
     sql = `
       SELECT 'RET' AS Tipe, ret_nomor AS Nomor,
@@ -916,7 +931,9 @@ const getNotaDetail = async (
              ), 0) AS SudahDibayar
       FROM tbpj_hdr
       INNER JOIN tpojasa_hdr ON bpj_po_nomor = pojh_nomor
-      WHERE bpj_nomor = ? AND pojh_status_ppn = ${statusPpn}`;
+      WHERE bpj_nomor = ? AND pojh_status_ppn = ${statusPpn}
+        ${bpjCab ? "AND bpj_cab IN (?)" : ""}`;
+    if (bpjCab) params.push(bpjCab);
   } else if (prefix === "PJG") {
     // PJG tidak pakai filter statusPpn
     sql = `
@@ -1080,7 +1097,13 @@ const getNotaDetail = async (
 
 // ── Search nota untuk modal bantuan ──────────────────────────────────
 // Delphi F1/F2/F3/F4/F5 pada GridDetail col2
-const searchNota = async (type, supKode, search = "", cabs = null) => {
+const searchNota = async (
+  type,
+  supKode,
+  search = "",
+  cabs = null,
+  cabPilih = "",
+) => {
   let sql = "";
   const params = [];
   const like = `%${search}%`;
@@ -1110,7 +1133,10 @@ const searchNota = async (type, supKode, search = "", cabs = null) => {
     params.push(supKode);
     if (search) params.push(like, like);
   } else if (type === "BPJ") {
+    const cabBpj = cabEfektif(cabs, cabPilih);
+    if (cabBpj && cabBpj.length === 0) return [];
     sql = `SELECT bpj_nomor AS Nomor, 
+                  bpj_cab AS Cab,
                   DATE_FORMAT(bpj_tanggal,'%Y-%m-%d') AS Tanggal,
                   bpj_keterangan AS Keterangan, 
                   sup_nama AS Supplier,
@@ -1123,10 +1149,12 @@ const searchNota = async (type, supKode, search = "", cabs = null) => {
            INNER JOIN tpojasa_hdr ON bpj_po_nomor = pojh_nomor
            INNER JOIN tsupplier ON sup_kode = bpj_sup_kode
            WHERE sup_kode = ?
+             ${cabBpj ? "AND bpj_cab IN (?)" : ""}
              ${search ? "AND (bpj_nomor LIKE ? OR sup_nama LIKE ?)" : ""}
            HAVING (Total - SudahDibayar) > 0
            ORDER BY bpj_tanggal DESC LIMIT 100`;
     params.push(supKode);
+    if (cabBpj) params.push(cabBpj);
     if (search) params.push(like, like);
   } else if (type === "PJG") {
     // Delphi F5: pojd_statuspotong=1
@@ -1861,6 +1889,24 @@ const save = async (payload, userKode) => {
         );
       }
       d.nomor = info.nomor;
+    }
+  }
+  if (cabs) {
+    const daftarBpj = detail
+      .filter((x) => x.tipe === "BPJ" && x.nomor)
+      .map((x) => x.nomor);
+    if (daftarBpj.length) {
+      const [cabBpjRows] = await db.query(
+        `SELECT bpj_nomor, bpj_cab FROM tbpj_hdr WHERE bpj_nomor IN (?)`,
+        [daftarBpj],
+      );
+      const luar = cabBpjRows.filter(
+        (r) => !cabs.includes(String(r.bpj_cab || "").trim().toUpperCase()),
+      );
+      if (luar.length)
+        throw new Error(
+          `BPB Jasa ${luar.map((r) => r.bpj_nomor).join(", ")} bukan cabang anda.`,
+        );
     }
   }
   for (const d of detail.filter((x) => x.tipe === "BPE" && x.nomor)) {

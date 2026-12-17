@@ -51,7 +51,10 @@ const getBrowse = async (tglAwal, tglAkhir, cab = "") => {
     WHERE h.bpj_tanggal >= ? AND h.bpj_tanggal <= ?
   `;
   const params = [tglAwal, tglAkhir];
-  if (cab && cab !== "ALL") {
+  if (Array.isArray(cab)) {
+    query += ` AND h.bpj_cab IN (?)`;
+    params.push(cab);
+  } else if (cab && cab !== "ALL") {
     query += ` AND h.bpj_cab = ?`;
     params.push(cab);
   }
@@ -79,7 +82,10 @@ const getBrowseDetail = async (tglAwal, tglAkhir, cab = "") => {
     WHERE h.bpj_tanggal >= ? AND h.bpj_tanggal <= ?
   `;
   const params = [tglAwal, tglAkhir];
-  if (cab && cab !== "ALL") {
+  if (Array.isArray(cab)) {
+    query += ` AND h.bpj_cab IN (?)`;
+    params.push(cab);
+  } else if (cab && cab !== "ALL") {
     query += ` AND h.bpj_cab = ?`;
     params.push(cab);
   }
@@ -347,7 +353,8 @@ const deleteData = async (nomor, userCab) => {
   );
   if (!row) throw new Error("Data tidak ditemukan.");
 
-  if (userCab && row.bpj_cab !== userCab)
+  // userCab: array cabang yang boleh diakses (null = semua)
+  if (userCab && !userCab.includes(row.bpj_cab))
     throw new Error("Data tsb bukan cabang anda.");
 
   if (row.bpj_status_inv === 1)
@@ -566,7 +573,10 @@ const getExportDetail = async (tglAwal, tglAkhir, cab = "") => {
     WHERE h.bpj_tanggal >= ? AND h.bpj_tanggal <= ?
   `;
   const params = [tglAwal, tglAkhir];
-  if (cab && cab !== "ALL") {
+  if (Array.isArray(cab)) {
+    query += ` AND h.bpj_cab IN (?)`;
+    params.push(cab);
+  } else if (cab && cab !== "ALL") {
     query += ` AND h.bpj_cab = ?`;
     params.push(cab);
   }
