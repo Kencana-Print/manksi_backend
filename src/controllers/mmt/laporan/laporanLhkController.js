@@ -33,27 +33,6 @@ const getRekapLhk = async (req, res) => {
 };
 
 /**
- * Export CrossTab Mesin vs Hari dalam 1 Bulan
- * Query: ?month=MM&year=YYYY
- */
-const getExportLhkCrossTab = async (req, res) => {
-  try {
-    const { month, year } = req.query;
-
-    if (!month || !year) {
-      return res.status(400).json({
-        message: "Parameter month dan year wajib diisi",
-      });
-    }
-
-    const data = await lapLhkService.getExportLhkCrossTab(month, year);
-    res.status(200).json({ success: true, data });
-  } catch (error) {
-    res.status(500).json({ success: false, message: error.message });
-  }
-};
-
-/**
  * Export data detail lengkap ke Excel/CSV
  * Query: ?startDate=YYYY-MM-DD&endDate=YYYY-MM-DD&mesin=MESIN1,MESIN2
  */
@@ -102,7 +81,6 @@ const getDetailRekapMesin = async (req, res) => {
 module.exports = {
   getLaporanAgregasi,
   getRekapLhk,
-  getExportLhkCrossTab,
   getAllDataForExport,
   getDetailRekapMesin,
 };

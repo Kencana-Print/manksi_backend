@@ -27,19 +27,16 @@ const getUnifiedLhkQuery = (hasDate = true) => {
             g.gdg_nama AS Nama_Gudang,
             d.lcd_jns_mesin AS Mesin,
             d.lcd_spk_nomor AS Nomor_SPK,
-            IFNULL(x.spk_nama, '-') AS Nama_Order,
+            COALESCE(sp.spk_nama, mp.mspk_nama, '-') AS Nama_Order,
             d.lcd_qty_cetak AS Qty_Cetak,
-            IFNULL(x.spk_panjang, 0) AS Panjang,
-            IFNULL(x.spk_lebar, 0) AS Lebar,
-            ROUND(d.lcd_qty_cetak * IFNULL(x.spk_panjang, 0) * IFNULL(x.spk_lebar, 0), 2) AS Total_m2
+            COALESCE(sp.spk_panjang, mp.mspk_panjang, 0) AS Panjang,
+            COALESCE(sp.spk_lebar, mp.mspk_lebar, 0) AS Lebar,
+            ROUND(d.lcd_qty_cetak * COALESCE(sp.spk_panjang, mp.mspk_panjang, 0) * COALESCE(sp.spk_lebar, mp.mspk_lebar, 0), 2) AS Total_m2
         FROM tlhk_cetakmmt_hdr h
         JOIN tlhk_cetakmmt_dtl d ON h.lch_nomor = d.lcd_lch_nomor
         LEFT JOIN tGUDANG g ON g.gdg_kode = h.lch_gdg_prod
-        LEFT JOIN (
-            SELECT spk_nomor, spk_nama, spk_panjang, spk_lebar FROM tspk
-            UNION ALL
-            SELECT mspk_nomor, mspk_nama, mspk_panjang, mspk_lebar FROM tmemospk
-        ) x ON x.spk_nomor = d.lcd_spk_nomor
+        LEFT JOIN tspk sp ON sp.spk_nomor = d.lcd_spk_nomor
+        LEFT JOIN tmemospk mp ON mp.mspk_nomor = d.lcd_spk_nomor AND sp.spk_nomor IS NULL
         WHERE ${dc("h.lch_tanggal")}
 
         UNION ALL
@@ -54,19 +51,16 @@ const getUnifiedLhkQuery = (hasDate = true) => {
             g.gdg_nama AS Nama_Gudang,
             d.ltd_jns_mesin AS Mesin,
             d.ltd_spk_nomor AS Nomor_SPK,
-            IFNULL(x.spk_nama, '-') AS Nama_Order,
+            COALESCE(sp.spk_nama, mp.mspk_nama, '-') AS Nama_Order,
             d.ltd_qty_cetak AS Qty_Cetak,
-            IFNULL(x.spk_panjang, 0) AS Panjang,
-            IFNULL(x.spk_lebar, 0) AS Lebar,
-            ROUND(d.ltd_qty_cetak * IFNULL(x.spk_panjang, 0) * IFNULL(x.spk_lebar, 0), 2) AS Total_m2
+            COALESCE(sp.spk_panjang, mp.mspk_panjang, 0) AS Panjang,
+            COALESCE(sp.spk_lebar, mp.mspk_lebar, 0) AS Lebar,
+            ROUND(d.ltd_qty_cetak * COALESCE(sp.spk_panjang, mp.mspk_panjang, 0) * COALESCE(sp.spk_lebar, mp.mspk_lebar, 0), 2) AS Total_m2
         FROM tlhk_tekstilmmt_hdr h
         JOIN tlhk_tekstilmmt_dtl d ON h.lth_nomor = d.ltd_lth_nomor
         LEFT JOIN tGUDANG g ON g.gdg_kode = h.lth_gdg_prod
-        LEFT JOIN (
-            SELECT spk_nomor, spk_nama, spk_panjang, spk_lebar FROM tspk
-            UNION ALL
-            SELECT mspk_nomor, mspk_nama, mspk_panjang, mspk_lebar FROM tmemospk
-        ) x ON x.spk_nomor = d.ltd_spk_nomor
+        LEFT JOIN tspk sp ON sp.spk_nomor = d.ltd_spk_nomor
+        LEFT JOIN tmemospk mp ON mp.mspk_nomor = d.ltd_spk_nomor AND sp.spk_nomor IS NULL
         WHERE ${dc("h.lth_tanggal")}
 
         UNION ALL
@@ -81,7 +75,7 @@ const getUnifiedLhkQuery = (hasDate = true) => {
             g.gdg_nama AS Nama_Gudang,
             IFNULL(d.lsbd_lokasi, 'SB01') AS Mesin,
             d.lsbd_spk_nomor AS Nomor_SPK,
-            IF(LENGTH(IFNULL(d.lsbd_spk_nama, '')) > 0, d.lsbd_spk_nama, IFNULL(x.spk_nama, '-')) AS Nama_Order,
+            IF(LENGTH(IFNULL(d.lsbd_spk_nama, '')) > 0, d.lsbd_spk_nama, COALESCE(sp.spk_nama, mp.mspk_nama, '-')) AS Nama_Order,
             d.lsbd_jumlah AS Qty_Cetak,
             IFNULL(d.lsbd_panjang, 0) AS Panjang,
             IFNULL(d.lsbd_lebar, 0) AS Lebar,
@@ -89,11 +83,8 @@ const getUnifiedLhkQuery = (hasDate = true) => {
         FROM tlhk_sublim_hdr h
         JOIN tlhk_sublim_dtl d ON h.lsb_nomor = d.lsbd_lsb_nomor
         LEFT JOIN tGUDANG g ON g.gdg_kode = h.lsb_gdg_kode
-        LEFT JOIN (
-            SELECT spk_nomor, spk_nama FROM tspk
-            UNION ALL
-            SELECT mspk_nomor, mspk_nama FROM tmemospk
-        ) x ON x.spk_nomor = d.lsbd_spk_nomor
+        LEFT JOIN tspk sp ON sp.spk_nomor = d.lsbd_spk_nomor
+        LEFT JOIN tmemospk mp ON mp.mspk_nomor = d.lsbd_spk_nomor AND sp.spk_nomor IS NULL
         WHERE ${dc("h.lsb_tanggal")}
 
         UNION ALL
@@ -108,19 +99,16 @@ const getUnifiedLhkQuery = (hasDate = true) => {
             g.gdg_nama AS Nama_Gudang,
             'FINISHING' AS Mesin,
             d.lfd_spk_nomor AS Nomor_SPK,
-            IFNULL(x.spk_nama, '-') AS Nama_Order,
+            COALESCE(sp.spk_nama, mp.mspk_nama, '-') AS Nama_Order,
             d.lfd_j_potong AS Qty_Cetak,
-            IFNULL(x.spk_panjang, 0) AS Panjang,
-            IFNULL(x.spk_lebar, 0) AS Lebar,
-            ROUND(d.lfd_j_potong * IFNULL(x.spk_panjang, 0) * IFNULL(x.spk_lebar, 0), 2) AS Total_m2
+            COALESCE(sp.spk_panjang, mp.mspk_panjang, 0) AS Panjang,
+            COALESCE(sp.spk_lebar, mp.mspk_lebar, 0) AS Lebar,
+            ROUND(d.lfd_j_potong * COALESCE(sp.spk_panjang, mp.mspk_panjang, 0) * COALESCE(sp.spk_lebar, mp.mspk_lebar, 0), 2) AS Total_m2
         FROM tlhk_finishingmmt_hdr h
         JOIN tlhk_finishingmmt_dtl d ON h.lfh_nomor = d.lfd_lfh_nomor
         LEFT JOIN tGUDANG g ON g.gdg_kode = h.lfh_gdg_prod
-        LEFT JOIN (
-            SELECT spk_nomor, spk_nama, spk_panjang, spk_lebar FROM tspk
-            UNION ALL
-            SELECT mspk_nomor, mspk_nama, mspk_panjang, mspk_lebar FROM tmemospk
-        ) x ON x.spk_nomor = d.lfd_spk_nomor
+        LEFT JOIN tspk sp ON sp.spk_nomor = d.lfd_spk_nomor
+        LEFT JOIN tmemospk mp ON mp.mspk_nomor = d.lfd_spk_nomor AND sp.spk_nomor IS NULL
         WHERE ${dc("h.lfh_tanggal")}
 
         UNION ALL
@@ -231,72 +219,6 @@ const getRekapLhk = async (startDate, endDate) => {
   return { rekapMesin, rekapHarian };
 };
 
-const getExportLhkCrossTab = async (month, year) => {
-  const sql = `
-        SELECT 
-            u.Mesin,
-            u.Kategori,
-            DAY(u.Tanggal) AS Hari,
-            SUM(u.Total_m2) AS Total_Meter
-        FROM (
-            SELECT 
-                d.lcd_jns_mesin AS Mesin, 
-                'MMT' AS Kategori, 
-                h.lch_tanggal AS Tanggal, 
-                ROUND(d.lcd_qty_cetak * IFNULL(x.spk_panjang,0) * IFNULL(x.spk_lebar,0), 2) AS Total_m2
-            FROM tlhk_cetakmmt_hdr h 
-            JOIN tlhk_cetakmmt_dtl d ON h.lch_nomor = d.lcd_lch_nomor
-            LEFT JOIN (SELECT spk_nomor, spk_panjang, spk_lebar FROM tspk UNION ALL SELECT mspk_nomor, mspk_panjang, mspk_lebar FROM tmemospk) x ON x.spk_nomor = d.lcd_spk_nomor
-            
-            UNION ALL
-            
-           SELECT 
-                d.ltd_jns_mesin AS Mesin, 
-                'TEKSTIL' AS Kategori, 
-                h.lth_tanggal AS Tanggal,
-                ROUND(d.ltd_qty_cetak * IFNULL(x.spk_panjang,0) * IFNULL(x.spk_lebar,0), 2) AS Total_m2
-            FROM tlhk_tekstilmmt_hdr h 
-            JOIN tlhk_tekstilmmt_dtl d ON h.lth_nomor = d.ltd_lth_nomor
-            LEFT JOIN (SELECT spk_nomor, spk_panjang, spk_lebar FROM tspk UNION ALL SELECT mspk_nomor, mspk_panjang, mspk_lebar FROM tmemospk) x ON x.spk_nomor = d.ltd_spk_nomor
-            
-            SELECT 
-                IFNULL(d.lsbd_lokasi, 'SB01') AS Mesin, 
-                'PAPERPRINT' AS Kategori, 
-                h.lsb_tanggal AS Tanggal,
-                IFNULL(d.lsbd_j_meter, (d.lsbd_panjang * d.lsbd_lebar * d.lsbd_jumlah)) AS Total_m2
-            FROM tlhk_sublim_hdr h 
-            JOIN tlhk_sublim_dtl d ON h.lsb_nomor = d.lsbd_lsb_nomor
-
-            UNION ALL
-
-            SELECT 
-                'FINISHING' AS Mesin, 
-                'FINISHING' AS Kategori, 
-                h.lfh_tanggal AS Tanggal,
-                ROUND(d.lfd_j_potong * IFNULL(x.spk_panjang,0) * IFNULL(x.spk_lebar,0), 2) AS Total_m2
-            FROM tlhk_finishingmmt_hdr h 
-            JOIN tlhk_finishingmmt_dtl d ON h.lfh_nomor = d.lfd_lfh_nomor
-            LEFT JOIN (SELECT spk_nomor, spk_panjang, spk_lebar FROM tspk UNION ALL SELECT mspk_nomor, mspk_panjang, mspk_lebar FROM tmemospk) x ON x.spk_nomor = d.lfd_spk_nomor
-
-            UNION ALL
-
-            SELECT 
-                IFNULL(d.lrd_lokasi, 'SB01') AS Mesin, 
-                'SUBLIM' AS Kategori, 
-                h.lr_tanggal AS Tanggal,
-                (d.lrd_panjang * d.lrd_lebar * d.lrd_jumlah) AS Total_m2
-            FROM tlhk_rtr_hdr h 
-            JOIN tlhk_rtr_dtl d ON h.lr_nomor = d.lrd_lr_nomor
-        ) u
-        WHERE MONTH(u.Tanggal) = ? AND YEAR(u.Tanggal) = ?
-        GROUP BY u.Mesin, u.Kategori, DAY(u.Tanggal)
-        ORDER BY u.Mesin ASC, Hari ASC
-    `;
-
-  const [rows] = await pool.query(sql, [month, year]);
-  return rows;
-};
-
 const getAllDataForExport = async (startDate, endDate, mesin) => {
   const tglMulai = normDate(startDate);
   const tglSelesai = normDate(endDate);
@@ -364,17 +286,14 @@ const getDetailRekapMesin = async (startDate, endDate, mesin) => {
             SELECT 
                 'MMT' AS Kategori,
                 d.lcd_spk_nomor AS Nomor_SPK,
-                IFNULL(x.spk_nama, '-') AS Nama_Order,
+                COALESCE(sp.spk_nama, mp.mspk_nama, '-') AS Nama_Order,
                 d.lcd_qty_cetak AS Qty_Cetak,
-                ROUND(d.lcd_qty_cetak * IFNULL(x.spk_panjang, 0) * IFNULL(x.spk_lebar, 0), 2) AS Total_m2,
+                ROUND(d.lcd_qty_cetak * COALESCE(sp.spk_panjang, mp.mspk_panjang, 0) * COALESCE(sp.spk_lebar, mp.mspk_lebar, 0), 2) AS Total_m2,
                 d.lcd_jns_mesin AS Mesin
             FROM tlhk_cetakmmt_hdr h
             JOIN tlhk_cetakmmt_dtl d ON h.lch_nomor = d.lcd_lch_nomor
-            LEFT JOIN (
-                SELECT spk_nomor, spk_nama, spk_panjang, spk_lebar FROM tspk
-                UNION ALL
-                SELECT mspk_nomor, mspk_nama, mspk_panjang, mspk_lebar FROM tmemospk
-            ) x ON x.spk_nomor = d.lcd_spk_nomor
+            LEFT JOIN tspk sp ON sp.spk_nomor = d.lcd_spk_nomor
+        LEFT JOIN tmemospk mp ON mp.mspk_nomor = d.lcd_spk_nomor AND sp.spk_nomor IS NULL
             WHERE h.lch_tanggal ${dc}
 
             UNION ALL
@@ -383,17 +302,14 @@ const getDetailRekapMesin = async (startDate, endDate, mesin) => {
     SELECT 
         'TEKSTIL' AS Kategori,
         d.ltd_spk_nomor AS Nomor_SPK,
-        IFNULL(x.spk_nama, '-') AS Nama_Order,
+        COALESCE(sp.spk_nama, mp.mspk_nama, '-') AS Nama_Order,
         d.ltd_qty_cetak AS Qty_Cetak,
-        ROUND(d.ltd_qty_cetak * IFNULL(x.spk_panjang, 0) * IFNULL(x.spk_lebar, 0), 2) AS Total_m2,
+        ROUND(d.ltd_qty_cetak * COALESCE(sp.spk_panjang, mp.mspk_panjang, 0) * COALESCE(sp.spk_lebar, mp.mspk_lebar, 0), 2) AS Total_m2,
         d.ltd_jns_mesin AS Mesin
     FROM tlhk_tekstilmmt_hdr h
     JOIN tlhk_tekstilmmt_dtl d ON h.lth_nomor = d.ltd_lth_nomor
-    LEFT JOIN (
-        SELECT spk_nomor, spk_nama, spk_panjang, spk_lebar FROM tspk
-        UNION ALL
-        SELECT mspk_nomor, mspk_nama, mspk_panjang, mspk_lebar FROM tmemospk
-    ) x ON x.spk_nomor = d.ltd_spk_nomor
+    LEFT JOIN tspk sp ON sp.spk_nomor = d.ltd_spk_nomor
+        LEFT JOIN tmemospk mp ON mp.mspk_nomor = d.ltd_spk_nomor AND sp.spk_nomor IS NULL
     WHERE h.lth_tanggal ${dc}
 
             UNION ALL
@@ -402,17 +318,14 @@ const getDetailRekapMesin = async (startDate, endDate, mesin) => {
             SELECT 
                 'PAPERPRINT' AS Kategori,
                 d.lsbd_spk_nomor AS Nomor_SPK,
-                IF(LENGTH(IFNULL(d.lsbd_spk_nama, '')) > 0, d.lsbd_spk_nama, IFNULL(x.spk_nama, '-')) AS Nama_Order,
+                IF(LENGTH(IFNULL(d.lsbd_spk_nama, '')) > 0, d.lsbd_spk_nama, COALESCE(sp.spk_nama, mp.mspk_nama, '-')) AS Nama_Order,
                 d.lsbd_jumlah AS Qty_Cetak,
                 IFNULL(d.lsbd_j_meter, (d.lsbd_panjang * d.lsbd_lebar * d.lsbd_jumlah)) AS Total_m2,
                 IFNULL(d.lsbd_lokasi, 'SB01') AS Mesin
             FROM tlhk_sublim_hdr h
             JOIN tlhk_sublim_dtl d ON h.lsb_nomor = d.lsbd_lsb_nomor
-            LEFT JOIN (
-                SELECT spk_nomor, spk_nama FROM tspk
-                UNION ALL
-                SELECT mspk_nomor, mspk_nama FROM tmemospk
-            ) x ON x.spk_nomor = d.lsbd_spk_nomor
+            LEFT JOIN tspk sp ON sp.spk_nomor = d.lsbd_spk_nomor
+        LEFT JOIN tmemospk mp ON mp.mspk_nomor = d.lsbd_spk_nomor AND sp.spk_nomor IS NULL
             WHERE h.lsb_tanggal ${dc}
 
             UNION ALL
@@ -421,17 +334,14 @@ const getDetailRekapMesin = async (startDate, endDate, mesin) => {
             SELECT 
                 'FINISHING' AS Kategori,
                 d.lfd_spk_nomor AS Nomor_SPK,
-                IFNULL(x.spk_nama, '-') AS Nama_Order,
+                COALESCE(sp.spk_nama, mp.mspk_nama, '-') AS Nama_Order,
                 d.lfd_j_potong AS Qty_Cetak,
-                ROUND(d.lfd_j_potong * IFNULL(x.spk_panjang, 0) * IFNULL(x.spk_lebar, 0), 2) AS Total_m2,
+                ROUND(d.lfd_j_potong * COALESCE(sp.spk_panjang, mp.mspk_panjang, 0) * COALESCE(sp.spk_lebar, mp.mspk_lebar, 0), 2) AS Total_m2,
                 'FINISHING' AS Mesin
             FROM tlhk_finishingmmt_hdr h
             JOIN tlhk_finishingmmt_dtl d ON h.lfh_nomor = d.lfd_lfh_nomor
-            LEFT JOIN (
-                SELECT spk_nomor, spk_nama, spk_panjang, spk_lebar FROM tspk
-                UNION ALL
-                SELECT mspk_nomor, mspk_nama, mspk_panjang, mspk_lebar FROM tmemospk
-            ) x ON x.spk_nomor = d.lfd_spk_nomor
+            LEFT JOIN tspk sp ON sp.spk_nomor = d.lfd_spk_nomor
+        LEFT JOIN tmemospk mp ON mp.mspk_nomor = d.lfd_spk_nomor AND sp.spk_nomor IS NULL
             WHERE h.lfh_tanggal ${dc}
 
             UNION ALL
@@ -480,7 +390,6 @@ const getDetailRekapMesin = async (startDate, endDate, mesin) => {
 module.exports = {
   getLaporanAgregasi,
   getRekapLhk,
-  getExportLhkCrossTab,
   getAllDataForExport,
   getDetailRekapMesin,
 };

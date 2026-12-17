@@ -1,6 +1,9 @@
 // backend/src/routes/laporanKirim.routes.js
 const express = require("express");
 const router = express.Router();
+const { verifyToken } = require('../../../middleware/authMiddleware');
+
+router.use(verifyToken);
 const laporanKirimController = require('../../../controllers/mmt/laporan/kirimanController');
 
 // Contoh penggunaan:

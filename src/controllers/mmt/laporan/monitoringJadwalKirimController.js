@@ -28,34 +28,6 @@ const getLaporanJadwalKirim = async (req, res) => {
   }
 };
 
-const deleteJadwalKirim = async (req, res) => {
-  try {
-    const { nomorKirim } = req.params;
-    const userKd = (req.user?.kode || req.user?.kdUser || req.user?.nama || 'SYSTEM') || req.body.kdUser; // Disesuaikan dengan middleware auth Anda
-
-    if (!nomorKirim) {
-      return res.status(400).json({
-        status: false,
-        message: 'Nomor kirim wajib diisi',
-      });
-    }
-
-    await jadwalKirimService.deleteJadwalKirim(nomorKirim, userKd);
-
-    return res.status(200).json({
-      status: true,
-      message: 'Hapus data berhasil',
-    });
-  } catch (error) {
-    console.error('Error deleteJadwalKirim:', error);
-    return res.status(400).json({
-      status: false,
-      message: error.message || 'Gagal menghapus data',
-    });
-  }
-};
-
 module.exports = {
   getLaporanJadwalKirim,
-  deleteJadwalKirim,
 };

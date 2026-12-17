@@ -121,43 +121,6 @@ const getLapJadwalKirim = async (startDate, endDate) => {
   }
 };
 
-/**
- * Service untuk Menghapus Jadwal Kirim
- */
-const deleteJadwalKirim = async (nomorKirim, userKd) => {
-  const connection = await pool.getConnection();
-  try {
-    await connection.beginTransaction();
-
-    // 1. Cek kepemilikan data
-    const [check] = await connection.execute(
-      'SELECT usr_create FROM tjadwalkirim WHERE nomor_kirim = ?',
-      [nomorKirim]
-    );
-
-    if (check.length === 0) {
-      throw new Error('Data tidak ditemukan');
-    }
-
-    if (check[0].usr_create !== userKd) {
-      throw new Error(`Data ini milik ${check[0].usr_create}. Anda tidak boleh menghapus.`);
-    }
-
-    // 2. Hapus detail & master
-    await connection.execute('DELETE FROM tjadwalkirim_dtl WHERE nomor_kirim = ?', [nomorKirim]);
-    await connection.execute('DELETE FROM tjadwalkirim WHERE nomor_kirim = ?', [nomorKirim]);
-
-    await connection.commit();
-    return true;
-  } catch (error) {
-    await connection.rollback();
-    throw error;
-  } finally {
-    connection.release();
-  }
-};
-
 module.exports = {
   getLapJadwalKirim,
-  deleteJadwalKirim,
 };

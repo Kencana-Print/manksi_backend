@@ -1,5 +1,8 @@
 const express = require("express");
 const router = express.Router();
+const { verifyToken } = require('../../../middleware/authMiddleware');
+
+router.use(verifyToken);
 const laporanLhkController = require('../../../controllers/mmt/laporan/laporanLhkController');
 
 // ==========================================
@@ -13,10 +16,6 @@ router.get("/agregasi", laporanLhkController.getLaporanAgregasi);
 // 2. Rekap Tabel LHK (Per Mesin & Harian)
 // Endpoint: GET /api/lap-lhk/rekap?startDate=2026-08-01&endDate=2026-08-31
 router.get("/rekap", laporanLhkController.getRekapLhk);
-
-// 3. Export Excel CrossTab (Mesin vs Hari/Tanggal)
-// Endpoint: GET /api/lap-lhk/crosstab?month=8&year=2026
-router.get("/crosstab", laporanLhkController.getExportLhkCrossTab);
 
 // 4. Export Data Detail Lengkap
 // Endpoint: GET /api/lap-lhk/export?startDate=2026-08-01&endDate=2026-08-31&mesin=SB01,MMT01

@@ -546,7 +546,6 @@ const mmtMonitoringProofRoutes = require("./routes/mmt/laporan/monitoringProofRo
 const mmtMonitoringSublimRoutes = require("./routes/mmt/laporan/monitoringSublimRoutes");
 const mmtMonitoringPaperprintRoutes = require("./routes/mmt/laporan/monitoringPaperprintRoutes");
 const mmtMonitoringJadwalKirimRoutes = require("./routes/mmt/laporan/monitoringJadwalKirimRoutes");
-const mmtLsTintaRoutes = require("./routes/mmt/laporan/lsTintaRoutes");
 const mmtLsBahanUtamaRoutes = require("./routes/mmt/laporan/lsBahanUtamaRoutes");
 const mmtLsBahanPenolongRoutes = require("./routes/mmt/laporan/lsBahanPenolongRoutes");
 const mmtBarangJadiRoutes = require("./routes/mmt/laporan/barangJadiRoutes");
@@ -1562,9 +1561,6 @@ app.use(
   mmtMonitoringJadwalKirimRoutes,
 );
 app.use("/api/mmt/monitoring-jadwal-kirim", mmtMonitoringJadwalKirimRoutes);
-
-app.use("/api/mmt/laporan/ls-tinta", mmtLsTintaRoutes);
-app.use("/api/mmt/laporan-ls-tinta", mmtLsTintaRoutes);
 
 app.use("/api/mmt/laporan/ls-bahan-utama", mmtLsBahanUtamaRoutes);
 app.use("/api/mmt/laporan-ls-bahan-utama", mmtLsBahanUtamaRoutes);

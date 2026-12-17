@@ -1,6 +1,9 @@
 // routes/lapMonProof.routes.js
 const express = require('express');
 const router = express.Router();
+const { verifyToken } = require('../../../middleware/authMiddleware');
+
+router.use(verifyToken);
 
 // Import controller yang telah dibuat
 const monitoringProofController = require('../../../controllers/mmt/laporan/monitoringProofController'); 
