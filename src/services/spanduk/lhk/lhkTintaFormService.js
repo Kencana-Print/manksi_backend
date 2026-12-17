@@ -186,10 +186,6 @@ const siapkanData = (body = {}) => {
       if (kode.length > 20) {
         throw galat(`${label}: kode bahan maksimal 20 karakter`);
       }
-      if (sudah.has(kode)) {
-        throw galat(`${label}: bahan ${kode} sudah ada di daftar`);
-      }
-      sudah.add(kode);
       const qty = round4(
         angkaInput(t?.Kg, `${label}: KG/LTR`) +
           angkaInput(t?.Ons, `${label}: Ons`) * FAKTOR_ONS +
@@ -198,9 +194,24 @@ const siapkanData = (body = {}) => {
       if (qty > MAKS_QTY) {
         throw galat(`${label}: jumlah terlalu besar`);
       }
-      return { kode, qty };
+      if (qty === 0) {
+        return null; // baris kosong dibuang, seperti LHK Proof
+      }
+      const spk = norm(t?.Nomor_SPK);
+      if (!spk) {
+        throw galat(`${label}: nomor SPK/MAP wajib diisi`);
+      }
+      if (spk.length > 20) {
+        throw galat(`${label}: nomor SPK/MAP maksimal 20 karakter`);
+      }
+      const kunci = `${spk}|${kode}`;
+      if (sudah.has(kunci)) {
+        throw galat(`${label}: bahan ${kode} sudah ada untuk SPK/MAP ${spk}`);
+      }
+      sudah.add(kunci);
+      return { spk, kode, qty };
     })
-    .filter((b) => b.qty > 0); // baris kosong dibuang, seperti LHK Proof
+    .filter(Boolean);
 
   if (bahan.length === 0) {
     throw galat("Minimal satu pemakaian obat harus diisi");
@@ -367,15 +378,36 @@ const ambilStok = async (q, daftarKode, cab, nomor) => {
   return new Map(rows.map((r) => [upper(r.kode), Number(r.stok) || 0]));
 };
 
+// Tiap obat harus milik SPK/MAP yang ada di rujukan (LHK Proof/Cetak), dan
+// tiap SPK/MAP di rujukan wajib punya minimal satu baris obat.
+const pastikanBahanPerSpk = async (q, data) => {
+  const modeProof = data.nomorProof !== "";
+  const detail = modeProof
+    ? await ambilDetailProof(q, data.nomorProof)
+    : await ambilDetailCetak(q, data.nomorCetak);
+  const rujukan = modeProof
+    ? `LHK Proof ${data.nomorProof}`
+    : `LHK Cetak ${data.nomorCetak}`;
+
+  const daftar = new Set(detail.map((d) => norm(d.Nomor_SPK)));
+  const asing = data.bahan.find((b) => !daftar.has(b.spk));
+  if (asing) {
+    throw galat(`SPK/MAP ${asing.spk} tidak ada di ${rujukan}`);
+  }
+  const terisi = new Set(data.bahan.map((b) => b.spk));
+  const kosong = [...daftar].filter((s) => !terisi.has(s));
+  if (kosong.length > 0) {
+    throw galat(
+      `SPK/MAP ${kosong.slice(0, 5).join(", ")}: minimal satu pemakaian obat harus diisi`,
+    );
+  }
+};
+
 // Obat harus di daftar tetap, tunggal di master, jenis OBAT kategori SPANDUK,
 // dan aktif. Obat yang sudah tercatat di LHK ini (sudahAda) tetap boleh walau
 // belakangan dinonaktifkan atau keluar dari daftar. Hasil: baris siap simpan.
 const validasiBahan = async (q, bahan, sudahAda = new Set()) => {
-  const master = await bacaMaster(
-    q,
-    bahan.map((b) => b.kode),
-  );
-
+  const master = await bacaMaster(q, [...new Set(bahan.map((b) => b.kode))]);
   return bahan
     .map((b, i) => {
       const label = `Bahan ${i + 1}`;
@@ -404,12 +436,16 @@ const validasiBahan = async (q, bahan, sudahAda = new Set()) => {
         throw galat(`${label}: bahan ${b.kode} sudah tidak aktif`);
       }
       return {
+        spk: b.spk,
         kode: b.kode,
         qty: b.qty,
         satuan: String(m.brg_satuan ?? "").trim() || null,
       };
     })
-    .sort((a, b) => urutDaftar(a.kode) - urutDaftar(b.kode));
+    .sort(
+      (a, b) =>
+        a.spk.localeCompare(b.spk) || urutDaftar(a.kode) - urutDaftar(b.kode),
+    );
 };
 
 // Hapus lalu isi ulang. Trigger membalik stok saat DELETE dan memotong saat
@@ -420,12 +456,13 @@ const simpanBahan = async (conn, nomor, hasil, potongStok) => {
   await conn.query(`DELETE FROM ${T.bahan} WHERE ltb_lnt_nomor = ?`, [nomor]);
   await conn.query(
     `INSERT INTO ${T.bahan}
-       (ltb_lnt_nomor, ltb_brg_kode, ltb_qty_input, ltb_satuan_input,
-        ltb_qty, ltb_satuan, ltb_nourut, ltb_potong_stok)
+       (ltb_lnt_nomor, ltb_spk_nomor, ltb_brg_kode, ltb_qty_input,
+        ltb_satuan_input, ltb_qty, ltb_satuan, ltb_nourut, ltb_potong_stok)
      VALUES ?`,
     [
       hasil.map((h, i) => [
         nomor,
+        h.spk,
         h.kode,
         h.qty,
         h.satuan ?? "",
@@ -626,7 +663,8 @@ const getLhkTintaById = async (nomor, user) => {
 
   // Nama jatuh ke kode bila master tak ketemu (LHK lama sebelum remap)
   const [bahan] = await db.query(
-    `SELECT b.ltb_brg_kode AS Kode_Bahan,
+    `SELECT b.ltb_spk_nomor AS Nomor_SPK,
+            b.ltb_brg_kode AS Kode_Bahan,
             IFNULL(m.brg_nama, b.ltb_brg_kode) AS Nama_Bahan,
             IFNULL(b.ltb_satuan, m.brg_satuan) AS Satuan,
             b.ltb_qty AS Qty
@@ -634,7 +672,7 @@ const getLhkTintaById = async (nomor, user) => {
      LEFT JOIN ${T.garmenBrg} m
        ON m.brg_kode = b.ltb_brg_kode AND m.brg_jenis = '${JENIS_OBAT}'
      WHERE b.ltb_lnt_nomor = ?
-     ORDER BY b.ltb_nourut`,
+     ORDER BY b.ltb_spk_nomor, b.ltb_nourut`,
     [no],
   );
 
@@ -644,6 +682,7 @@ const getLhkTintaById = async (nomor, user) => {
     Detail,
     Resep_Matriks: modeProof ? await ambilMatriksResep(db, no) : null,
     Bahan: bahan.map((r) => ({
+      Nomor_SPK: upper(r.Nomor_SPK),
       Kode_Bahan: upper(r.Kode_Bahan),
       Nama_Bahan: String(r.Nama_Bahan ?? "").trim(),
       Satuan: r.Satuan,
@@ -956,6 +995,7 @@ const createLhkTinta = async (body, user) => {
     } else {
       await pastikanCetak(conn, data, user, true);
     }
+    await pastikanBahanPerSpk(conn, data);
     const hasil = await validasiBahan(conn, data.bahan);
 
     const nomor = await buatNomor(conn, data.tanggal);
@@ -1035,6 +1075,8 @@ const updateLhkTinta = async (nomor, body, user) => {
     } else {
       await pastikanCetak(conn, data, user, false);
     }
+
+    await pastikanBahanPerSpk(conn, data);
 
     const [ada] = await conn.query(
       `SELECT ltb_brg_kode AS kode, ltb_potong_stok AS potong

@@ -111,6 +111,7 @@ const getDetailLhkTinta = async (tglAwal, tglAkhir, user) => {
             DATE_FORMAT(h.lnt_tanggal, '%Y-%m-%d') AS Tanggal,
             h.lnt_lch_nomor AS Nomor_Cetak,
             h.lnt_lpr_nomor AS Nomor_Proof,
+            b.ltb_spk_nomor AS Nomor_SPK,
             b.ltb_brg_kode AS Kode_Bahan,
             IFNULL(m.brg_nama, b.ltb_brg_kode) AS Nama_Bahan,
             b.ltb_qty AS Qty,

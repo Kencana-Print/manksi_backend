@@ -110,6 +110,63 @@ const getRefPgjTerpakai = async (kecualiBbk = "", kecualiPjt = "") => {
   return bbk;
 };
 
+// BBK/BKK bertanggal sebelum ini disimpan dengan qty 1 (dipaksa sebelum 17 Des
+// 2026) atau qty penuh; jurd_qty-nya tidak bisa dipercaya, jadi dianggap
+// membayar seluruh item.
+const PGJ_QTY_MULAI = "2026-12-17";
+
+// Qty item Pengajuan Dana yang sudah terbayar lewat BBK/BKK (jurd_qty) dan
+// yang diambil Pengajuan Transfer (ptd_pgj_qty). Map "nomor|nourut" ->
+// { qty, bbk: [nomor], pjt: [nomor] }.
+// - Baris PJT belum realisasi milik kecualiPjt tidak dihitung (milik sendiri).
+// - Jurnal BBK hasil realisasi PJT tidak dihitung dari jurnal (qty-nya tidak
+//   tercatat), tetapi dari ptd_pgj_qty barisnya.
+// - Qty 0 (data lama: ptd_pgj_qty = 0, jurd_qty = 0) = seluruh item terambil.
+const getQtyPgjTerbayar = async (
+  conn,
+  { kecualiBbk = "", kecualiPjt = "" } = {},
+) => {
+  const q = conn || db;
+  const hasil = new Map();
+  const ambil = (k) => {
+    if (!hasil.has(k)) hasil.set(k, { qty: 0, bbk: [], pjt: [] });
+    return hasil.get(k);
+  };
+
+  const [pjt] = await q.query(
+    `SELECT ptd_pgj AS k, ptd_nomor AS nomor, ptd_jur_no AS jur, ptd_pgj_qty AS qty
+     FROM finance.tpengajuan_transfer_dtl
+     WHERE ptd_pgj <> '' AND ptd_batal = ''`,
+  );
+  const jurnalPjt = new Set();
+  for (const r of pjt) {
+    if (r.jur) jurnalPjt.add(r.jur);
+    if (r.nomor === String(kecualiPjt || "") && !r.jur) continue;
+    const e = ambil(r.k);
+    e.qty += Number(r.qty) > 0 ? Number(r.qty) : Infinity;
+    if (!e.pjt.includes(r.nomor)) e.pjt.push(r.nomor);
+  }
+
+  const [jur] = await q.query(
+    `SELECT SUBSTRING(i.jurd_ref, 5) AS k, i.jurd_jur_no AS jur,
+            SUM(i.jurd_qty) AS qty, MAX(j.jur_tanggal < ?) AS lama
+     FROM finance.tjurnalitem i
+     JOIN finance.tjurnal j ON j.jur_no = i.jurd_jur_no
+     WHERE i.jurd_trs IN ('BBK', 'BKK') AND i.jurd_ref LIKE 'PGJ|%'
+       AND i.jurd_jur_no <> ?
+     GROUP BY i.jurd_ref, i.jurd_jur_no`,
+    [PGJ_QTY_MULAI, String(kecualiBbk || "")],
+  );
+  for (const r of jur) {
+    if (jurnalPjt.has(r.jur)) continue;
+    const e = ambil(r.k);
+    e.qty +=
+      Number(r.lama) === 1 || !(Number(r.qty) > 0) ? Infinity : Number(r.qty);
+    if (!e.bbk.includes(r.jur)) e.bbk.push(r.jur);
+  }
+  return hasil;
+};
+
 // Kunci disaring regex sebelum di-inline, jadi aman dari injeksi.
 const sqlBukanBbk = (peta, nomorExpr, nourutExpr) => {
   const daftar = [...peta.keys()].filter((k) =>
@@ -812,12 +869,22 @@ const getItemPengajuanDanaBbk = async ({
   );
   if (!rows.length) return [];
 
-  // Item yang sudah dibayar BBK lain disaring di JS (nomor BBK sendiri
-  // dikecualikan, jadi saat edit item miliknya tetap tampil).
-  const terpakai = await getRefPgjTerpakai(bbkNomor);
-  const sisa = rows
-    .filter((r) => !terpakai.has(`${r.pjhNomor}|${r.itemNourut}`))
-    .slice(0, 200);
+  // Qty yang sudah terbayar BBK/BKK atau diambil PJT dikurangkan dari sisa
+  // (nomor BBK sendiri dikecualikan, jadi saat edit item miliknya tetap tampil).
+  // Item hilang dari daftar hanya bila sisanya habis.
+  const terbayar = await getQtyPgjTerbayar(null, { kecualiBbk: bbkNomor });
+  const sisa = [];
+  for (const r of rows) {
+    const t = terbayar.get(`${r.pjhNomor}|${r.itemNourut}`);
+    if (t) {
+      const bersih = (Number(r.qtySisa) || 0) - t.qty;
+      // Item qty 0 (harga belum diketahui) cukup sekali dibayar.
+      if (!(Number(r.qtySisa) > 0) || !(bersih > 0.000001)) continue;
+      r.qtySisa = bersih;
+    }
+    sisa.push(r);
+    if (sisa.length >= 200) break;
+  }
 
   // Nama cost center dicari terpisah (hindari join lintas schema/collation).
   const kodeCc = [...new Set(sisa.map((r) => Number(r.ccKode) || 0))].filter(
@@ -857,14 +924,13 @@ const getItemPengajuanDanaBbk = async ({
   });
 };
 
-// Dipanggil di dalam transaksi BBK / Pengajuan Transfer (conn InnoDB).
-// pjtNomor: baris milik PJT ini sendiri tidak dianggap "ditahan PJT lain".
 const kunciItemPengajuanDanaBbk = async (
   conn,
   items,
   { mulai, bbkNomor = "", pjtNomor = "" },
 ) => {
   const hasil = new Map();
+  const dasar = new Map();
   for (const it of items) {
     const nomor = String(it.nomor).trim();
     const nourut = Number(it.nourut);
@@ -903,29 +969,37 @@ const kunciItemPengajuanDanaBbk = async (
     if (pum.length)
       throw new Error(`Item ${label} sudah dipanggil ke Petty Cash/Uang Muka.`);
 
-    const [lain] = await conn.query(
-      `SELECT jurd_jur_no AS nomor FROM finance.tjurnalitem
-       WHERE jurd_trs IN ('BBK', 'BKK') AND jurd_ref = ? AND jurd_jur_no <> ? LIMIT 1`,
-      [`PGJ|${nomor}|${nourut}`, String(bbkNomor || "")],
-    );
-    if (lain.length)
-      throw new Error(`Item ${label} sudah dibayar lewat ${lain[0].nomor}.`);
-
-    const [pjtLain] = await conn.query(
-      `SELECT ptd_nomor FROM finance.tpengajuan_transfer_dtl
-       WHERE ptd_pgj = ? AND ptd_batal = '' AND ptd_nomor <> ? LIMIT 1`,
-      [`${nomor}|${nourut}`, String(pjtNomor || "")],
-    );
-    if (pjtLain.length)
-      throw new Error(
-        `Item ${label} sudah diajukan di Pengajuan Transfer ${pjtLain[0].ptd_nomor}.`,
-      );
-
-    hasil.set(`${nomor}|${nourut}`, {
+    dasar.set(`${nomor}|${nourut}`, {
+      label,
       nama: String(ok[0].nama).trim(),
       satuan: String(ok[0].satuan || "").trim(),
-      qtySisa: Number(ok[0].qtySisa) || 0,
+      qtyAwal: Number(ok[0].qtySisa) || 0,
     });
+  }
+
+  // Dibaca setelah semua item terkunci supaya dua pembayaran serentak
+  // tidak sama-sama lolos. Sisa = qty item - Petty Cash - BBK/BKK - PJT.
+  const terbayar = await getQtyPgjTerbayar(conn, {
+    kecualiBbk: bbkNomor,
+    kecualiPjt: pjtNomor,
+  });
+  for (const [k, x] of dasar) {
+    const t = terbayar.get(k);
+    let qtySisa = x.qtyAwal;
+    if (t) {
+      qtySisa = x.qtyAwal - t.qty;
+      // Item qty 0 cukup sekali dibayar; item ber-qty habis bila sisa <= 0.
+      if (!(x.qtyAwal > 0) || !(qtySisa > 0.000001)) {
+        if (t.bbk.length)
+          throw new Error(
+            `Item ${x.label} sudah dibayar lewat ${t.bbk.join(", ")}.`,
+          );
+        throw new Error(
+          `Item ${x.label} sudah diajukan di Pengajuan Transfer ${t.pjt.join(", ")}.`,
+        );
+      }
+    }
+    hasil.set(k, { nama: x.nama, satuan: x.satuan, qtySisa });
   }
   return hasil;
 };

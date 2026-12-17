@@ -615,13 +615,26 @@ const validasiPengajuanDanaBbk = async (
     { mulai: PGJ_BBK_MULAI, bbkNomor: nomorSendiri },
   );
 
-  // Nominal boleh diubah (keputusan user). Qty dan satuan mengikuti item
-  // pengajuan (dari server, bukan dari klien); harga satuan = total / qty.
+  // Nominal dan Qty boleh diubah (keputusan user 17 Des 2026): Qty tidak boleh
+  // melebihi sisa item; sisanya tetap bisa dibayar lagi. Satuan dari server;
+  // harga satuan = total / qty. Item ber-qty 0 tetap dibayar sekali (qty 1).
   // jurd_mb harus kosong (trigger stok).
   for (const x of daftar) {
     const d = x.baris;
     const info = dataPgj.get(x.kunci);
-    const qty = info && info.qtySisa > 0 ? info.qtySisa : 1;
+    const sisa = info ? info.qtySisa : 0;
+    let qty = 1;
+    if (sisa > 0) {
+      qty = Number(d.qty);
+      if (!(qty > 0))
+        throw new Error(
+          `Qty item ${x.nomor} no. ${x.nourut} harus lebih dari 0.`,
+        );
+      if (qty - sisa > 0.000001)
+        throw new Error(
+          `Qty item ${x.nomor} no. ${x.nourut} (${qty}) melebihi sisa ${sisa}.`,
+        );
+    }
     const total = Number(d.total) || 0;
     d.pgj = x.kunci;
     d.qty = qty;

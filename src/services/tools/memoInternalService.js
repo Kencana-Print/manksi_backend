@@ -8,7 +8,8 @@ const crypto = require("crypto");
 const BAGIAN_UPLOAD = ["AUDIT", "DIREKSI", "EDP"];
 
 // Folder privat: sengaja di luar folder yang disajikan statis
-const FOLDER = path.join(process.cwd(), "storage", "memo-internal");
+const FOLDER =
+  process.env.MEMO_DIR || path.join(process.cwd(), "storage", "memo-internal");
 
 const gagal = (message, statusCode = 400) =>
   Object.assign(new Error(message), { statusCode });
