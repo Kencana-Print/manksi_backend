@@ -971,11 +971,15 @@ const getNotaDetail = async (
            ROUND(IFNULL((
              SELECT SUM(
                IF(d.recd_harga < 200000,
-                 d.recd_harga * d.recd_qty_terima,
+                 d.recd_harga * d.recd_qty_terima
+                   -- harga per m2: qty roll x luas roll (panjang x lebar master)
+                   * IF(UPPER(TRIM(IFNULL(b.brg_satuan_harga, ''))) = 'M2',
+                        COALESCE(NULLIF(b.brg_panjang * b.brg_lebar, 0), 1), 1),
                  d.recd_harga
                )
              )
              FROM trec_mmt_dtl d
+             LEFT JOIN tbarang_mmt b ON b.brg_kode = d.recd_brg_kode
              WHERE d.recd_rec_nomor = h.rec_nomor
            ), 0) * IFNULL(
            (SELECT IF(p.po_istax = 1,

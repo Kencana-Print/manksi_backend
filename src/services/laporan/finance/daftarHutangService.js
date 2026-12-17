@@ -322,7 +322,7 @@ const getBrowse = async (startDate, endDate) => {
           DATE_FORMAT(h.rec_tanggal, '%Y-%m-%d') AS JatuhTempo,
           h.rec_sup_kode AS SupKode,
           s.sup_nama AS Nama,
-          ROUND(IFNULL((SELECT SUM(IF(d.recd_harga < 200000, d.recd_harga * d.recd_qty_terima, d.recd_harga)) FROM .trec_mmt_dtl d WHERE d.recd_rec_nomor = h.rec_nomor), 0)
+          ROUND(IFNULL((SELECT SUM(IF(d.recd_harga < 200000, d.recd_harga * d.recd_qty_terima * IF(UPPER(TRIM(IFNULL(b.brg_satuan_harga, ''))) = 'M2', COALESCE(NULLIF(b.brg_panjang * b.brg_lebar, 0), 1), 1), d.recd_harga)) FROM .trec_mmt_dtl d LEFT JOIN tbarang_mmt b ON b.brg_kode = d.recd_brg_kode WHERE d.recd_rec_nomor = h.rec_nomor), 0)
             * IFNULL((SELECT IF(p.po_istax = 1,
                  1 + IF(p.po_taxamount > 0 AND p.po_taxamount <= 100, p.po_taxamount, 11) / 100,
                  1)
