@@ -11,6 +11,9 @@ const MINTA_KE_VALID = ["P01", "P02", "P03", "P04", "P05", "HO-"];
 // Cabang yang pilihan "Minta Ke"-nya dibatasi
 const MINTA_KE_BOLEH = { P02: ["P02", "P04"] };
 
+// Cabang yang boleh mengubah (edit) permintaan milik cabang lain
+const CABANG_UBAH_LINTAS = ["P04"];
+
 const normalizeMintaKe = (value, cabang) => {
   let val = String(value || "")
     .trim()
@@ -226,7 +229,8 @@ const getDetailForm = async (nomor, userCabang, { forPrint = false } = {}) => {
     userCabang &&
     header.min_cab !== userCabang &&
     userCabang !== "ALL" &&
-    !userCabang.startsWith("HO")
+    !userCabang.startsWith("HO") &&
+    !CABANG_UBAH_LINTAS.includes(userCabang)
   ) {
     throw new Error("Bukan cabang Anda.");
   }
@@ -276,7 +280,20 @@ const saveData = async (payload, user) => {
       String(now.getMinutes()).padStart(2, "0") +
       ":" +
       String(now.getSeconds()).padStart(2, "0");
-    const { jenis, tanggal, cabang, gudangPeminta, spk, keterangan } = payload;
+    const { jenis, tanggal, gudangPeminta, spk, keterangan } = payload;
+
+    // Edit: cabang dokumen selalu dari database, bukan dari kiriman klien
+    let cabang = payload.cabang;
+    if (isEdit) {
+      const [rowCab] = await conn.query(
+        `SELECT min_cab FROM tgarmenminta_hdr WHERE min_nomor = ? LIMIT 1`,
+        [nomor],
+      );
+      if (rowCab.length === 0) {
+        throw new Error("Data transaksi tidak ditemukan.");
+      }
+      cabang = rowCab[0].min_cab;
+    }
     const mintaKe = normalizeMintaKe(
       payload.mintake ?? payload.min_mintake,
       cabang,
@@ -296,11 +313,14 @@ const saveData = async (payload, user) => {
     let pinInfo = { status: "MINTA", urut: 0 };
 
     // --- 1. Validasi Cabang User ---
+    // Buat baru: wajib cabang sendiri. Ubah: cabang dokumen (dari database)
+    // harus cabang sendiri, kecuali cabang di CABANG_UBAH_LINTAS.
     if (
       userCabang &&
       userCabang !== "ALL" &&
       !userCabang.startsWith("HO") &&
-      cabang !== userCabang
+      cabang !== userCabang &&
+      !(isEdit && CABANG_UBAH_LINTAS.includes(userCabang))
     ) {
       throw new Error(
         "Nomor permintaan tsb bukan cabang anda. Tidak bisa disimpan.",
