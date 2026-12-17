@@ -13,6 +13,7 @@ const lookupRoutes = require("./routes/lookupRoutes");
 
 // ── Dashboard ──
 const dashboardRoutes = require("./routes/dashboard/dashboardRoutes");
+const dashboardDireksiRoutes = require("./routes/dashboard/dashboardDireksiRoutes");
 const aiChatRoutes = require("./routes/aiChat/aiChatRoutes");
 
 // Master Routes
@@ -652,6 +653,7 @@ app.get("/api/proxy-image", async (req, res) => {
 app.use("/api/auth", authRoutes);
 app.use("/api/lookups", lookupRoutes);
 app.use("/api/dashboard", dashboardRoutes);
+app.use("/api/dashboard-direksi", dashboardDireksiRoutes);
 app.use("/api/ai-chat", aiChatRoutes);
 
 app.use("/api/master/bahan/mmt", mmtMasterBahanRoutes);
