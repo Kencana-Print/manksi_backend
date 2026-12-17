@@ -258,6 +258,99 @@ const alasanPoBahanTidakValid = async (po, sup, statusPpn) => {
   return `PO ${po} tidak memiliki baris bahan.`;
 };
 
+// ── PO External MMT (POE) dan PO Jasa MMT (POJ) ──────────────────────
+// Diperlakukan seperti PO Bahan: supplier harus cocok, voucher yang sedang diedit tidak
+// dihitung "sudah dibayar", dan voucher atas BPB milik PO (khusus POE: tbpbpoexternal_hdr)
+// ikut mengurangi sisa supaya PO dan BPB-nya tidak terbayar dobel.
+// Total = nominal PO - DP (tabel dtl2), tidak pernah negatif.
+const KONFIG_PO_MMT = {
+  POE: {
+    hdr: "tpoexternal_hdr",
+    dtl2: "tpoexternal_dtl2",
+    total: "h.poe_total",
+    label: "PO External MMT",
+  },
+  POJ: {
+    hdr: "tpojasa_mmt_hdr",
+    dtl2: "tpojasa_mmt_dtl2",
+    total: "IFNULL(h.poe_total_bersih, h.poe_total)",
+    label: "PO Jasa MMT",
+  },
+};
+
+const getInfoPoMmt = async (
+  tipe,
+  po,
+  sup,
+  { excludeVou = "", cabs = null } = {},
+) => {
+  const k = KONFIG_PO_MMT[tipe];
+  const [[tot]] = await db.query(
+    `SELECT h.poe_nomor AS nomor, h.poe_sup AS sup, h.poe_cab AS cab,
+            DATE_FORMAT(h.poe_tanggal,'%Y-%m-%d') AS tanggal,
+            GREATEST(0, IFNULL(${k.total}, 0) - IFNULL((
+              SELECT SUM(c.poed2_nominal) FROM ${k.dtl2} c
+              WHERE c.poed2_nomor = h.poe_nomor
+            ), 0)) AS total
+     FROM ${k.hdr} h
+     WHERE h.poe_nomor = ?`,
+    [po],
+  );
+  if (!tot) return { error: `${k.label} ${po} tidak ditemukan.` };
+  if (cabs && !cabs.includes(String(tot.cab || "").trim().toUpperCase())) {
+    return { error: `${k.label} ${po} bukan cabang anda.` };
+  }
+  if (String(tot.sup || "").trim() !== String(sup).trim()) {
+    return {
+      error: `${k.label} ${po} milik supplier ${tot.sup}, bukan ${sup}.`,
+    };
+  }
+
+  const [[vou]] = await db.query(
+    `SELECT IFNULL(SUM(v.voud_total), 0) AS sudah
+     FROM tvoucher_dtl v
+     WHERE v.voud_nota = ? AND v.voud_vou_nomor <> ?`,
+    [tot.nomor, excludeVou],
+  );
+  let dibayarBpb = 0;
+  if (tipe === "POE") {
+    const [[bv]] = await db.query(
+      `SELECT IFNULL(SUM(v.voud_total), 0) AS dibayar
+       FROM tbpbpoexternal_hdr b
+       INNER JOIN tvoucher_dtl v ON v.voud_nota = b.bpe_nomor
+       WHERE b.bpe_po = ? AND v.voud_vou_nomor <> ?`,
+      [tot.nomor, excludeVou],
+    );
+    dibayarBpb = Number(bv.dibayar);
+  }
+  return {
+    nomor: tot.nomor,
+    tanggal: tot.tanggal,
+    label: k.label,
+    total: Number(tot.total),
+    sudah: Number(vou.sudah) + dibayarBpb,
+  };
+};
+
+// BPB PO External tidak boleh divoucher bila PO-nya sudah divoucher langsung (POE).
+const cekBpeVsPoe = async (bpe, excludeVou = "", cabs = null) => {
+  const [[r]] = await db.query(
+    `SELECT b.bpe_po AS po, b.bpe_cab AS cab,
+            (SELECT COUNT(*) FROM tvoucher_dtl v
+             WHERE v.voud_nota = b.bpe_po AND v.voud_vou_nomor <> ?) AS n
+     FROM tbpbpoexternal_hdr b WHERE b.bpe_nomor = ?`,
+    [excludeVou, bpe],
+  );
+  if (r && cabs && !cabs.includes(String(r.cab || "").trim().toUpperCase())) {
+    throw new Error(`BPB ${bpe} bukan cabang anda.`);
+  }
+  if (r && Number(r.n) > 0) {
+    throw new Error(
+      `PO ${r.po} sudah divoucher langsung (PO External). BPB ${bpe} tidak bisa divoucher lagi.`,
+    );
+  }
+};
+
 const round2 = (n) => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
 
 // ── Total BPB Non Bahan (BPG) ──
@@ -589,6 +682,7 @@ const getNotaDetail = async (
   statusPpn = 0,
   type = null,
   supKode = "",
+  cabs = null,
 ) => {
   const prefix = kode.substring(0, 3).toUpperCase();
 
@@ -684,6 +778,30 @@ const getNotaDetail = async (
         info.uangMuka > 0
           ? `PO Lain-lain | sudah dikurangi dana belanja ${info.uangMuka.toLocaleString("id-ID")}`
           : "PO Lain-lain",
+      jenis: "",
+      nilai,
+      nilaiMax: nilai,
+      bs: 0,
+      tarif: 0,
+      potongan: 0,
+      total: nilai,
+    };
+  }
+
+  if (resolvedType === "POE" || resolvedType === "POJ" || prefix === "PJM") {
+    if (!supKode) throw new Error("Pilih supplier dahulu.");
+    const tipe = resolvedType === "POE" ? "POE" : "POJ";
+    const info = await getInfoPoMmt(tipe, kode, supKode, { cabs });
+    if (info.error) throw new Error(info.error);
+    const nilai = Math.round((info.total - info.sudah) * 100) / 100;
+    if (nilai <= 0.005) {
+      throw new Error(`PO ${info.nomor} sudah terbayar seluruhnya.`);
+    }
+    return {
+      tipe,
+      nomor: info.nomor,
+      tanggal: info.tanggal,
+      keterangan: info.label,
       jenis: "",
       nilai,
       nilaiMax: nilai,
@@ -877,7 +995,10 @@ const getNotaDetail = async (
     SELECT 'BPE' AS Tipe, h.bpe_nomor AS Nomor,
            DATE_FORMAT(h.bpe_tanggal, '%Y-%m-%d') AS Tanggal,
            IFNULL(h.bpe_spk_nomor, IFNULL(h.bpe_ket, '')) AS Keterangan,
-           IFNULL(poe.poe_total, 0) AS Total,
+           -- proporsi qty BPB terhadap qty PO (satu PO bisa punya beberapa BPB)
+           IFNULL(LEAST(poe.poe_total,
+             ROUND(poe.poe_total * h.bpe_jumlah / NULLIF(poe.poe_jumlah, 0), 2)),
+             IFNULL(poe.poe_total, 0)) AS Total,
            IFNULL((
              SELECT SUM(voud_total) FROM tvoucher_dtl
              WHERE voud_nota = h.bpe_nomor
@@ -913,6 +1034,8 @@ const getNotaDetail = async (
     }
     throw new Error("Nota tidak ditemukan.");
   }
+
+  if (resolvedType === "BPE") await cekBpeVsPoe(row.Nomor, "", cabs);
 
   let nilai = Number(row.Total) - Number(row.SudahDibayar);
   let keterangan = row.Keterangan;
@@ -953,7 +1076,7 @@ const getNotaDetail = async (
 
 // ── Search nota untuk modal bantuan ──────────────────────────────────
 // Delphi F1/F2/F3/F4/F5 pada GridDetail col2
-const searchNota = async (type, supKode, search = "") => {
+const searchNota = async (type, supKode, search = "", cabs = null) => {
   let sql = "";
   const params = [];
   const like = `%${search}%`;
@@ -1013,30 +1136,40 @@ const searchNota = async (type, supKode, search = "") => {
            ORDER BY pojh_tanggal DESC LIMIT 100`;
     params.push(supKode);
     if (search) params.push(like, like);
-  } else if (type === "POE") {
-    // Delphi F4: poe_status='CLOSE'
-    sql = `SELECT poe_nomor AS Nomor, DATE_FORMAT(poe_tanggal,'%Y-%m-%d') AS Tanggal,
-            sup_nama AS Supplier, poe_spk_nomor AS Spk,
-            IFNULL(spk_nama,'') AS NamaSpk
-           FROM tpoexternal_hdr
-           INNER JOIN tsupplier ON sup_kode = poe_sup AND poe_sup = ?
-           LEFT JOIN tspk ON spk_nomor = poe_spk_nomor
-           WHERE poe_status = 'CLOSE'
-             ${search ? "AND (poe_nomor LIKE ? OR sup_nama LIKE ?)" : ""}
-           ORDER BY poe_tanggal DESC LIMIT 100`;
+  } else if (type === "POE" || type === "POJ") {
+    // Hanya PO yang masih punya sisa (sama seperti PO Bahan); semua status boleh
+    const k = KONFIG_PO_MMT[type];
+    sql = `SELECT x.Nomor, x.Tanggal, x.Supplier, x.Spk, x.NamaSpk, x.Sisa
+           FROM (
+             SELECT h.poe_nomor AS Nomor,
+                    DATE_FORMAT(h.poe_tanggal,'%Y-%m-%d') AS Tanggal,
+                    sup_nama AS Supplier, h.poe_spk_nomor AS Spk,
+                    IFNULL(spk_nama,'') AS NamaSpk,
+                    GREATEST(0, IFNULL(${k.total}, 0) - IFNULL((
+                      SELECT SUM(c.poed2_nominal) FROM ${k.dtl2} c
+                      WHERE c.poed2_nomor = h.poe_nomor
+                    ), 0))
+                    - IFNULL((SELECT SUM(v.voud_total) FROM tvoucher_dtl v
+                              WHERE v.voud_nota = h.poe_nomor), 0)
+                    ${
+                      type === "POE"
+                        ? `- IFNULL((SELECT SUM(bv.voud_total)
+                                    FROM tbpbpoexternal_hdr b
+                                    INNER JOIN tvoucher_dtl bv ON bv.voud_nota = b.bpe_nomor
+                                    WHERE b.bpe_po = h.poe_nomor), 0)`
+                        : ""
+                    } AS Sisa
+             FROM ${k.hdr} h
+             INNER JOIN tsupplier ON sup_kode = h.poe_sup AND h.poe_sup = ?
+             LEFT JOIN tspk ON spk_nomor = h.poe_spk_nomor
+             WHERE 1=1
+               ${cabs ? "AND h.poe_cab IN (?)" : ""}
+               ${search ? "AND (h.poe_nomor LIKE ? OR sup_nama LIKE ?)" : ""}
+           ) x
+           WHERE x.Sisa > 0.005
+           ORDER BY x.Tanggal DESC, x.Nomor DESC LIMIT 100`;
     params.push(supKode);
-    if (search) params.push(like, like);
-  } else if (type === "POJ") {
-    sql = `SELECT poe_nomor AS Nomor, DATE_FORMAT(poe_tanggal,'%Y-%m-%d') AS Tanggal,
-            sup_nama AS Supplier, poe_spk_nomor AS Spk,
-            IFNULL(spk_nama,'') AS NamaSpk
-           FROM tpojasa_mmt_hdr
-           INNER JOIN tsupplier ON sup_kode = poe_sup AND poe_sup = ?
-           LEFT JOIN tspk ON spk_nomor = poe_spk_nomor
-           WHERE 1=1
-             ${search ? "AND (poe_nomor LIKE ? OR sup_nama LIKE ?)" : ""}
-           ORDER BY poe_tanggal DESC LIMIT 100`;
-    params.push(supKode);
+    if (cabs) params.push(cabs);
     if (search) params.push(like, like);
   } else if (type === "MMT") {
     // Hanya yang belum closed
@@ -1053,17 +1186,32 @@ const searchNota = async (type, supKode, search = "") => {
     params.push(supKode);
     if (search) params.push(like, like, like);
   } else if (type === "BPE") {
-    sql = `SELECT h.bpe_nomor AS Nomor,
-          DATE_FORMAT(h.bpe_tanggal, '%Y-%m-%d') AS Tanggal,
-          IFNULL(h.bpe_ket, '') AS Keterangan,
-          IFNULL(s.sup_nama, '') AS Supplier,
-          IFNULL(h.bpe_spk_nomor, '') AS Spk
-         FROM tbpbpoexternal_hdr h
-         INNER JOIN tsupplier s ON s.sup_kode = h.bpe_sup
-         WHERE h.bpe_sup = ?
-           ${search ? "AND (h.bpe_nomor LIKE ? OR h.bpe_ket LIKE ? OR s.sup_nama LIKE ?)" : ""}
-         ORDER BY h.bpe_tanggal DESC LIMIT 100`;
+    // Nominal BPB proporsional terhadap qty PO; hanya BPB yang masih punya sisa
+    sql = `SELECT x.Nomor, x.Tanggal, x.Keterangan, x.Supplier, x.Spk, x.Sisa
+           FROM (
+             SELECT h.bpe_nomor AS Nomor,
+                    DATE_FORMAT(h.bpe_tanggal, '%Y-%m-%d') AS Tanggal,
+                    IFNULL(h.bpe_ket, '') AS Keterangan,
+                    IFNULL(s.sup_nama, '') AS Supplier,
+                    IFNULL(h.bpe_spk_nomor, '') AS Spk,
+                    IFNULL(LEAST(poe.poe_total,
+                      ROUND(poe.poe_total * h.bpe_jumlah / NULLIF(poe.poe_jumlah, 0), 2)),
+                      IFNULL(poe.poe_total, 0))
+                    - IFNULL((SELECT SUM(v.voud_total) FROM tvoucher_dtl v
+                              WHERE v.voud_nota = h.bpe_nomor), 0) AS Sisa,
+                    (SELECT COUNT(*) FROM tvoucher_dtl pv
+                     WHERE pv.voud_nota = h.bpe_po) AS VouPo
+             FROM tbpbpoexternal_hdr h
+             INNER JOIN tsupplier s ON s.sup_kode = h.bpe_sup
+             LEFT JOIN tpoexternal_hdr poe ON poe.poe_nomor = h.bpe_po
+             WHERE h.bpe_sup = ?
+               ${cabs ? "AND h.bpe_cab IN (?)" : ""}
+               ${search ? "AND (h.bpe_nomor LIKE ? OR h.bpe_ket LIKE ? OR s.sup_nama LIKE ?)" : ""}
+           ) x
+           WHERE x.Sisa > 0.005 AND x.VouPo = 0
+           ORDER BY x.Tanggal DESC, x.Nomor DESC LIMIT 100`;
     params.push(supKode);
+    if (cabs) params.push(cabs);
     if (search) params.push(like, like, like);
   } else if (type === "POL") {
     sql = `SELECT x.Nomor, x.Tanggal, x.Supplier,
@@ -1547,6 +1695,7 @@ const save = async (payload, userKode) => {
     potongan,
     pin5Status,
     pin5Urut,
+    cabs = null, // diisi controller dari login, bukan dari klien
   } = payload;
 
   // Validasi tutup periode — bypass jika ACC (Delphi: or (xminta5='ACC'))
@@ -1681,6 +1830,37 @@ const save = async (payload, userKode) => {
       );
     }
     d.nomor = info.nomor;
+  }
+
+  // PO External MMT (POE) dan PO Jasa MMT (POJ): aturan sama dengan PO Bahan
+  for (const tipe of ["POE", "POJ"]) {
+    const daftar = detail.filter((d) => d.tipe === tipe && d.nomor);
+    const unik = new Set(daftar.map((d) => String(d.nomor).toUpperCase()));
+    if (unik.size !== daftar.length) {
+      throw new Error(
+        "PO yang sama tidak boleh dipanggil dua kali dalam satu voucher.",
+      );
+    }
+    for (const d of daftar) {
+      const info = await getInfoPoMmt(tipe, d.nomor, supKode, {
+        excludeVou: isEdit ? nomor : "",
+        cabs,
+      });
+      if (info.error) throw new Error(info.error);
+      if (!(Number(d.nilai) > 0)) {
+        throw new Error(`Nilai PO ${info.nomor} harus lebih dari 0.`);
+      }
+      const sisa = info.total - info.sudah;
+      if (Number(d.nilai) > sisa + 0.005) {
+        throw new Error(
+          `Nilai PO ${info.nomor} melebihi sisa. Sisa: ${sisa.toLocaleString("id-ID")}.`,
+        );
+      }
+      d.nomor = info.nomor;
+    }
+  }
+  for (const d of detail.filter((x) => x.tipe === "BPE" && x.nomor)) {
+    await cekBpeVsPoe(d.nomor, isEdit ? nomor : "", cabs);
   }
 
   // PON vs BPG: tidak boleh keduanya di satu voucher, dan tidak boleh bila voucher lain sudah memakai salah satunya

@@ -1,4 +1,5 @@
 const svc = require("../../services/piutang/voucherPembayaranFormService");
+const { cabScope } = require("../../middleware/cabangScope");
 
 const getSupplier = async (req, res) => {
   try {
@@ -26,6 +27,7 @@ const getNotaDetail = async (req, res) => {
       statusPpn ? Number(statusPpn) : 0,
       type || null,
       supKode || "",
+      cabScope(req.user),
     );
     res.json({ success: true, data });
   } catch (err) {
@@ -36,7 +38,7 @@ const getNotaDetail = async (req, res) => {
 const searchNota = async (req, res) => {
   try {
     const { type, supKode, search } = req.query;
-    const data = await svc.searchNota(type, supKode, search);
+    const data = await svc.searchNota(type, supKode, search, cabScope(req.user));
     res.json({ success: true, data });
   } catch (err) {
     res.status(400).json({ success: false, message: err.message });
@@ -83,7 +85,10 @@ const cekStatusRealisasi = async (req, res) => {
 const save = async (req, res) => {
   try {
     const userKode = req.user?.kode || req.user?.user_kode || "";
-    const result = await svc.save({ ...req.body, isEdit: false }, userKode);
+    const result = await svc.save(
+      { ...req.body, isEdit: false, cabs: cabScope(req.user) },
+      userKode,
+    );
     res.json({ success: true, data: result, message: "Berhasil disimpan." });
   } catch (err) {
     res.status(400).json({ success: false, message: err.message });
@@ -93,7 +98,10 @@ const save = async (req, res) => {
 const update = async (req, res) => {
   try {
     const userKode = req.user?.kode || req.user?.user_kode || "";
-    const result = await svc.save({ ...req.body, isEdit: true }, userKode);
+    const result = await svc.save(
+      { ...req.body, isEdit: true, cabs: cabScope(req.user) },
+      userKode,
+    );
     res.json({ success: true, data: result, message: "Berhasil diupdate." });
   } catch (err) {
     res.status(400).json({ success: false, message: err.message });
