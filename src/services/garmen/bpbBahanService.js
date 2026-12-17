@@ -45,7 +45,7 @@ const getBrowse = async (
       IF(h.bpb_po_nomor <> '',
         IFNULL(p.po_keterangan, ""),
         (
-          SELECT CAST(GROUP_CONCAT(DISTINCT IFNULL(IFNULL(k.spk_nama, m.mspk_nama), "") SEPARATOR ", ") AS CHAR)
+          SELECT GROUP_CONCAT(DISTINCT IFNULL(IFNULL(k.spk_nama, m.mspk_nama), "") SEPARATOR ", ")
           FROM tbpb_dtl i
           LEFT JOIN tspk k ON k.spk_nomor = i.bpbd_spk_nomor
           LEFT JOIN tmemospk m ON m.mspk_nomor = i.bpbd_spk_nomor
