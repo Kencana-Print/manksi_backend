@@ -1,5 +1,165 @@
 const db = require("../../config/database");
 
+const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+
+/**
+ * Status bahan per SPK: total realisasi (Net) dibanding MKB, per bahan.
+ * Aturan meniru min_close: realisasi dicocokkan per bahan yang diminta
+ * (promind_kodem), bahan asli yang sudah digantikan substitusi tidak dihitung,
+ * kelebihan satu bahan tidak menutup kekurangan bahan lain.
+ * Hasil: Map spk -> { status, info }
+ */
+const hitungStatusBahanSpk = async (daftarSpk) => {
+  const hasil = new Map();
+  if (daftarSpk.length === 0) return hasil;
+
+  // MKB kadang tersimpan atas nomor SO asal (spk_so_ref)
+  const [refRows] = await db.query(
+    `SELECT spk_nomor, spk_so_ref FROM tspk WHERE spk_nomor IN (?)`,
+    [daftarSpk],
+  );
+  const refPerSpk = new Map(
+    refRows.filter((r) => r.spk_so_ref).map((r) => [r.spk_nomor, r.spk_so_ref]),
+  );
+  const kunciMkb = [...new Set([...daftarSpk, ...refPerSpk.values()])];
+
+  const [[mkbRows], [realRows], [waivedRows]] = await Promise.all([
+    db.query(
+      `SELECT h.mkb_spk_nomor AS Kunci, d.mkbd_bhn_kode AS Kode,
+              SUM(d.mkbd_jumlah) AS Butuh
+       FROM tmkb_hdr h
+       INNER JOIN tmkb_dtl d ON d.mkbd_mkb_nomor = h.mkb_nomor
+       WHERE h.mkb_spk_nomor IN (?)
+       GROUP BY h.mkb_spk_nomor, d.mkbd_bhn_kode`,
+      [kunciMkb],
+    ),
+    db.query(
+      `SELECT h.promin_spk_nomor AS Spk,
+              IF(IFNULL(d.promind_kodem, '') = '', d.promind_bhn_kode, d.promind_kodem) AS Kode,
+              SUM(d.promind_jumlah) AS Realisasi
+       FROM tproduksiminta_hdr h
+       INNER JOIN tproduksiminta_dtl d ON d.promind_promin_nomor = h.promin_nomor
+       WHERE h.promin_spk_nomor IN (?) AND h.promin_aktif = 'Y'
+       GROUP BY h.promin_spk_nomor,
+                IF(IFNULL(d.promind_kodem, '') = '', d.promind_bhn_kode, d.promind_kodem)`,
+      [daftarSpk],
+    ),
+    db.query(
+      `SELECT DISTINCT mh.min_spk_nomor AS Spk, md.mind_substitusi_untuk AS Kode
+       FROM tmintabahan_hdr mh
+       INNER JOIN tmintabahan_dtl md ON md.mind_nomor = mh.min_nomor
+       WHERE mh.min_spk_nomor IN (?) AND IFNULL(md.mind_substitusi_untuk, '') <> ''`,
+      [daftarSpk],
+    ),
+  ]);
+
+  const mkbPerKunci = new Map();
+  for (const m of mkbRows) {
+    if (!mkbPerKunci.has(m.Kunci)) mkbPerKunci.set(m.Kunci, []);
+    mkbPerKunci.get(m.Kunci).push(m);
+  }
+  const realPerSpk = new Map();
+  for (const r of realRows) {
+    if (!realPerSpk.has(r.Spk)) realPerSpk.set(r.Spk, new Map());
+    realPerSpk.get(r.Spk).set(r.Kode, Number(r.Realisasi) || 0);
+  }
+  const waivedPerSpk = new Map();
+  for (const w of waivedRows) {
+    if (!waivedPerSpk.has(w.Spk)) waivedPerSpk.set(w.Spk, new Set());
+    waivedPerSpk.get(w.Spk).add(w.Kode);
+  }
+
+  for (const spk of daftarSpk) {
+    const butuhPerKode = new Map();
+    for (const kunci of [spk, refPerSpk.get(spk)]) {
+      for (const m of mkbPerKunci.get(kunci) ?? []) {
+        butuhPerKode.set(
+          m.Kode,
+          (butuhPerKode.get(m.Kode) || 0) + Number(m.Butuh),
+        );
+      }
+    }
+    const real = realPerSpk.get(spk) ?? new Map();
+    const waived = waivedPerSpk.get(spk) ?? new Set();
+
+    let total = 0;
+    let penuh = 0;
+    let lebih = 0;
+    let adaRealisasi = false;
+    for (const [kode, butuh] of butuhPerKode) {
+      if (waived.has(kode) || round2(butuh) <= 0) continue;
+      total++;
+      const sudah = real.get(kode) || 0;
+      if (sudah > 0) adaRealisasi = true;
+      if (round2(sudah) >= round2(butuh)) {
+        penuh++;
+        if (round2(sudah) > round2(butuh)) lebih++;
+      }
+    }
+
+    let status = "BELUM";
+    if (total === 0) status = "TANPA MKB";
+    else if (penuh === total) status = "CLOSE";
+    else if (adaRealisasi) status = "PROSES";
+
+    let info =
+      total === 0
+        ? "MKB SPK ini tidak ditemukan"
+        : `${penuh}/${total} bahan terpenuhi`;
+    if (lebih > 0) info += `, ${lebih} bahan melebihi MKB`;
+    hasil.set(spk, { status, info });
+  }
+  return hasil;
+};
+
+/**
+ * Babaran per SPK, diambil dari MKB (tmkb_dtl.mkbd_babaran).
+ * Ditampilkan per komponen: "BADAN: 0,25 | LENGAN: 0,1".
+ * MKB bisa tersimpan di nomor SPK atau nomor SO (spk_so_ref).
+ */
+const getBabaranSpk = async (daftarSpk) => {
+  const hasil = new Map();
+  const daftar = [...new Set(daftarSpk.filter(Boolean))];
+  if (daftar.length === 0) return hasil;
+
+  // nomor yang dipakai di tmkb_hdr.mkb_spk_nomor -> nomor SPK di browse
+  const refKeSpk = new Map(daftar.map((s) => [s, s]));
+  const [refRows] = await db.query(
+    `SELECT spk_nomor, IFNULL(spk_so_ref, '') AS so_ref
+     FROM tspk WHERE spk_nomor IN (?)`,
+    [daftar],
+  );
+  refRows.forEach((r) => {
+    if (r.so_ref) refKeSpk.set(r.so_ref, r.spk_nomor);
+  });
+
+  const [rows] = await db.query(
+    `SELECT h.mkb_spk_nomor AS nomor_ref,
+            IFNULL(d.mkbd_komponen, '') AS komponen,
+            d.mkbd_babaran AS babaran
+     FROM tmkb_hdr h
+     INNER JOIN tmkb_dtl d ON d.mkbd_mkb_nomor = h.mkb_nomor
+     WHERE h.mkb_spk_nomor IN (?) AND d.mkbd_babaran > 0
+     ORDER BY h.mkb_spk_nomor, d.mkbd_nourut`,
+    [[...refKeSpk.keys()]],
+  );
+
+  const perSpk = new Map();
+  rows.forEach((r) => {
+    const spk = refKeSpk.get(r.nomor_ref);
+    if (!spk) return;
+    const angka = String(Number(Number(r.babaran).toFixed(4))).replace(
+      ".",
+      ",",
+    );
+    const teks = r.komponen ? `${r.komponen}: ${angka}` : angka;
+    if (!perSpk.has(spk)) perSpk.set(spk, []);
+    if (!perSpk.get(spk).includes(teks)) perSpk.get(spk).push(teks);
+  });
+  perSpk.forEach((arr, spk) => hasil.set(spk, arr.join(" | ")));
+  return hasil;
+};
+
 /**
  * Mendapatkan data utama Browse Realisasi Minta Bahan
  */
@@ -83,7 +243,21 @@ const getBrowse = async (startDate, endDate) => {
     startDate,
     endDate,
   ]);
-  return rows.map((r) => ({ ...r, Aktif: r.Aktif ?? "Y" }));
+  const daftarSpk = [...new Set(rows.map((r) => r.SPK).filter(Boolean))];
+  const statusSpk = await hitungStatusBahanSpk(daftarSpk);
+
+  const babaranMap = await getBabaranSpk(rows.map((r) => r.SPK));
+
+  return rows.map((r) => {
+    const st = statusSpk.get(r.SPK);
+    return {
+      ...r,
+      Aktif: r.Aktif ?? "Y",
+      StatusBahan: st?.status || "",
+      StatusBahanInfo: st?.info || "",
+      Babaran: babaranMap.get(r.SPK) || "",
+    };
+  });
 };
 
 /**

@@ -39,7 +39,15 @@ const getBrowse = async (startDate, endDate) => {
             FROM tmka_hdr a
             INNER JOIN tmka_dtl b ON b.mkbd_nomor = a.mkb_nomor
             WHERE a.mkb_tanggal BETWEEN ? AND ?
-              AND a.mkb_spk_nomor IN (SELECT spk_nomor FROM tspk WHERE spk_close = 0)
+              AND (
+                a.mkb_spk_nomor IN (SELECT spk_nomor FROM tspk WHERE spk_close = 0)
+                OR EXISTS (
+                  SELECT 1 FROM tsalesorder o
+                  WHERE o.so_nomor = CONVERT(a.mkb_spk_nomor USING utf8mb4)
+                    AND o.so_aktif = 'Y' AND o.so_close = 0
+                    AND IFNULL(o.so_spk_ref, '') = ''
+                )
+              )
             GROUP BY b.mkbd_brg_kode, a.mkb_nomor
           ) x
         ) y
@@ -80,7 +88,15 @@ const getDetail = async (kode, startDate, endDate) => {
         FROM tmka_hdr a
         INNER JOIN tmka_dtl b ON b.mkbd_nomor = a.mkb_nomor
         WHERE a.mkb_tanggal BETWEEN ? AND ?
-          AND a.mkb_spk_nomor IN (SELECT spk_nomor FROM tspk WHERE spk_close = 0)
+        AND (
+          a.mkb_spk_nomor IN (SELECT spk_nomor FROM tspk WHERE spk_close = 0)
+          OR EXISTS (
+            SELECT 1 FROM tsalesorder o
+            WHERE o.so_nomor = CONVERT(a.mkb_spk_nomor USING utf8mb4)
+              AND o.so_aktif = 'Y' AND o.so_close = 0
+              AND IFNULL(o.so_spk_ref, '') = ''
+          )
+        )
         GROUP BY b.mkbd_brg_kode, a.mkb_nomor
       ) x
     ) y

@@ -57,6 +57,7 @@ const getExportData = async (gudang = "", canLihatCus = false) => {
     SELECT
       x.Gudang,
       x.Kode,
+      x.Tanggal,
       x.Nama,
       x.Ukuran,
       x.Kain,
@@ -68,6 +69,7 @@ const getExportData = async (gudang = "", canLihatCus = false) => {
       SELECT
         ? AS Gudang,
         b.brg_kode AS Kode,
+        DATE_FORMAT(s.spk_Tanggal, '%d-%m-%Y') AS Tanggal,
         b.brg_name AS Nama,
         b.brg_ukuran AS Ukuran,
         b.brg_kain AS Kain,

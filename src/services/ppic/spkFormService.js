@@ -1,6 +1,7 @@
 const db = require("../../config/database");
 const ExcelJS = require("exceljs");
 const { getResepByKunci } = require("../spanduk/lhk/lhkTintaFormService");
+const { relinkMkaKeSpk } = require("../garmen/mkaFormService");
 
 // ⬅ BARU: format kolom DATE (tanpa jam) ke string lokal YYYY-MM-DD —
 // JANGAN pernah biarkan objek Date mentah dari kolom DATE lolos ke
@@ -1021,6 +1022,7 @@ const saveData = async (payload, user) => {
           [nomor, so_nomor],
         );
       }
+      await relinkMkaKeSpk(conn, so_nomor, nomor);
       // Copy size dari SO (tsalesorder_size ATAU tspk_size, tergantung
       // sumber) sebagai starting point, lalu override dengan dtlSize
       // dari payload kalau user sudah sesuaikan di form
