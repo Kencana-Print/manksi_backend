@@ -1707,16 +1707,14 @@ const validasiPengajuanDana = async (conn, detail) => {
       throw new Error(
         `Nominal item ${x.nomor} no. ${x.nourut} harus lebih dari 0.`,
       );
-    // Qty yang diajukan transfer tidak boleh melebihi sisa item; sisanya tetap
-    // bisa diajukan/dibayar lagi. Item ber-qty 0 disimpan 0 (= seluruh item).
+    // Form Pengajuan Transfer tidak punya input qty: satu baris = seluruh sisa
+    // item (nominal terkunci dari F5). Qty kosong/0 dianggap seluruh sisa,
+    // lalu disimpan sebagai qty nyata supaya BBK/PJT lain menghitung sisa dengan benar.
     const sisa = dataPgj.get(x.kunci)?.qtySisa || 0;
     let qty = 0;
     if (sisa > 0) {
       qty = Number(x.baris.pgjQty);
-      if (!(qty > 0))
-        throw new Error(
-          `Qty item ${x.nomor} no. ${x.nourut} harus lebih dari 0.`,
-        );
+      if (!(qty > 0)) qty = sisa;
       if (qty - sisa > 0.000001)
         throw new Error(
           `Qty item ${x.nomor} no. ${x.nourut} (${qty}) melebihi sisa ${sisa}.`,
