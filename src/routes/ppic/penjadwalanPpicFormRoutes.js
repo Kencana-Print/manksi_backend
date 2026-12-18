@@ -74,5 +74,11 @@ router.get(
   verifyToken,
   controller.getCatatanKonselingKaosan,
 );
+router.post(
+  "/kaosan/close-spk-lama",
+  verifyToken,
+  checkPermission(menuId, "edit"),
+  controller.closeSpkLamaKaosan,
+);
 
 module.exports = router;

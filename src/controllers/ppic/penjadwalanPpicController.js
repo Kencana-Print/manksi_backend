@@ -18,12 +18,14 @@ const getBrowse = async (req, res) => {
 
 const getKaosanBrowse = async (req, res) => {
   try {
-    const { tab, sub, startDate, endDate } = req.query;
+    const { tab, sub, startDate, endDate, page, limit } = req.query;
     const data = await penjadwalanPpicService.getKaosanBrowse({
       tab: tab || "DC",
       sub: sub || "SEMUA",
       startDate: startDate || null,
       endDate: endDate || null,
+      page: page || null,
+      limit: limit || null,
     });
     res.status(200).json({ success: true, data });
   } catch (error) {

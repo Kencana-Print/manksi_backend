@@ -2049,6 +2049,8 @@ const simpanKesepakatan = async (pjwdId, items, userKode, userBagian) => {
 const KAOSAN_CAB = "P04";
 const KAOSAN_DIVISI = 3;
 const KAOSAN_MULAI = "2026-12-07"; // Senin pertama header Kaosan
+const sqlCmoApproved = (alias, prefix) =>
+  `(TRIM(${alias}.${prefix}_cmo) <> '' AND ${alias}.${prefix}_cmo_tanggal IS NOT NULL AND ${alias}.${prefix}_cmo_tanggal <> '0000-00-00 00:00:00')`;
 const PESAN_KAOSAN =
   "Header Komitmen Kirim Kaosan (P04 divisi 3) dibuat otomatis dan dikelola di tampilan Kaosan.";
 
@@ -2149,6 +2151,13 @@ const cariKandidatKaosan = async (tgl1, tgl2, hanyaNomor = null) => {
        AND LEFT(so_divisi, 1) = ?
        AND so_dateline BETWEEN ? AND ? AND so_jumlah > 0
        ${hanyaNomor ? "AND so_nomor = ?" : ""}
+       AND ${sqlCmoApproved("x", "so")}
+       AND NOT EXISTS (
+         SELECT 1 FROM tspk p
+         WHERE p.spk_so_ref = CONVERT(x.so_nomor USING latin1)
+           AND (IFNULL(p.spk_close, 0) = 1
+                OR (p.spk_tanggal_closed IS NOT NULL AND p.spk_tanggal_closed <> '0000-00-00'))
+       )
        AND NOT EXISTS (SELECT 1 FROM tpenjadwalan_ppic_dtl d WHERE d.pjwd_so_nomor = x.so_nomor)
        AND NOT EXISTS (SELECT 1 FROM tpenjadwalan_ppic_so_log l WHERE l.pso_so_nomor = x.so_nomor)`,
     [
@@ -2166,7 +2175,9 @@ const cariKandidatKaosan = async (tgl1, tgl2, hanyaNomor = null) => {
      WHERE LEFT(p.spk_nomor, 4) <> 'SPK-'
        AND EXISTS (SELECT 1 FROM tspk_dc c WHERE c.spkd_nomor = p.spk_nomor)
        AND p.spk_dateline BETWEEN ? AND ? AND p.spk_jumlah > 0
+       AND IFNULL(p.spk_close, 0) = 0
        AND (p.spk_tanggal_closed IS NULL OR p.spk_tanggal_closed = '0000-00-00')
+       AND ${sqlCmoApproved("p", "spk")}
        ${hanyaNomor ? "AND p.spk_nomor = CONVERT(? USING latin1)" : ""}
        AND NOT EXISTS (SELECT 1 FROM tpenjadwalan_ppic_dtl d
                        WHERE d.pjwd_so_nomor = CONVERT(p.spk_nomor USING utf8mb4))
@@ -2257,6 +2268,15 @@ const kkSabtu = (ymd) => {
   return kkGeser(ymd, dow === 0 ? -1 : 6 - dow);
 };
 
+const kkGeserBulan = (ymd, n) => {
+  const [y, m, d] = ymd.split("-").map(Number);
+  const total = y * 12 + (m - 1) + n;
+  const ny = Math.floor(total / 12);
+  const nm = (total % 12) + 1;
+  const maxHari = new Date(Date.UTC(ny, nm, 0)).getUTCDate();
+  return `${ny}-${String(nm).padStart(2, "0")}-${String(Math.min(d, maxHari)).padStart(2, "0")}`;
+};
+
 const kkTanggalValid = (v) => {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(String(v || ""))) return false;
   const d = new Date(`${v}T00:00:00Z`);
@@ -2268,7 +2288,8 @@ const kkTanggalValid = (v) => {
 const kkInfoNomor = async (conn, nomor) => {
   const [[so]] = await conn.query(
     `SELECT so_nomor, so_jumlah, IFNULL(so_close, 0) AS so_close, so_aktif,
-            DATE_FORMAT(so_dateline, '%Y-%m-%d') AS dateline
+            DATE_FORMAT(so_dateline, '%Y-%m-%d') AS dateline,
+            ${sqlCmoApproved("tsalesorder", "so")} AS cmo_ok
      FROM tsalesorder
      WHERE so_nomor = ? AND so_cab = ? AND LEFT(so_divisi, 1) = ?`,
     [nomor, KAOSAN_CAB, String(KAOSAN_DIVISI)],
@@ -2277,7 +2298,9 @@ const kkInfoNomor = async (conn, nomor) => {
   let info = null;
   if (so) {
     const [[spk]] = await conn.query(
-      `SELECT spk_nomor, DATE_FORMAT(spk_tanggal_closed, '%Y-%m-%d') AS closed
+      `SELECT spk_nomor, IFNULL(spk_close, 0) AS spk_close,
+              DATE_FORMAT(spk_tanggal, '%Y-%m-%d') AS tgl_spk,
+              NULLIF(DATE_FORMAT(spk_tanggal_closed, '%Y-%m-%d'), '0000-00-00') AS closed
        FROM tspk WHERE spk_so_ref = CONVERT(? USING latin1)
        ORDER BY spk_nomor LIMIT 1`,
       [nomor],
@@ -2286,15 +2309,22 @@ const kkInfoNomor = async (conn, nomor) => {
       sumber: "SO",
       aktif: so.so_aktif === "Y",
       dateline: so.dateline,
+      tglSpk: spk?.tgl_spk || null,
       pesan: Number(so.so_jumlah) || 0,
       spkRef: spk ? spk.spk_nomor : null,
-      closed: Number(so.so_close) === 1 || !!spk?.closed,
+      closed:
+        Number(so.so_close) === 1 ||
+        Number(spk?.spk_close) === 1 ||
+        !!spk?.closed,
+      cmoApproved: Number(so.cmo_ok) === 1,
     };
   } else {
     const [[p]] = await conn.query(
-      `SELECT spk_nomor, spk_jumlah,
+      `SELECT spk_nomor, spk_jumlah, IFNULL(spk_close, 0) AS spk_close,
+              DATE_FORMAT(spk_tanggal, '%Y-%m-%d') AS tgl_spk,
               DATE_FORMAT(spk_dateline, '%Y-%m-%d') AS dateline,
-              DATE_FORMAT(spk_tanggal_closed, '%Y-%m-%d') AS closed
+              NULLIF(DATE_FORMAT(spk_tanggal_closed, '%Y-%m-%d'), '0000-00-00') AS closed,
+              ${sqlCmoApproved("tspk", "spk")} AS cmo_ok
        FROM tspk
        WHERE spk_nomor = CONVERT(? USING latin1) AND LEFT(spk_nomor, 4) <> 'SPK-'
          AND EXISTS (SELECT 1 FROM tspk_dc c WHERE c.spkd_nomor = tspk.spk_nomor)`,
@@ -2305,9 +2335,11 @@ const kkInfoNomor = async (conn, nomor) => {
       sumber: "SPK",
       aktif: true,
       dateline: p.dateline,
+      tglSpk: p.tgl_spk || null,
       pesan: Number(p.spk_jumlah) || 0,
       spkRef: p.spk_nomor,
-      closed: !!p.closed,
+      closed: Number(p.spk_close) === 1 || !!p.closed,
+      cmoApproved: Number(p.cmo_ok) === 1,
     };
   }
 
@@ -2396,6 +2428,7 @@ const ubahTanggalKaosan = async (jenis, payload, userKode, userBagian) => {
 
     const info = await kkInfoNomor(conn, nomorSo);
     if (!info) throw new Error("SO/SPK tidak ditemukan.");
+    if (!info.cmoApproved) throw new Error("SO/SPK ini belum di-approve CMO.");
     if (!row) {
       const lama =
         info.aktif &&
@@ -2412,12 +2445,20 @@ const ubahTanggalKaosan = async (jenis, payload, userKode, userBagian) => {
     const planLama = row ? row.plan || row.kes : null;
     const reschLama = row ? row.resch : null;
 
-    // Sudah Konseling = tanggal terkunci (tidak ada masa tenggang)
-    let konseling = false;
-    if (row) {
-      konseling = reschLama
-        ? reschLama < hari
-        : !!planLama && planLama < hari && hari > kkSabtu(planLama);
+    // Bypass Konseling: Poin 5 (SPK lama 2025 sisa >= 50) & Poin 7 (SPK 2026 umur > 6 bulan)
+    const bypassSpk2025 =
+      info.sumber === "SPK" &&
+      String(info.tglSpk || "").startsWith("2025-") &&
+      info.sisa >= 50;
+    const bypassSpk2026 =
+      String(info.tglSpk || "").startsWith("2026-") &&
+      info.tglSpk < kkGeserBulan(hari, -6);
+
+    // Lewat Sabtu minggu planning TANPA reschedule tetap di PERLU_RESCHEDULE
+    // (tidak terkunci ke Konseling).
+    let konseling = bypassSpk2025 || bypassSpk2026;
+    if (!konseling && row) {
+      konseling = !!reschLama && reschLama < hari;
       if (!konseling) {
         const [[k]] = await conn.query(
           `SELECT pkn_id FROM tpenjadwalan_ppic_konseling WHERE pkn_so_nomor = ? LIMIT 1`,
@@ -2428,7 +2469,7 @@ const ubahTanggalKaosan = async (jenis, payload, userKode, userBagian) => {
     }
     if (konseling)
       throw new Error(
-        "SO ini sudah masuk Konseling; tanggal tidak dapat diubah lagi.",
+        "SO/SPK ini sudah masuk Konseling; tanggal tidak dapat diubah lagi.",
       );
 
     // Isi pertama atau koreksi?
@@ -2713,6 +2754,80 @@ const getCatatanKonselingKaosan = async (nomor) => {
   return rows;
 };
 
+/**
+ * Close langsung SPK lama Kaosan tahun 2025 (dari spk_tanggal) dengan sisa < 50 pcs.
+ * payload: { nomor, alasan? }
+ */
+const closeSpkLamaKaosan = async (payload, userKode) => {
+  const nomor = String(payload?.nomor || "").trim();
+  const alasan = String(payload?.alasan || "").trim();
+  if (!nomor) throw new Error("Nomor SPK wajib diisi.");
+  if (alasan.length > 500)
+    throw new Error("Alasan close maksimal 500 karakter.");
+  const hari = hariIniJakarta();
+  const userMod = String(userKode || "").slice(0, 10);
+
+  const conn = await db.getConnection();
+  try {
+    await conn.beginTransaction();
+
+    const [[p]] = await conn.query(
+      `SELECT spk_nomor, spk_jumlah,
+              DATE_FORMAT(spk_tanggal, '%Y-%m-%d') AS tgl_spk,
+              IFNULL(spk_close, 0) AS spk_close,
+              NULLIF(DATE_FORMAT(spk_tanggal_closed, '%Y-%m-%d'), '0000-00-00') AS closed,
+              ${sqlCmoApproved("tspk", "spk")} AS cmo_ok
+       FROM tspk
+       WHERE spk_nomor = CONVERT(? USING latin1)
+         AND LEFT(spk_nomor, 4) <> 'SPK-'
+         AND EXISTS (SELECT 1 FROM tspk_dc c WHERE c.spkd_nomor = tspk.spk_nomor)
+       FOR UPDATE`,
+      [nomor],
+    );
+    if (!p) throw new Error("SPK lama Kaosan tidak ditemukan.");
+    if (Number(p.cmo_ok) !== 1)
+      throw new Error("SPK ini belum di-approve CMO.");
+    if (Number(p.spk_close) === 1 || p.closed)
+      throw new Error("SPK ini sudah close.");
+    if (!String(p.tgl_spk || "").startsWith("2025-"))
+      throw new Error("Close cepat ini hanya untuk SPK lama tahun 2025.");
+
+    const [[j]] = await conn.query(
+      `SELECT IFNULL(SUM(td.stbjd_jumlah), 0) AS jadi
+       FROM tstbj_dtl td
+       INNER JOIN tstbj_hdr th ON th.stbj_nomor = td.stbjd_stbj_nomor
+       WHERE th.stbj_gdg_kode = ? AND td.stbjd_spk_nomor = ?`,
+      [KAOSAN_GUDANG_STBJ, p.spk_nomor],
+    );
+    const pesan = Number(p.spk_jumlah) || 0;
+    const jadi = Number(j?.jadi) || 0;
+    const sisa = Math.max(pesan - jadi, 0);
+    if (sisa >= 50)
+      throw new Error(
+        `Sisa SPK masih ${sisa} pcs (>= 50 pcs); masuk ke Monitoring Konseling.`,
+      );
+
+    await conn.query(
+      `UPDATE tspk
+       SET spk_close = 1,
+           spk_tanggal_closed = ?,
+           spk_close_alasan = ?,
+           user_modified = ?,
+           date_modified = NOW()
+       WHERE spk_nomor = CONVERT(? USING latin1)`,
+      [hari, alasan, userMod, p.spk_nomor],
+    );
+
+    await conn.commit();
+    return { nomor: p.spk_nomor, tglClosed: hari, sisa, user: userMod };
+  } catch (e) {
+    await conn.rollback();
+    throw e;
+  } finally {
+    conn.release();
+  }
+};
+
 module.exports = {
   generateNomor,
   getCabangOptions,
@@ -2751,4 +2866,5 @@ module.exports = {
   jalankanSnapshotKonselingKaosan,
   tambahCatatanKonselingKaosan,
   getCatatanKonselingKaosan,
+  closeSpkLamaKaosan,
 };
