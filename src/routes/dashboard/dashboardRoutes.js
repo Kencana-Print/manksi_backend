@@ -94,6 +94,21 @@ router.get("/piutang-dashboard", verifyToken, controller.getPiutangDashboard);
 router.get("/piutang-overdue", verifyToken, controller.getPiutangOverdue);
 router.get("/penerimaan-summary", verifyToken, controller.getPenerimaanSummary);
 router.get(
+  "/rekap-invoice-bulanan",
+  verifyToken,
+  controller.getRekapInvoiceBulanan,
+);
+router.get(
+  "/rekap-spk-belum-invoice",
+  verifyToken,
+  controller.getRekapSpkBelumInvoice,
+);
+router.get(
+  "/total-invoice-keseluruhan",
+  verifyToken,
+  controller.getTotalInvoiceKeseluruhan,
+);
+router.get(
   "/gudang-bahan-dashboard",
   verifyToken,
   controller.getGudangBahanDashboard,

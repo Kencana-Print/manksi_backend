@@ -3330,6 +3330,389 @@ const getPenerimaanSummary = async (user) => {
   };
 };
 
+// ── Rekap Invoice Bulanan (dipisah per perusahaan JA, MD, KP dan per divisi) ──
+const REKAP_INV_PERUSH = ["JA", "MD", "KP"];
+
+const getRekapInvoiceBulanan = async (user, bulan, tahun) => {
+  const bagian = (user.bagian || "").toUpperCase();
+  if (!PIUTANG_ALLOWED.includes(bagian) && !isSuperViewer(user)) return null;
+
+  const now = new Date();
+  const bln = bulan ? Number(bulan) : now.getMonth() + 1;
+  const thn = tahun ? Number(tahun) : now.getFullYear();
+
+  const startDate = `${thn}-${String(bln).padStart(2, "0")}-01`;
+  const endDate = toLocalDateStr(new Date(thn, bln, 0));
+
+  const sql = `
+    SELECT
+      h.inv_perush_kode                        AS Perusahaan,
+      h.inv_nomor                              AS NoInvoice,
+      DATE_FORMAT(h.inv_tanggal, '%d-%m-%Y')   AS TglInv,
+      IFNULL(c.cus_nama, '')                   AS Customer,
+      IFNULL(dtl.SpkList, '-')                 AS Spk,
+      IFNULL(dtl.Divisi, 'LAINNYA')            AS Divisi,
+      IFNULL(dtl.Qty, 0)                       AS Qty,
+      IFNULL(p.debet, 0)                       AS Nominal,
+      -- Sesuaikan kolom DPP/PPN jika di tinv_hdr sudah ada kolom sendiri
+      ROUND(IFNULL(p.debet, 0) / IF(IFNULL(h.inv_ppn, 0) > 0, 1 + (h.inv_ppn / 100), 1), 0) AS Dpp,
+      IFNULL(p.debet, 0) - ROUND(IFNULL(p.debet, 0) / IF(IFNULL(h.inv_ppn, 0) > 0, 1 + (h.inv_ppn / 100), 1), 0) AS Ppn,
+      DATE_FORMAT(sj.TglKirim, '%d-%m-%Y')     AS TglKirim,
+      CASE
+        WHEN p.nota IS NULL THEN '-'
+        WHEN ${PIUTANG_SISA} <= 1000 THEN 'LUNAS'
+        WHEN IFNULL(kr.kredit, 0) > 0 THEN 'SEBAGIAN'
+        ELSE 'BELUM LUNAS'
+      END                                      AS Status
+    FROM tinv_hdr h
+    LEFT JOIN tcustomer c ON c.cus_kode = h.inv_cus_kode
+    LEFT JOIN (
+      SELECT
+        d.invd_inv_nomor,
+        SUM(d.invd_jumlah) AS Qty,
+        GROUP_CONCAT(DISTINCT NULLIF(d.invd_spk_nomor, '') ORDER BY d.invd_spk_nomor SEPARATOR ', ') AS SpkList,
+        MAX(IFNULL(dv.Divisi, 'LAINNYA')) AS Divisi
+      FROM tinv_dtl d
+      LEFT JOIN tspk s ON s.spk_nomor = d.invd_spk_nomor
+      LEFT JOIN tsalesorder so ON so.so_nomor = d.invd_spk_nomor
+      LEFT JOIN tdivisi dv ON dv.kode = COALESCE(NULLIF(s.spk_divisi, ''), NULLIF(so.so_divisi, ''))
+      GROUP BY d.invd_inv_nomor
+    ) dtl ON dtl.invd_inv_nomor = h.inv_nomor
+    LEFT JOIN (
+      SELECT
+        d.invd_inv_nomor,
+        MAX(sjh.sj_tanggal) AS TglKirim
+      FROM tinv_dtl d
+      INNER JOIN tsj_dtl sjd ON sjd.sjd_spk_nomor = d.invd_spk_nomor
+      INNER JOIN tsj_hdr sjh ON sjh.sj_nomor = sjd.sjd_sj_nomor AND sjh.sj_approve <> 2
+      GROUP BY d.invd_inv_nomor
+    ) sj ON sj.invd_inv_nomor = h.inv_nomor
+    LEFT JOIN piutang_debet p ON p.nota = h.inv_nomor AND p.is_writeoff = 0
+    ${PIUTANG_JOINS}
+    WHERE h.inv_status_otomatis = 0
+      AND h.inv_perush_kode IN (?)
+      AND h.inv_tanggal >= ?
+      AND h.inv_tanggal <= ?
+    ORDER BY h.inv_perush_kode ASC, Divisi ASC, h.inv_tanggal ASC, h.inv_nomor ASC
+  `;
+
+  const [rows] = await db.query(sql, [REKAP_INV_PERUSH, startDate, endDate]);
+
+  // Struktur output: { JA: { divisi: { [namaDivisi]: { items, subtotal } }, total }, MD: ..., KP: ... }
+  const grouped = {};
+  for (const kode of REKAP_INV_PERUSH) {
+    grouped[kode] = {
+      perusahaan: kode,
+      divisiList: [],
+      _divMap: {},
+      total: { qty: 0, nominal: 0, dpp: 0, ppn: 0, jumlahInvoice: 0 },
+    };
+  }
+
+  for (const r of rows) {
+    const pKode = r.Perusahaan;
+    if (!grouped[pKode]) continue;
+    const div = r.Divisi || "LAINNYA";
+    const g = grouped[pKode];
+
+    if (!g._divMap[div]) {
+      g._divMap[div] = {
+        divisi: div,
+        items: [],
+        subtotal: { qty: 0, nominal: 0, dpp: 0, ppn: 0, jumlahInvoice: 0 },
+      };
+      g.divisiList.push(g._divMap[div]);
+    }
+
+    const item = {
+      NoInvoice: r.NoInvoice,
+      Customer: r.Customer,
+      Spk: r.Spk,
+      Divisi: div,
+      TglInv: r.TglInv,
+      Qty: Number(r.Qty) || 0,
+      Nominal: Number(r.Nominal) || 0,
+      Dpp: Number(r.Dpp) || 0,
+      Ppn: Number(r.Ppn) || 0,
+      TglKirim: r.TglKirim || "-",
+      Status: r.Status,
+    };
+
+    const d = g._divMap[div];
+    d.items.push(item);
+    d.subtotal.qty += item.Qty;
+    d.subtotal.nominal += item.Nominal;
+    d.subtotal.dpp += item.Dpp;
+    d.subtotal.ppn += item.Ppn;
+    d.subtotal.jumlahInvoice += 1;
+
+    g.total.qty += item.Qty;
+    g.total.nominal += item.Nominal;
+    g.total.dpp += item.Dpp;
+    g.total.ppn += item.Ppn;
+    g.total.jumlahInvoice += 1;
+  }
+
+  const perPerusahaan = REKAP_INV_PERUSH.map((kode) => ({
+    perusahaan: kode,
+    divisiList: grouped[kode].divisiList,
+    total: grouped[kode].total,
+  }));
+
+  return {
+    bulan: bln,
+    tahun: thn,
+    perPerusahaan,
+  };
+};
+
+const getRekapSpkBelumInvoice = async (user, bulan, tahun) => {
+  const bagian = (user.bagian || "").toUpperCase();
+  if (!PIUTANG_ALLOWED.includes(bagian) && !isSuperViewer(user)) return null;
+
+  const now = new Date();
+  const bln = bulan ? Number(bulan) : now.getMonth() + 1;
+  const thn = tahun ? Number(tahun) : now.getFullYear();
+
+  const startDate = `${thn}-${String(bln).padStart(2, "0")}-01`;
+  const endDate = toLocalDateStr(new Date(thn, bln, 0));
+
+  const sql = `
+    SELECT
+      s.perusahaan                                              AS Perusahaan,
+      IFNULL(dv.Divisi, 'LAINNYA')                              AS Divisi,
+      COUNT(DISTINCT s.nomor)                                   AS JmlSpk,
+      ROUND(SUM((s.qty - IFNULL(inv.qty_inv, 0)) * s.harga), 0) AS Nominal
+    FROM (
+      SELECT
+        spk_nomor             AS nomor,
+        spk_perush_kode       AS perusahaan,
+        spk_divisi            AS divisi_kode,
+        IFNULL(spk_jumlah, 0) AS qty,
+        IFNULL(spk_harga, 0)  AS harga
+      FROM tspk
+      WHERE spk_aktif = 'Y'
+        AND spk_close = 0
+        AND spk_perush_kode IN (?)
+        AND spk_tanggal >= ?
+        AND spk_tanggal <= ?
+      UNION ALL
+      SELECT
+        so_nomor             AS nomor,
+        so_perush_kode       AS perusahaan,
+        so_divisi            AS divisi_kode,
+        IFNULL(so_jumlah, 0) AS qty,
+        IFNULL(so_harga, 0)  AS harga
+      FROM tsalesorder
+      WHERE so_aktif = 'Y'
+        AND so_close = 0
+        AND so_perush_kode IN (?)
+        AND so_tanggal >= ?
+        AND so_tanggal <= ?
+    ) s
+    LEFT JOIN tdivisi dv ON dv.kode = s.divisi_kode
+    LEFT JOIN (
+      SELECT
+        d.invd_spk_nomor,
+        SUM(IFNULL(d.invd_jumlah, 0)) AS qty_inv
+      FROM tinv_dtl d
+      INNER JOIN tinv_hdr h
+        ON h.inv_nomor = d.invd_inv_nomor
+        AND h.inv_status_otomatis = 0
+      GROUP BY d.invd_spk_nomor
+    ) inv ON inv.invd_spk_nomor = s.nomor
+    WHERE s.qty > IFNULL(inv.qty_inv, 0)
+    GROUP BY s.perusahaan, IFNULL(dv.Divisi, 'LAINNYA')
+    ORDER BY Divisi ASC, s.perusahaan ASC
+  `;
+
+  const [rows] = await db.query(sql, [
+    REKAP_INV_PERUSH,
+    startDate,
+    endDate,
+    REKAP_INV_PERUSH,
+    startDate,
+    endDate,
+  ]);
+
+  const makeEmptyPerush = () => {
+    const obj = {};
+    for (const kode of REKAP_INV_PERUSH) {
+      obj[kode] = { jmlSpk: 0, nominal: 0 };
+    }
+    return obj;
+  };
+
+  const divMap = new Map();
+  const totalPerPerusahaan = makeEmptyPerush();
+  const grandTotal = { jmlSpk: 0, nominal: 0 };
+
+  for (const r of rows) {
+    const pKode = r.Perusahaan;
+    if (!totalPerPerusahaan[pKode]) continue;
+
+    const div = r.Divisi || "LAINNYA";
+    if (!divMap.has(div)) {
+      divMap.set(div, {
+        divisi: div,
+        perPerusahaan: makeEmptyPerush(),
+      });
+    }
+
+    const jmlSpk = Number(r.JmlSpk) || 0;
+    const nominal = Math.round(Number(r.Nominal) || 0);
+
+    divMap.get(div).perPerusahaan[pKode].jmlSpk += jmlSpk;
+    divMap.get(div).perPerusahaan[pKode].nominal += nominal;
+
+    totalPerPerusahaan[pKode].jmlSpk += jmlSpk;
+    totalPerPerusahaan[pKode].nominal += nominal;
+
+    grandTotal.jmlSpk += jmlSpk;
+    grandTotal.nominal += nominal;
+  }
+
+  return {
+    bulan: bln,
+    tahun: thn,
+    perusahaanList: REKAP_INV_PERUSH,
+    rows: Array.from(divMap.values()),
+    totalPerPerusahaan,
+    grandTotal,
+  };
+};
+
+const REKAP_BULAN_SHORT = [
+  "Jan",
+  "Feb",
+  "Mar",
+  "Apr",
+  "Mei",
+  "Jun",
+  "Jul",
+  "Agu",
+  "Sep",
+  "Okt",
+  "Nov",
+  "Des",
+];
+
+const getTotalInvoiceKeseluruhan = async (user, tahun) => {
+  const bagian = (user.bagian || "").toUpperCase();
+  if (!PIUTANG_ALLOWED.includes(bagian) && !isSuperViewer(user)) return null;
+
+  const now = new Date();
+  const currentYear = now.getFullYear();
+  const currentMonth = now.getMonth() + 1;
+
+  const thn = tahun ? Number(tahun) : currentYear;
+  const maxBulan =
+    thn === currentYear ? currentMonth : thn < currentYear ? 12 : 0;
+
+  if (maxBulan === 0) {
+    return { tahun: thn, maxBulan: 0, months: [] };
+  }
+
+  // Ambil mulai Des tahun sebelumnya agar Jan tetap punya pembanding MoM (SELISIH)
+  const startDate = `${thn - 1}-12-01`;
+  const endDate = toLocalDateStr(new Date(thn, maxBulan, 0));
+
+  const sql = `
+    SELECT
+      b.Periode,
+      COUNT(DISTINCT b.inv_nomor)                       AS JmlInvoice,
+      SUM(IF(b.ppn_rate > 0, b.dpp_val, 0))             AS TotalDpp,
+      SUM(IF(b.ppn_rate > 0, b.nominal - b.dpp_val, 0)) AS TotalPpn,
+      SUM(IF(b.ppn_rate <= 0, b.nominal, 0))            AS TotalNonPpn
+    FROM (
+      SELECT
+        h.inv_nomor,
+        DATE_FORMAT(h.inv_tanggal, '%Y-%m') AS Periode,
+        IFNULL(h.inv_ppn, 0) AS ppn_rate,
+        ROUND(IFNULL(p.debet, 0), 0) AS nominal,
+        ROUND(
+          IFNULL(p.debet, 0) / IF(IFNULL(h.inv_ppn, 0) > 0, 1 + (h.inv_ppn / 100), 1),
+          0
+        ) AS dpp_val
+      FROM tinv_hdr h
+      LEFT JOIN piutang_debet p ON p.nota = h.inv_nomor AND p.is_writeoff = 0
+      WHERE h.inv_status_otomatis = 0
+        AND h.inv_tanggal >= ?
+        AND h.inv_tanggal <= ?
+    ) b
+    GROUP BY b.Periode
+    ORDER BY b.Periode ASC
+  `;
+
+  const [rows] = await db.query(sql, [startDate, endDate]);
+
+  const byPeriod = new Map();
+  for (const r of rows) {
+    const totalDpp = Math.round(Number(r.TotalDpp) || 0);
+    const totalPpn = Math.round(Number(r.TotalPpn) || 0);
+    const totalNonPpn = Math.round(Number(r.TotalNonPpn) || 0);
+    byPeriod.set(r.Periode, {
+      jmlInvoice: Number(r.JmlInvoice) || 0,
+      totalDpp,
+      totalPpn,
+      totalNonPpn,
+      totalTagihan: totalDpp + totalPpn + totalNonPpn,
+    });
+  }
+
+  const prevDec = byPeriod.get(`${thn - 1}-12`) ?? null;
+  const months = [];
+
+  for (let m = 1; m <= maxBulan; m++) {
+    const periode = `${thn}-${String(m).padStart(2, "0")}`;
+    const data = byPeriod.get(periode) ?? {
+      jmlInvoice: 0,
+      totalDpp: 0,
+      totalPpn: 0,
+      totalNonPpn: 0,
+      totalTagihan: 0,
+    };
+
+    const prevTagihan =
+      m === 1
+        ? prevDec
+          ? prevDec.totalTagihan
+          : null
+        : months[m - 2].totalTagihan;
+
+    const selisih =
+      prevTagihan !== null ? data.totalTagihan - prevTagihan : null;
+    const statusSelisih =
+      selisih === null
+        ? null
+        : selisih > 0
+          ? "NAIK"
+          : selisih < 0
+            ? "TURUN"
+            : "TETAP";
+
+    months.push({
+      bulan: m,
+      tahun: thn,
+      periode,
+      label: `${REKAP_BULAN_SHORT[m - 1]}-${String(thn).slice(-2)}`,
+      jmlInvoice: data.jmlInvoice,
+      totalDpp: data.totalDpp,
+      totalPpn: data.totalPpn,
+      totalNonPpn: data.totalNonPpn,
+      totalTagihan: data.totalTagihan,
+      selisih,
+      statusSelisih,
+    });
+  }
+
+  return {
+    tahun: thn,
+    maxBulan,
+    months,
+  };
+};
+
 // ── Dashboard Gudang Bahan ──
 const getGudangBahanDashboard = async (user) => {
   if (!isGudangBahanViewer(user)) return null;
@@ -7982,6 +8365,9 @@ module.exports = {
   getPiutangDashboard,
   getPiutangOverdue,
   getPenerimaanSummary,
+  getRekapInvoiceBulanan,
+  getRekapSpkBelumInvoice,
+  getTotalInvoiceKeseluruhan,
   getGudangBahanDashboard,
   getGudangBahanBuffer,
   getGudangBahanBarcode,
@@ -8128,6 +8514,9 @@ const CACHED = {
   getPiutangDashboard: CACHE_TTL,
   getPiutangOverdue: CACHE_TTL,
   getPenerimaanSummary: CACHE_TTL,
+  getRekapInvoiceBulanan: CACHE_TTL,
+  getRekapSpkBelumInvoice: CACHE_TTL,
+  getTotalInvoiceKeseluruhan: CACHE_TTL,
   getSpkTerkirimBelumTagihSummary: CACHE_TTL,
   getSpkTerkirimBelumTagihList: CACHE_TTL,
 

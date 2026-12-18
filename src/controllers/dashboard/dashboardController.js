@@ -428,6 +428,51 @@ const getPenerimaanSummary = async (req, res) => {
   }
 };
 
+const getRekapInvoiceBulanan = async (req, res) => {
+  try {
+    const { bulan, tahun } = req.query;
+    const data = await service.getRekapInvoiceBulanan(
+      req.user,
+      bulan ? Number(bulan) : undefined,
+      tahun ? Number(tahun) : undefined,
+    );
+    res.status(200).json({
+      success: true,
+      data: data ?? { bulan: null, tahun: null, perPerusahaan: [] },
+    });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+const getRekapSpkBelumInvoice = async (req, res) => {
+  try {
+    const { bulan, tahun } = req.query;
+    const data = await service.getRekapSpkBelumInvoice(req.user, bulan, tahun);
+    return res.json({ success: true, data });
+  } catch (err) {
+    console.error("getRekapSpkBelumInvoice error:", err);
+    return res.status(500).json({
+      success: false,
+      message: "Gagal memuat rekap SPK belum invoice.",
+    });
+  }
+};
+
+const getTotalInvoiceKeseluruhan = async (req, res) => {
+  try {
+    const { tahun } = req.query;
+    const data = await service.getTotalInvoiceKeseluruhan(req.user, tahun);
+    return res.json({ success: true, data });
+  } catch (err) {
+    console.error("getTotalInvoiceKeseluruhan error:", err);
+    return res.status(500).json({
+      success: false,
+      message: "Gagal memuat total invoice keseluruhan.",
+    });
+  }
+};
+
 const getGudangBahanDashboard = async (req, res) => {
   try {
     const data = await service.getGudangBahanDashboard(req.user);
@@ -1456,6 +1501,9 @@ module.exports = {
   getPiutangDashboard,
   getPiutangOverdue,
   getPenerimaanSummary,
+  getRekapInvoiceBulanan,
+  getRekapSpkBelumInvoice,
+  getTotalInvoiceKeseluruhan,
   getGudangBahanDashboard,
   getGudangBahanBuffer,
   getGudangBahanBarcode,
