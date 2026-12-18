@@ -34,16 +34,12 @@ const getBrowseList = async (filters) => {
         IFNULL(h.mkb_nomor, '') AS Nomor,
         s.spk_tanggal      AS Tanggal,
         IFNULL(v.divisi, '') AS Divisi,
-        s.spk_nomor        AS SPK,
-        s.spk_nama         AS NamaSpk,
-        s.spk_jumlah       AS JumlahSPK,
+        IFNULL(o.so_nomor, s.spk_nomor) AS SO,
+        IFNULL(o.so_nama, s.spk_nama)   AS NamaSO,
+        IFNULL(o.so_jumlah, s.spk_jumlah) AS JumlahSPK,
         0                  AS JumlahAksesoris,
         0                  AS JumlahBelumSiap,
         IF(s.spk_close = 0, 'OPEN', 'CLOSE') AS StatusSpk,
-        -- Mode ini tidak menghitung agregasi kesiapan (biar query tetap
-        -- ringan, mengikuti pola Delphi ckTglSpk yang juga tidak menghitung
-        -- ini) — kalau perlu kesiapan akurat di mode ini juga, kasih tahu,
-        -- bisa ditambahkan JOIN agregasi yang sama seperti mode default.
         IF(h.mkb_nomor IS NULL, NULL, 'OPEN') AS StatusMka,
         IFNULL(h.mkb_note, '') AS Keterangan,
         IFNULL(h.user_create, '') AS UserCreate,
@@ -52,6 +48,7 @@ const getBrowseList = async (filters) => {
        FROM tspk s
        LEFT JOIN tdivisi v ON v.kode = s.spk_divisi
        LEFT JOIN tmka_hdr h ON h.mkb_spk_nomor = s.spk_nomor
+       LEFT JOIN tsalesorder o ON o.so_spk_ref = s.spk_nomor
        WHERE s.spk_divisi IN (3, 4, 6)
          AND (s.spk_divisi IN (3, 4) OR h.mkb_nomor IS NOT NULL)
          AND s.spk_aktif = 'Y'
@@ -88,15 +85,12 @@ const getBrowseList = async (filters) => {
           h.mkb_tanggal      AS Tanggal,
           IFNULL(v.divisi, '') AS Divisi,
           h.mkb_spk_nomor    AS SPK,
-          IFNULL(s.spk_nama, IFNULL(o.so_nama, '')) AS NamaSpk,
-          IFNULL(s.spk_jumlah, IFNULL(o.so_jumlah, 0)) AS JumlahSPK,
+          IFNULL(o.so_nomor, h.mkb_spk_nomor) AS SO,
+          IFNULL(o.so_nama, IFNULL(s.spk_nama, '')) AS NamaSO,
+          IFNULL(o.so_jumlah, IFNULL(s.spk_jumlah, 0)) AS JumlahSPK,
           IFNULL(agg.TotalKode, 0)      AS JumlahAksesoris,
           IFNULL(agg.BelumSiapCount, 0) AS JumlahBelumSiap,
-          -- [BARU] Status SPK — SELALU status close produksi, konsisten di
-          -- semua baris (baik RowType MKA maupun SPK)
           IF(IFNULL(s.spk_close, 0) = 0, 'OPEN', 'CLOSE') AS StatusSpk,
-          -- [BARU] Status MKA — status kesiapan aksesoris dari Gudang,
-          -- HANYA relevan untuk baris MKA
           IF(
             IFNULL(agg.TotalKode, 0) > 0 AND IFNULL(agg.BelumSiapCount, 0) = 0,
             'CLOSE', 'OPEN'
@@ -107,7 +101,9 @@ const getBrowseList = async (filters) => {
           'MKA'              AS RowType
         FROM tmka_hdr h
         LEFT JOIN tspk s ON s.spk_nomor = h.mkb_spk_nomor
-        LEFT JOIN tsalesorder o ON o.so_nomor = CONVERT(h.mkb_spk_nomor USING utf8mb4)
+        LEFT JOIN tsalesorder o
+          ON o.so_nomor = CONVERT(h.mkb_spk_nomor USING utf8mb4)
+          OR o.so_spk_ref = h.mkb_spk_nomor
         LEFT JOIN tdivisi v ON v.kode = IFNULL(s.spk_divisi, o.so_divisi)
         LEFT JOIN (
           SELECT
@@ -142,17 +138,19 @@ const getBrowseList = async (filters) => {
           s.spk_tanggal      AS Tanggal,
           IFNULL(v.divisi, '') AS Divisi,
           s.spk_nomor        AS SPK,
-          s.spk_nama         AS NamaSpk,
-          s.spk_jumlah       AS JumlahSPK,
+          IFNULL(o.so_nomor, s.spk_nomor) AS SO,
+          IFNULL(o.so_nama, s.spk_nama)   AS NamaSO,
+          IFNULL(o.so_jumlah, s.spk_jumlah) AS JumlahSPK,
           0                  AS JumlahAksesoris,
           0                  AS JumlahBelumSiap,
           IF(s.spk_close = 0, 'OPEN', 'CLOSE') AS StatusSpk,
-          NULL               AS StatusMka,  -- belum ada MKA, tidak relevan
+          NULL               AS StatusMka,
           s.spk_keterangan   AS Keterangan,
           s.user_create      AS UserCreate,
           s.date_create      AS Created,
           'SPK'              AS RowType
         FROM tspk s
+        LEFT JOIN tsalesorder o ON o.so_spk_ref = s.spk_nomor
         LEFT JOIN tdivisi v ON v.kode = s.spk_divisi
         WHERE s.spk_tanggal >= ? AND s.spk_tanggal < DATE_ADD(?, INTERVAL 1 DAY)
           AND s.spk_aktif = 'Y'
