@@ -10,9 +10,9 @@ const adalahKodeSpanduk = (kode) =>
     .toUpperCase()
     .startsWith("SB");
 
-// Mode harga: PO baru Greige/Bahan/Spanduk diinput dengan harga include PPN.
-// PO lama dan PO Celup tetap input harga DPP (po_harga_inc = 0).
-const JENIS_HARGA_INCLUDE = [1, 3, JENIS_SPANDUK];
+// Mode harga: PO baru Greige/Celup/Bahan/Spanduk diinput dengan harga include PPN.
+// PO lama tetap input harga DPP (po_harga_inc = 0).
+const JENIS_HARGA_INCLUDE = [1, 2, 3, JENIS_SPANDUK];
 
 const bulat = (n, desimal) => {
   const f = 10 ** desimal;
@@ -1140,7 +1140,7 @@ const saveData = async (payload, userKode) => {
               item.gramasi || "",
               item.jumlah || 0,
               item.roll || 0,
-              item.harga || 0,
+              dpp,
               item.spk || "",
               nourut,
             ],
