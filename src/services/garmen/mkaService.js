@@ -332,8 +332,8 @@ const getExportDetail = async (filters) => {
     `SELECT
        z.Nomor,
        z.Tanggal,
-       z.SPK,
-       z.NamaSpk,
+       z.SO,
+       z.NamaSO,
        z.Kode,
        z.NamaAksesoris,
        z.Satuan,
@@ -344,8 +344,8 @@ const getExportDetail = async (filters) => {
        SELECT
          h.mkb_nomor AS Nomor,
          h.mkb_tanggal AS Tanggal,
-         h.mkb_spk_nomor AS SPK,
-         IFNULL(s.spk_nama, '') AS NamaSpk,
+         IFNULL(o.so_nomor, h.mkb_spk_nomor) AS SO,
+         IFNULL(o.so_nama, IFNULL(s.spk_nama, '')) AS NamaSO,
          d.mkbd_brg_kode AS Kode,
          IF(
            IFNULL(b.brg_note, '') = '',
@@ -392,6 +392,9 @@ const getExportDetail = async (filters) => {
          d.mkbd_jumlah AS Jumlah
        FROM tmka_hdr h
        LEFT JOIN tspk s ON s.spk_nomor = h.mkb_spk_nomor
+       LEFT JOIN tsalesorder o
+         ON o.so_nomor = CONVERT(h.mkb_spk_nomor USING utf8mb4)
+         OR o.so_spk_ref = h.mkb_spk_nomor
        LEFT JOIN tmka_dtl d ON d.mkbd_nomor = h.mkb_nomor ${extraJoinWhere}
        LEFT JOIN tgarmen_brg b
          ON b.brg_kode = d.mkbd_brg_kode AND b.brg_jenis = 'ACCESORIES'
