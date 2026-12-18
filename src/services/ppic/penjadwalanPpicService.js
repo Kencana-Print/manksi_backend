@@ -452,12 +452,15 @@ const getKaosanBrowse = async ({
     return (!startDate || tgl >= startDate) && (!endDate || tgl <= endDate);
   };
   const anggota = {
-    SEMUA: (r) => !r.Lama && !r.Closed && dalamPeriode(r),
+    SEMUA: (r) => !r.Lama && dalamPeriode(r),
     BELUM_PLANNING: (r) => !r.Lama && r.Status === "BELUM_PLANNING",
     PERLU_RESCHEDULE: (r) => !r.Lama && r.Status === "PERLU_RESCHEDULE",
     MONITORING_KONSELING: (r) => r.Status === "KONSELING" || r.AdaKonseling,
     MONITORING_PLANNING: (r) =>
-      !r.Lama && (r.Status === "BERJALAN" || r.Status === "PERLU_RESCHEDULE"),
+      !r.Lama &&
+      (r.Status === "BERJALAN" ||
+        r.Status === "PERLU_RESCHEDULE" ||
+        (r.Status === "SELESAI" && !!r.TglPlanning && dalamPeriode(r))),
     SELESAI: (r) => r.Status === "SELESAI" && dalamPeriodeSelesai(r),
     SO_LAMA: (r) => r.Lama && r.Status === "SO_LAMA" && !r.Closed,
   };
@@ -512,6 +515,7 @@ const getKaosanBrowse = async ({
           JumlahItem: 0,
           JumlahBerjalan: 0,
           JumlahPerluReschedule: 0,
+          JumlahSelesai: 0,
           TotalPesan: 0,
           TotalRencana: rekap.totalRencana,
           TotalQtyJadiAwal: rekap.totalQtyJadiAwal,
@@ -531,6 +535,7 @@ const getKaosanBrowse = async ({
       g.JumlahItem += 1;
       if (r.Status === "BERJALAN") g.JumlahBerjalan += 1;
       if (r.Status === "PERLU_RESCHEDULE") g.JumlahPerluReschedule += 1;
+      if (r.Status === "SELESAI") g.JumlahSelesai += 1;
       g.TotalPesan += r.QtyPesan;
       g.TotalQtyJadi += r.QtyJadi;
       g.TotalSisa += r.SisaKurang;
