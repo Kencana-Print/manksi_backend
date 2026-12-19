@@ -2402,13 +2402,15 @@ const ubahTanggalKaosan = async (jenis, payload, userKode, userBagian) => {
     if (pjwdId) {
       [[row]] = await conn.query(
         `SELECT d.pjwd_id, d.pjwd_pjw_nomor, d.pjwd_so_nomor,
+                d.pjwd_rencana AS rencana,
+                IFNULL(d.pjwd_qty_jadi_awal, 0) AS qty_jadi_awal,
                 DATE_FORMAT(d.pjwd_tgl_planning, '%Y-%m-%d') AS plan,
                 DATE_FORMAT(d.pjwd_tgl_reschedule, '%Y-%m-%d') AS resch,
                 DATE_FORMAT(d.pjwd_tgl_kesepakatan, '%Y-%m-%d') AS kes,
                 h.pjw_cab, h.pjw_divisi
-         FROM tpenjadwalan_ppic_dtl d
-         INNER JOIN tpenjadwalan_ppic_hdr h ON h.pjw_nomor = d.pjwd_pjw_nomor
-         WHERE d.pjwd_id = ? FOR UPDATE`,
+        FROM tpenjadwalan_ppic_dtl d
+        INNER JOIN tpenjadwalan_ppic_hdr h ON h.pjw_nomor = d.pjwd_pjw_nomor
+        WHERE d.pjwd_id = ? FOR UPDATE`,
         [pjwdId],
       );
       if (!row) throw new Error("Baris tidak ditemukan.");
@@ -2560,10 +2562,11 @@ const ubahTanggalKaosan = async (jenis, payload, userKode, userBagian) => {
 
     await conn.query(
       `INSERT INTO tpenjadwalan_ppic_kes_log
-         (kes_pjwd_id, kes_so_nomor, kes_sumber, kes_jenis, kes_header_asal,
-          kes_header_tujuan, kes_tgl_lama, kes_tgl_baru, kes_alasan,
-          kes_user, kes_bagian)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        (kes_pjwd_id, kes_so_nomor, kes_sumber, kes_jenis, kes_header_asal,
+        kes_header_tujuan, kes_tgl_lama, kes_tgl_baru, kes_alasan,
+        kes_user, kes_bagian,
+        kes_tgl_planning, kes_rencana, kes_qty_jadi_awal, kes_qty_jadi)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         idBaris,
         nomorSo,
@@ -2576,6 +2579,10 @@ const ubahTanggalKaosan = async (jenis, payload, userKode, userBagian) => {
         alasan || null,
         userKode,
         userBagian || null,
+        planLama || null,
+        row ? Number(row.rencana) || 0 : info.sisa,
+        row ? Number(row.qty_jadi_awal) || 0 : info.jadi,
+        info.jadi,
       ],
     );
 
