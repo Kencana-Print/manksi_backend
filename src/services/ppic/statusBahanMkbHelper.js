@@ -317,6 +317,18 @@ const getStatusBahanByRef = async (refList) => {
   ]);
   const sudahDiminta = new Set(mintaRows.map((r) => r.spk));
 
+  // Estimasi kedatangan = tanggal terjauh di tplanningspk (plan_datang <> 0),
+  // sama dengan yang diinput di form MKB
+  const [planRows] = await db.query(
+    `SELECT plan_spk AS kunci, DATE_FORMAT(MAX(plan_tanggal), '%Y-%m-%d') AS tgl
+     FROM tplanningspk
+     WHERE plan_spk IN (?) AND plan_datang <> 0
+     GROUP BY plan_spk`,
+    [[...semuaKunci]],
+  );
+  const planByKunci = {};
+  for (const r of planRows) planByKunci[r.kunci] = r.tgl;
+
   const result = {};
   for (const ref of refs) {
     const { kunci, spk } = info[ref];
@@ -335,7 +347,12 @@ const getStatusBahanByRef = async (refList) => {
         status =
           soMap[ref]?.so_bahan === "N" ? STATUS_NON_BAHAN : STATUS_BELUM_MKB;
     }
-    result[ref] = { StatusBahan: status };
+    const kMkb = kunci.find((k) => mkbByKunci[k]);
+    result[ref] = {
+      StatusBahan: status,
+      EstimasiKedatangan:
+        status === STATUS_SUDAH_REALISASI ? "" : planByKunci[kMkb] || "",
+    };
   }
   return result;
 };

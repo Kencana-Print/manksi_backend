@@ -1064,7 +1064,9 @@ const getDetail = async (nomor) => {
         rows.map((r) => r.Nomor || r.NomorMap),
       );
       for (const r of rows) {
-        r.StatusBahan = sb[r.Nomor || r.NomorMap]?.StatusBahan || "";
+        const x = sb[r.Nomor || r.NomorMap];
+        r.StatusBahan = x?.StatusBahan || "";
+        r.EstimasiKedatangan = x?.EstimasiKedatangan || "";
       }
     } catch (e) {
       console.error(`Status Bahan Komitmen Kirim ${nomor} gagal:`, e.message);
