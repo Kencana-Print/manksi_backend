@@ -182,6 +182,10 @@ const getMaklonMonitoring = async (startDate, endDate) => {
   return rows;
 };
 
+exports.checkSeaming = checkSeaming;
+exports.checkMataAyam = checkMataAyam;
+exports.checkJahit = checkJahit;
+
 exports.getMonitoringData = async (cbJenisIndex, startDate, endDate) => {
   try {
     // Maklon memakai query tersendiri (bukan tspk), jadi ditangani lebih awal.
