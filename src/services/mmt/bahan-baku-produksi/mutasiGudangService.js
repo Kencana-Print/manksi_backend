@@ -1,5 +1,6 @@
 const pool = require("../../../config/database");
 const { format } = require('date-fns');
+const { jagaPanjangLebar } = require("./stokBarcodeGuard");
 
 
 const throwDbError = (message, error) => { throw new Error(message + ': ' + error.message); };
@@ -74,7 +75,9 @@ exports.saveMutasiGudang = async (data, isUpdate = false, userLogin) => {
 
         // 3. Insert Details & Handle Kartu Stok (tmasterstok)
         if (Details && Details.length > 0) {
-            
+            // Panjang <= sisa roll; lebar mengikuti roll (Details dikoreksi langsung)
+            await jagaPanjangLebar(connection, Details, GudangAsal);
+
             // =========================================================================
             // DUA LEVEL GROUPING (aturan PK tiap tabel beda):
             // - tmutasi_dtl_mmt PK = (mutd_mut_nomor, mutd_brg_kode) → pawn

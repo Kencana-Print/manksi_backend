@@ -173,14 +173,6 @@ const getReport = async (startDate, endDate, gdgKode) => {
 
     LEFT JOIN tjenisbarang jb ON jb.jb_kode = a.brg_jenis
     WHERE a.brg_ktg_kode IN ('BU') and brg_isstok ='1'
-      /* Hanya bahan yang punya saldo/mutasi di gudang terpilih */
-      AND (
-        IFNULL(b.stok_awal_q, 0) <> 0 OR IFNULL(b.stok_awal_m, 0) <> 0
-        OR IFNULL(c.terima_q, 0) <> 0 OR IFNULL(c.terima_m, 0) <> 0
-        OR IFNULL(c.keluar_q, 0) <> 0 OR IFNULL(c.keluar_m, 0) <> 0
-        OR IFNULL(c.retur_q, 0) <> 0 OR IFNULL(c.retur_m, 0) <> 0
-        OR IFNULL(d.stok_akhir_q, 0) <> 0 OR IFNULL(d.stok_akhir_m, 0) <> 0
-      )
     ORDER BY a.brg_nama ASC
   `;
 
@@ -200,7 +192,12 @@ const getReport = async (startDate, endDate, gdgKode) => {
   ];
 
   const [rows] = await pool.query(ssql, params);
-  return rows;
+  // Sisa floating point (mis. -1e-10) tampil "-0" di laporan/Excel: bulatkan, buang -0
+  const bulat = (v) => (typeof v === 'number' ? Math.round(v * 10000) / 10000 + 0 : v);
+  return rows.map((r) => {
+    for (const k of Object.keys(r)) r[k] = bulat(r[k]);
+    return r;
+  });
 };
 
 const getReportDetailByItem = async (startDate, endDate, gdgKode, brgKode) => {
