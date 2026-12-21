@@ -168,14 +168,6 @@ const buildBrowseFilters = (query, actor) => {
     baseParams.push(jenis);
   }
 
-  const keparahan = normUpper(query.keparahan);
-  if (KEPARAHAN_LIST.includes(keparahan)) {
-    baseConds.push(
-      "COALESCE(d.pjsd_keparahan_final, d.pjsd_keparahan_user) = ?",
-    );
-    baseParams.push(keparahan);
-  }
-
   // Filter dropdown bagian hanya berlaku untuk AUDIT, EDP, atau ADMIN
   const bagianFilter = normUpper(query.bagian);
   if (

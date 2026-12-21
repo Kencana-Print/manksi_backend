@@ -268,11 +268,6 @@ const sanitizeDetailPayload = (rawItems) => {
       );
     }
 
-    const keparahanRaw = normUpper(it?.keparahanUser || "NORMAL");
-    const keparahanUser = KEPARAHAN_LIST.includes(keparahanRaw)
-      ? keparahanRaw
-      : "NORMAL";
-
     return {
       id,
       judul,
