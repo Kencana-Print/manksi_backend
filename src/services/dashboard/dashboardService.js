@@ -3332,6 +3332,8 @@ const getPenerimaanSummary = async (user) => {
 
 // ── Rekap Invoice Bulanan (dipisah per perusahaan JA, MD, KP dan per divisi) ──
 const REKAP_INV_PERUSH = ["JA", "MD", "KP"];
+// Rekap Invoice Bulanan mengikuti Excel: ditambah SM. Rekap SPK belum invoice tetap tiga perusahaan.
+const REKAP_INV_PERUSH_BULANAN = [...REKAP_INV_PERUSH, "SM"];
 
 const getRekapInvoiceBulanan = async (user, bulan, tahun) => {
   const bagian = (user.bagian || "").toUpperCase();
@@ -3351,7 +3353,7 @@ const getRekapInvoiceBulanan = async (user, bulan, tahun) => {
       DATE_FORMAT(h.inv_tanggal, '%d-%m-%Y')   AS TglInv,
       IFNULL(c.cus_nama, '')                   AS Customer,
       IFNULL(dtl.SpkList, '-')                 AS Spk,
-      IFNULL(dtl.Divisi, 'LAINNYA')            AS Divisi,
+      COALESCE(IF(FIND_IN_SET(dv.Divisi, dtl.DivisiList) > 0, dv.Divisi, dtl.DivisiDetail), dv.Divisi, 'LAINNYA') AS Divisi,
       IFNULL(dtl.Qty, 0)                       AS Qty,
       IFNULL(p.debet, 0)                       AS Nominal,
       -- Sesuaikan kolom DPP/PPN jika di tinv_hdr sudah ada kolom sendiri
@@ -3366,16 +3368,19 @@ const getRekapInvoiceBulanan = async (user, bulan, tahun) => {
       END                                      AS Status
     FROM tinv_hdr h
     LEFT JOIN tcustomer c ON c.cus_kode = h.inv_cus_kode
+    LEFT JOIN tdivisi dv ON dv.kode = h.inv_divisi
     LEFT JOIN (
       SELECT
         d.invd_inv_nomor,
         SUM(d.invd_jumlah) AS Qty,
         GROUP_CONCAT(DISTINCT NULLIF(d.invd_spk_nomor, '') ORDER BY d.invd_spk_nomor SEPARATOR ', ') AS SpkList,
-        MAX(IFNULL(dv.Divisi, 'LAINNYA')) AS Divisi
+        MAX(COALESCE(dvs.Divisi, dvo.Divisi)) AS DivisiDetail,
+        GROUP_CONCAT(DISTINCT COALESCE(dvs.Divisi, dvo.Divisi)) AS DivisiList
       FROM tinv_dtl d
       LEFT JOIN tspk s ON s.spk_nomor = d.invd_spk_nomor
       LEFT JOIN tsalesorder so ON so.so_nomor = d.invd_spk_nomor
-      LEFT JOIN tdivisi dv ON dv.kode = COALESCE(NULLIF(s.spk_divisi, ''), NULLIF(so.so_divisi, ''))
+      LEFT JOIN tdivisi dvs ON dvs.kode = s.spk_divisi
+      LEFT JOIN tdivisi dvo ON dvo.kode = so.so_divisi
       GROUP BY d.invd_inv_nomor
     ) dtl ON dtl.invd_inv_nomor = h.inv_nomor
     LEFT JOIN (
@@ -3390,17 +3395,23 @@ const getRekapInvoiceBulanan = async (user, bulan, tahun) => {
     LEFT JOIN piutang_debet p ON p.nota = h.inv_nomor AND p.is_writeoff = 0
     ${PIUTANG_JOINS}
     WHERE h.inv_status_otomatis = 0
+      AND h.inv_flag = 0
+      AND IFNULL(p.debet, 0) > 0
       AND h.inv_perush_kode IN (?)
       AND h.inv_tanggal >= ?
       AND h.inv_tanggal <= ?
-    ORDER BY h.inv_perush_kode ASC, Divisi ASC, h.inv_tanggal ASC, h.inv_nomor ASC
+    ORDER BY h.inv_perush_kode ASC, COALESCE(IF(FIND_IN_SET(dv.Divisi, dtl.DivisiList) > 0, dv.Divisi, dtl.DivisiDetail), dv.Divisi, 'LAINNYA') ASC, h.inv_tanggal ASC, h.inv_nomor ASC
   `;
 
-  const [rows] = await db.query(sql, [REKAP_INV_PERUSH, startDate, endDate]);
+  const [rows] = await db.query(sql, [
+    REKAP_INV_PERUSH_BULANAN,
+    startDate,
+    endDate,
+  ]);
 
   // Struktur output: { JA: { divisi: { [namaDivisi]: { items, subtotal } }, total }, MD: ..., KP: ... }
   const grouped = {};
-  for (const kode of REKAP_INV_PERUSH) {
+  for (const kode of REKAP_INV_PERUSH_BULANAN) {
     grouped[kode] = {
       perusahaan: kode,
       divisiList: [],
@@ -3453,7 +3464,7 @@ const getRekapInvoiceBulanan = async (user, bulan, tahun) => {
     g.total.jumlahInvoice += 1;
   }
 
-  const perPerusahaan = REKAP_INV_PERUSH.map((kode) => ({
+  const perPerusahaan = REKAP_INV_PERUSH_BULANAN.map((kode) => ({
     perusahaan: kode,
     divisiList: grouped[kode].divisiList,
     total: grouped[kode].total,
@@ -3493,6 +3504,12 @@ const getRekapSpkBelumInvoice = async (user, bulan, tahun) => {
       FROM tspk
       WHERE spk_aktif = 'Y'
         AND spk_close = 0
+        AND NOT EXISTS (
+          SELECT 1 FROM tsalesorder pso
+          WHERE pso.so_nomor = tspk.spk_so_ref
+            AND pso.so_aktif = 'Y'
+            AND pso.so_close = 0
+        )
         AND spk_perush_kode IN (?)
         AND spk_tanggal >= ?
         AND spk_tanggal <= ?
@@ -3519,6 +3536,7 @@ const getRekapSpkBelumInvoice = async (user, bulan, tahun) => {
       INNER JOIN tinv_hdr h
         ON h.inv_nomor = d.invd_inv_nomor
         AND h.inv_status_otomatis = 0
+        AND h.inv_flag = 0
       GROUP BY d.invd_spk_nomor
     ) inv ON inv.invd_spk_nomor = s.nomor
     WHERE s.qty > IFNULL(inv.qty_inv, 0)
@@ -3637,6 +3655,9 @@ const getTotalInvoiceKeseluruhan = async (user, tahun) => {
       FROM tinv_hdr h
       LEFT JOIN piutang_debet p ON p.nota = h.inv_nomor AND p.is_writeoff = 0
       WHERE h.inv_status_otomatis = 0
+        AND h.inv_flag = 0
+        AND IFNULL(p.debet, 0) > 0
+        AND h.inv_perush_kode IN (?)
         AND h.inv_tanggal >= ?
         AND h.inv_tanggal <= ?
     ) b
@@ -3644,7 +3665,11 @@ const getTotalInvoiceKeseluruhan = async (user, tahun) => {
     ORDER BY b.Periode ASC
   `;
 
-  const [rows] = await db.query(sql, [startDate, endDate]);
+  const [rows] = await db.query(sql, [
+    REKAP_INV_PERUSH_BULANAN,
+    startDate,
+    endDate,
+  ]);
 
   const byPeriod = new Map();
   for (const r of rows) {
