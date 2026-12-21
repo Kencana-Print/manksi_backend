@@ -8,7 +8,7 @@ const KAOSAN_MULAI = "2026-12-07"; // Senin pertama header Kaosan; sebelum ini =
 const KAOSAN_LAMA_DARI = "2025-01-01"; // batas bawah dateline SO/SPK lama
 const KAOSAN_GUDANG_STBJ = "WH003";
 const sqlCmoApproved = (alias, prefix) =>
-  `(TRIM(${alias}.${prefix}_cmo) <> '' AND ${alias}.${prefix}_cmo_tanggal IS NOT NULL AND ${alias}.${prefix}_cmo_tanggal <> '0000-00-00 00:00:00')`;
+  `(NULLIF(TRIM(${alias}.${prefix}_cmo), '') IS NOT NULL)`;
 
 const isHeaderKaosan = (cab, divisi) =>
   cab === KAOSAN_CAB && Number(divisi) === KAOSAN_DIVISI;
@@ -575,16 +575,18 @@ const getKaosanBrowse = async ({
   };
   const anggota = {
     SEMUA: (r) => !r.Lama && dalamPeriode(r),
-    BELUM_PLANNING: (r) => !r.Lama && r.Status === "BELUM_PLANNING",
-    PERLU_RESCHEDULE: (r) => !r.Lama && r.Status === "PERLU_RESCHEDULE",
+    BELUM_PLANNING: (r) =>
+      !r.Lama && r.Status === "BELUM_PLANNING" && dalamPeriode(r),
+    PERLU_RESCHEDULE: (r) =>
+      !r.Lama && r.Status === "PERLU_RESCHEDULE" && dalamPeriode(r),
     MONITORING_KONSELING: (r) => r.Status === "KONSELING" || r.AdaKonseling,
     MONITORING_PLANNING: (r) =>
       !r.Lama &&
+      dalamPeriode(r) &&
       (r.Status === "BERJALAN" ||
         r.Status === "PERLU_RESCHEDULE" ||
-        (((r.Status === "SELESAI" && !!r.TglPlanning) ||
-          r.Status === "DI_RESCHEDULE") &&
-          dalamPeriode(r))),
+        (r.Status === "SELESAI" && !!r.TglPlanning) ||
+        r.Status === "DI_RESCHEDULE"),
     SELESAI: (r) => r.Status === "SELESAI" && dalamPeriodeSelesai(r),
     SO_LAMA: (r) => r.Lama && r.Status === "SO_LAMA" && !r.Closed,
   };
