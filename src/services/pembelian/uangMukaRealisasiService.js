@@ -970,6 +970,9 @@ const saveRealisasiPettyCash = async (pumNomor, payload, user) => {
   const { aksi, tanggal } = payload;
   const sumber = String(payload.sumber || "").trim();
   const bankAtm = String(payload.bank_atm || "").trim();
+  const atmVia = String(payload.atm_via || "")
+    .trim()
+    .toUpperCase();
   if (!["REALISASI", "TOLAK"].includes(aksi))
     throw new Error("Aksi tidak valid.");
 
@@ -1026,7 +1029,17 @@ const saveRealisasiPettyCash = async (pumNomor, payload, user) => {
     if (total <= 0) throw new Error("Nominal pengajuan tidak valid.");
     const tujuan = hdr.pum_laci_tujuan;
     const rekAtm = hdr.pum_rek_atm;
-    const viaBank = atm > 0 && !!bankAtm;
+    if (aksi === "REALISASI" && atm > 0) {
+      if (!["KAS", "BANK"].includes(atmVia))
+        throw new Error(
+          "Pilih sumber bagian ATM: Kas (laci Finance) atau Bank.",
+        );
+      if (atmVia === "BANK" && !bankAtm)
+        throw new Error("Bank sumber untuk bagian ATM wajib dipilih.");
+      if (atmVia === "KAS" && bankAtm)
+        throw new Error("Bagian ATM lewat Kas tidak boleh disertai bank.");
+    }
+    const viaBank = atm > 0 && atmVia === "BANK";
     // Laci sumber dipakai untuk bagian Kas, dan untuk ATM bila tidak lewat bank
     const dariLaci = kas + (atm > 0 && !viaBank ? atm : 0);
     const laci = dariLaci > 0 ? sumber : "";

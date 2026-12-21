@@ -1,5 +1,6 @@
 const db = require("../../config/database");
 const tutupBukuService = require("../../services/tutupBukuService");
+const { hitungStatusMinta } = require("./realisasiBahanService");
 
 // Permintaan cabang spanduk: gudang bahan tetap WH006, tanpa gudang produksi
 const CABANG_SPANDUK = ["P02"];
@@ -685,43 +686,7 @@ const saveData = async (payload, user, isEdit = false) => {
     // Per bahan: realized dibatasi maksimal sejumlah yang diminta
     // (capped), supaya kelebihan realisasi di satu bahan tidak menutupi
     // kekurangan di bahan lain.
-    const [statusRows] = await conn.query(
-      `SELECT
-         SUM(x.minta) AS total_minta,
-         SUM(
-           IF(x.is_waived = 1, x.minta, LEAST(x.realized, x.minta))
-         ) AS total_realized_capped
-       FROM (
-         SELECT
-           md.mind_bhn_kode AS bhn_kode,
-           md.mind_jumlah AS minta,
-           IFNULL((
-             SELECT SUM(pd.promind_jumlah)
-             FROM tproduksiminta_dtl pd
-             INNER JOIN tproduksiminta_hdr ph ON ph.promin_nomor = pd.promind_promin_nomor
-             WHERE ph.promin_minta = md.mind_nomor
-               AND pd.promind_kodem = md.mind_bhn_kode
-           ), 0) AS realized,
-           IF(EXISTS(
-             SELECT 1 FROM tmintabahan_dtl sub
-             WHERE sub.mind_nomor = md.mind_nomor
-               AND sub.mind_substitusi_untuk = md.mind_bhn_kode
-           ), 1, 0) AS is_waived
-         FROM tmintabahan_dtl md
-         WHERE md.mind_nomor = ?
-       ) x`,
-      [payload.noMinta],
-    );
-    const totalMinta = Number(statusRows[0].total_minta) || 0;
-    const totalRealizedCapped =
-      Number(statusRows[0].total_realized_capped) || 0;
-
-    let minCloseStatus = 0;
-    if (totalRealizedCapped >= totalMinta && totalMinta > 0) {
-      minCloseStatus = 1;
-    } else if (totalRealizedCapped > 0) {
-      minCloseStatus = 2;
-    }
+    const minCloseStatus = await hitungStatusMinta(conn, payload.noMinta);
     await conn.query(
       `UPDATE tmintabahan_hdr SET min_close=? WHERE min_nomor=?`,
       [minCloseStatus, payload.noMinta],

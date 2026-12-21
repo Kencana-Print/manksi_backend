@@ -310,6 +310,131 @@ const getBrowseDetail = async (startDate, endDate) => {
   return rows;
 };
 
+// Toleransi MKB (keputusan user 21 Des 2026): permintaan CLOSE bila realisasi
+// minimal 95% dari MKB SPK-nya.
+const TOLERANSI_MKB = 0.05;
+
+// Bahan induk: kode non-spanduk 9 digit = 7 digit induk + 2 digit setting.
+// Kode spanduk (SB) dipakai utuh.
+const indukBahan = (kode) => {
+  const k = String(kode || "");
+  return k.startsWith("SB") ? k : k.substring(0, 7);
+};
+
+/**
+ * Status permintaan bahan (min_close): 0 OPEN, 1 CLOSE, 2 ONPROSES.
+ * Aturan 1: per bahan yang diminta (promind_kodem), dibatasi sebesar yang
+ * diminta, bahan asli yang sudah digantikan substitusi dianggap terpenuhi.
+ * Aturan 2: realisasi permintaan ini (dibatasi MKB per bahan induk, dijumlah
+ * per satuan) minimal 95% dari MKB SPK.
+ * kecualiRealisasi: nomor realisasi yang sedang dihapus (opsional).
+ */
+const hitungStatusMinta = async (conn, noMinta, kecualiRealisasi = "") => {
+  const [[hitung]] = await conn.query(
+    `SELECT
+       SUM(x.minta) AS total_minta,
+       SUM(IF(x.is_waived = 1, x.minta, LEAST(x.realized, x.minta)))
+         AS total_realized_capped
+     FROM (
+       SELECT md.mind_jumlah AS minta,
+         IFNULL((
+           SELECT SUM(pd.promind_jumlah)
+           FROM tproduksiminta_dtl pd
+           INNER JOIN tproduksiminta_hdr ph
+             ON ph.promin_nomor = pd.promind_promin_nomor
+           WHERE ph.promin_minta = md.mind_nomor
+             AND pd.promind_kodem = md.mind_bhn_kode
+             AND pd.promind_promin_nomor <> ?
+         ), 0) AS realized,
+         IF(EXISTS(
+           SELECT 1 FROM tmintabahan_dtl sub
+           WHERE sub.mind_nomor = md.mind_nomor
+             AND sub.mind_substitusi_untuk = md.mind_bhn_kode
+         ), 1, 0) AS is_waived
+       FROM tmintabahan_dtl md
+       WHERE md.mind_nomor = ?
+     ) x`,
+    [kecualiRealisasi, noMinta],
+  );
+  const totalMinta = Number(hitung.total_minta) || 0;
+  const totalCapped = Number(hitung.total_realized_capped) || 0;
+
+  if (totalMinta > 0 && totalCapped >= totalMinta) return 1;
+
+  // Aturan 2: toleransi terhadap MKB
+  const [[mh]] = await conn.query(
+    `SELECT min_spk_nomor FROM tmintabahan_hdr WHERE min_nomor = ?`,
+    [noMinta],
+  );
+  const spk = mh?.min_spk_nomor || "";
+  if (spk) {
+    const [refRows] = await conn.query(
+      `SELECT spk_so_ref FROM tspk WHERE spk_nomor = ?`,
+      [spk],
+    );
+    const kunci = [spk, refRows[0]?.spk_so_ref].filter(Boolean);
+
+    const [[mkbRows], [realRows]] = await Promise.all([
+      conn.query(
+        `SELECT d.mkbd_bhn_kode AS kode, IFNULL(b.Bhn_satuan, '') AS satuan,
+                SUM(d.mkbd_jumlah) AS jumlah
+         FROM tmkb_hdr h
+         INNER JOIN tmkb_dtl d ON d.mkbd_mkb_nomor = h.mkb_nomor
+         LEFT JOIN tbahan b ON b.Bhn_kode = d.mkbd_bhn_kode
+         WHERE h.mkb_spk_nomor IN (?)
+         GROUP BY d.mkbd_bhn_kode, b.Bhn_satuan`,
+        [kunci],
+      ),
+      conn.query(
+        `SELECT x.kode, IFNULL(b.Bhn_satuan, '') AS satuan,
+                SUM(x.jumlah) AS jumlah
+         FROM (
+           SELECT IF(IFNULL(d.promind_kodem, '') = '',
+                     d.promind_bhn_kode, d.promind_kodem) AS kode,
+                  d.promind_jumlah AS jumlah
+           FROM tproduksiminta_hdr h
+           INNER JOIN tproduksiminta_dtl d
+             ON d.promind_promin_nomor = h.promin_nomor
+           WHERE h.promin_minta = ? AND h.promin_aktif = 'Y'
+             AND h.promin_nomor <> ?
+         ) x
+         LEFT JOIN tbahan b ON b.Bhn_kode = x.kode
+         GROUP BY x.kode, b.Bhn_satuan`,
+        [noMinta, kecualiRealisasi],
+      ),
+    ]);
+
+    const perInduk = new Map(); // induk|satuan -> { satuan, butuh, real }
+    const ambil = (kode, satuan) => {
+      const key = `${indukBahan(kode)}|${satuan}`;
+      if (!perInduk.has(key)) perInduk.set(key, { satuan, butuh: 0, real: 0 });
+      return perInduk.get(key);
+    };
+    for (const m of mkbRows)
+      ambil(m.kode, m.satuan).butuh += Number(m.jumlah) || 0;
+    for (const r of realRows)
+      ambil(r.kode, r.satuan).real += Number(r.jumlah) || 0;
+
+    const perSatuan = new Map(); // satuan -> { butuh, capped }
+    for (const v of perInduk.values()) {
+      if (v.butuh <= 0) continue;
+      if (!perSatuan.has(v.satuan))
+        perSatuan.set(v.satuan, { butuh: 0, capped: 0 });
+      const s = perSatuan.get(v.satuan);
+      s.butuh += v.butuh;
+      s.capped += Math.min(v.real, v.butuh);
+    }
+    const cukup =
+      perSatuan.size > 0 &&
+      [...perSatuan.values()].every(
+        (s) => round2(s.capped) >= round2(s.butuh * (1 - TOLERANSI_MKB)),
+      );
+    if (cukup && totalCapped > 0) return 1;
+  }
+
+  return totalCapped > 0 ? 2 : 0;
+};
+
 /**
  * Hapus Data & Kalkulasi Ulang Status Close Minta Bahan
  */
@@ -327,48 +452,9 @@ const deleteData = async (nomor) => {
       throw new Error("Data Realisasi tidak ditemukan.");
     const noMinta = hdrRows[0].promin_minta;
 
-    // 2. Query kalkulasi sisa (Replikasi logika Delphi: tpo vs tbpb)
-    const queryKalkulasi = `
-      SELECT 
-        b.mind_bhn_kode, 
-        b.mind_jumlah,
-        IFNULL((
-          SELECT SUM(d.promind_Jumlah) 
-          FROM tproduksiminta_hdr h 
-          INNER JOIN tproduksiminta_dtl d ON d.promind_promin_Nomor = h.promin_nomor
-          WHERE h.promin_minta = b.mind_nomor 
-            AND d.promind_bhn_kode = b.mind_bhn_kode 
-            AND d.promind_promin_Nomor <> ?
-        ), 0) AS bpb
-      FROM tmintabahan_dtl b
-      WHERE b.mind_nomor = ?
-    `;
-    const [calcRows] = await conn.query(queryKalkulasi, [nomor, noMinta]);
-
-    let tpo = 0;
-    let tbpb = 0;
-
-    calcRows.forEach((r) => {
-      const mindJumlah = parseFloat(r.mind_jumlah) || 0;
-      const bpb = parseFloat(r.bpb) || 0;
-
-      tpo += mindJumlah;
-      if (bpb <= mindJumlah) {
-        tbpb += bpb;
-      } else {
-        tbpb += mindJumlah;
-      }
-    });
-
-    // 3. Tentukan status min_close
-    let minCloseStatus = 0;
-    if (tbpb >= tpo) {
-      minCloseStatus = 1; // Full terpenuhi
-    } else if (tbpb !== 0 && tbpb < tpo) {
-      minCloseStatus = 2; // Parsial
-    } else {
-      minCloseStatus = 0; // Belum terpenuhi sama sekali
-    }
+    // 2. Hitung ulang status (rumus sama dengan simpan realisasi),
+    // realisasi yang sedang dihapus dikecualikan
+    const minCloseStatus = await hitungStatusMinta(conn, noMinta, nomor);
 
     // 4. Eksekusi Update & Delete
     await conn.query(
@@ -445,4 +531,5 @@ module.exports = {
   deleteData,
   ajukanPerubahan,
   hitungBelumRealisasi,
+  hitungStatusMinta,
 };
