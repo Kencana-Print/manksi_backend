@@ -1,5 +1,6 @@
 const pool = require("../../../config/database");
 const { format } = require("date-fns");
+const { jagaPanjangLebar } = require("./stokBarcodeGuard");
 
 const throwDbError = (message, error) => {
   throw new Error(message + ": " + error.message);
@@ -481,6 +482,9 @@ exports.savePermintaanProduksi = async (data, isUpdate = false, userLogin) => {
       }
 
       if (Details && Details.length > 0) {
+        // Panjang <= sisa roll; lebar mengikuti roll (Details dikoreksi langsung)
+        await jagaPanjangLebar(connection, Details, Gudang);
+
         const detailValues = Details.map((d, index) => [
           Nomor,
           d.nourut || index + 1,
