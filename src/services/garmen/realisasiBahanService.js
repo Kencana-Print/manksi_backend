@@ -325,7 +325,8 @@ const adalahBarisSubstitusi = (ket) =>
  * kecualiRealisasi: nomor realisasi yang diabaikan (dipakai saat realisasi dihapus).
  * - Aturan 1 (semua jenis): per bahan diminta dibatasi qty minta; bahan asli yang
  *   digantikan (mind_substitusi_untuk) dianggap terpenuhi.
- * - BARU: aturan 2, total realisasi vs MKB (per bahan induk + satuan), toleransi 5%.
+ * - BARU: aturan 2, total realisasi vs MKB per satuan, toleransi 5%. Realisasi dibatasi
+ *   MKB per bahan induk, kecuali permintaan punya baris Substitusi (total semua kode per satuan).
  * - Selain BARU + ada baris Substitusi: total realisasi semua kode >= total minta
  *   tanpa baris substitusi, per satuan.
  */
@@ -446,14 +447,30 @@ const hitungStatusMinta = async (conn, noMinta, kecualiRealisasi = "") => {
           (realPerInduk.get(key) || 0) + (Number(r.qty) || 0),
         );
       }
-      // realisasi per bahan induk dibatasi MKB-nya, lalu dijumlah per satuan
+      // Ada baris Substitusi: kode pengganti bisa beda induk dari MKB, jadi total realisasi per satuan
+      // dipakai apa adanya. Selain itu realisasi per bahan induk dibatasi MKB-nya, lalu dijumlah per satuan.
+      const adaSubstitusi = mintaRows.some((m) => adalahBarisSubstitusi(m.ket));
+      const realPerSatBaru = new Map();
+      for (const r of realRows) {
+        realPerSatBaru.set(
+          r.sat,
+          (realPerSatBaru.get(r.sat) || 0) + (Number(r.qty) || 0),
+        );
+      }
       const perSatuan = new Map();
       for (const [key, butuh] of mkbPerInduk) {
         const sat = key.split("|")[1];
         const cur = perSatuan.get(sat) || { butuh: 0, capped: 0 };
         cur.butuh += butuh;
-        cur.capped += Math.min(realPerInduk.get(key) || 0, butuh);
+        if (!adaSubstitusi) {
+          cur.capped += Math.min(realPerInduk.get(key) || 0, butuh);
+        }
         perSatuan.set(sat, cur);
+      }
+      if (adaSubstitusi) {
+        for (const [sat, cur] of perSatuan) {
+          cur.capped = realPerSatBaru.get(sat) || 0;
+        }
       }
       const daftar = [...perSatuan.values()].filter((v) => v.butuh > 0);
       if (
