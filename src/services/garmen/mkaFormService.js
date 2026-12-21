@@ -47,8 +47,14 @@ const getMkaTerpakai = async (brgKode, excludeNomor = "") => {
          INNER JOIN tmka_dtl b ON b.mkbd_nomor = a.mkb_nomor
          WHERE (? = '' OR a.mkb_nomor <> ?)
            AND b.mkbd_brg_kode = ?
-           AND a.mkb_spk_nomor IN (
-             SELECT spk_nomor FROM tspk WHERE spk_close = 0
+           AND (
+             a.mkb_spk_nomor IN (SELECT spk_nomor FROM tspk WHERE spk_close = 0)
+             OR EXISTS (
+               SELECT 1 FROM tsalesorder o
+               WHERE o.so_nomor = CONVERT(a.mkb_spk_nomor USING utf8mb4)
+                 AND o.so_aktif = 'Y' AND o.so_close = 0
+                 AND IFNULL(o.so_spk_ref, '') = ''
+             )
            )
          GROUP BY b.mkbd_brg_kode, a.mkb_nomor
        ) x
@@ -69,14 +75,15 @@ const getDetail = async (nomor) => {
             DATE_FORMAT(h.mkb_tanggal, '%Y-%m-%d') AS mkb_tanggal,
             h.mkb_spk_nomor,
             h.mkb_note,
-            s.spk_so_ref AS so_nomor,
-            s.spk_nama,
-            s.spk_jumlah,
-            s.spk_memo,
+            IFNULL(s.spk_so_ref, o.so_nomor) AS so_nomor,
+            IFNULL(s.spk_nama, o.so_nama) AS spk_nama,
+            IFNULL(s.spk_jumlah, o.so_jumlah) AS spk_jumlah,
+            IFNULL(s.spk_memo, o.so_memo) AS spk_memo,
             v.divisi
      FROM tmka_hdr h
      LEFT JOIN tspk s ON s.spk_nomor = h.mkb_spk_nomor
-     LEFT JOIN tdivisi v ON v.kode = s.spk_divisi
+     LEFT JOIN tsalesorder o ON o.so_nomor = CONVERT(h.mkb_spk_nomor USING utf8mb4)
+     LEFT JOIN tdivisi v ON v.kode = IFNULL(s.spk_divisi, o.so_divisi)
      WHERE h.mkb_nomor = ?`,
     [nomor],
   );
@@ -128,6 +135,10 @@ const getDetail = async (nomor) => {
 // ─────────────────────────────────────────────
 const DIVISI_MKA = ["3", "4"];
 
+// Plastik klip packing default MKA Kaosan (divisi 3), kebiasaan manksi lama.
+// Kalau master barangnya diganti, ubah kode ini.
+const KODE_PLASTIK_DEFAULT_KAOSAN = "YB00281879K";
+
 // ─────────────────────────────────────────────
 // resolveSpk — terjemahkan nomor input (SO, MAP, atau SPK) ke satu
 // baris SPK aktif. Aturan: satu SO satu SPK.
@@ -150,9 +161,40 @@ const resolveSpk = async (nomorInput) => {
   );
 
   if (!rows.length) {
+    // Belum ada SPK: MKA boleh disimpan atas nomor SO-nya. Saat PPIC membuat
+    // SPK, MKA dipindah otomatis ke nomor SPK (relinkMkaKeSpk).
+    const [soRows] = await db.query(
+      `SELECT o.so_nomor, o.so_nama, o.so_jumlah, o.so_memo, o.so_cmo,
+              o.so_divisi, o.so_spk_ref, v.divisi
+       FROM tsalesorder o
+       LEFT JOIN tdivisi v ON v.kode = o.so_divisi
+       WHERE o.so_aktif = 'Y' AND o.so_nomor = ?`,
+      [nomor],
+    );
+    if (!soRows.length) {
+      return {
+        error:
+          "SO tidak ditemukan atau tidak aktif. Untuk MAP, SPK harus sudah dibuat PPIC.",
+      };
+    }
+    const so = soRows[0];
+    if (!so.so_cmo) return { error: "SO belum di-approve CMO" };
+    if (so.so_spk_ref) {
+      return {
+        error: `SO ini sudah punya SPK (${so.so_spk_ref}), tetapi SPK-nya tidak aktif atau sudah selesai kirim.`,
+      };
+    }
     return {
-      error:
-        "SPK belum ada untuk nomor ini. Pastikan SO/MAP sudah dibuatkan SPK oleh PPIC.",
+      spk: {
+        spk_nomor: so.so_nomor, // disimpan ke mkb_spk_nomor sampai SPK dibuat
+        spk_nama: so.so_nama,
+        spk_jumlah: so.so_jumlah,
+        spk_memo: so.so_memo || "",
+        spk_so_ref: so.so_nomor,
+        spk_divisi: so.so_divisi,
+        divisi: so.divisi,
+        belumSpk: true,
+      },
     };
   }
 
@@ -333,6 +375,49 @@ const getSpkInfo = async (nomorInput) => {
     prefillDetail.push(templateRow);
   }
 
+  // ── Sumber 3: plastik klip packing default Kaosan (divisi 3) ──
+  if (String(spk.spk_divisi) === "3") {
+    const jumlah = parseFloat(spk.spk_jumlah) || 0;
+    const sudahAda = prefillDetail.some(
+      (d) => d.kode === KODE_PLASTIK_DEFAULT_KAOSAN,
+    );
+    if (jumlah > 0 && !sudahAda) {
+      const [plastikRows] = await db.query(
+        `SELECT b.brg_kode AS kode,
+                IF(b.brg_note = '', b.brg_nama,
+                   CONCAT(b.brg_nama, ' - ', b.brg_note)) AS nama,
+                b.brg_satuan AS satuan,
+                IFNULL((
+                  SELECT SUM(m.mst_stok_in - m.mst_stok_out)
+                  FROM tmasterstok_acc m
+                  WHERE m.mst_aktif = 'Y'
+                    AND m.mst_brg_kode = b.brg_kode
+                ), 0) AS ready
+         FROM tgarmen_brg b
+         WHERE b.brg_kode = ?
+           AND b.brg_jenis = 'ACCESORIES'
+           AND b.brg_aktif = 'Y'`,
+        [KODE_PLASTIK_DEFAULT_KAOSAN],
+      );
+      if (plastikRows.length) {
+        const row = plastikRows[0];
+        const ready = parseFloat(row.ready) || 0;
+        const terpakai = await getMkaTerpakai(row.kode, "");
+        prefillDetail.push({
+          kode: row.kode,
+          nama: row.nama,
+          satuan: row.satuan,
+          pemakaian: 1,
+          jumlah,
+          ready,
+          free: ready - terpakai,
+          po: ready >= jumlah ? 0 : jumlah - ready,
+          keterangan: "",
+        });
+      }
+    }
+  }
+
   return {
     exists: true,
     hasExisting: false,
@@ -343,6 +428,7 @@ const getSpkInfo = async (nomorInput) => {
       spk_jumlah: parseFloat(spk.spk_jumlah) || 0,
       spk_memo: spk.spk_memo,
       divisi: spk.divisi,
+      belum_spk: !!spk.belumSpk,
     },
     prefillDetail,
   };
@@ -543,6 +629,16 @@ const deleteData = async (nomor) => {
   }
 };
 
+// Dipanggil saat SPK dibuat dari SO: MKA yang disimpan atas nomor SO
+// dipindah ke nomor SPK. Tidak ada MKA atas SO itu = tidak melakukan apa pun.
+const relinkMkaKeSpk = async (conn, soNomor, spkNomor) => {
+  if (!soNomor || !spkNomor || soNomor === spkNomor) return;
+  await conn.query(
+    `UPDATE tmka_hdr SET mkb_spk_nomor = ? WHERE mkb_spk_nomor = ?`,
+    [spkNomor, soNomor],
+  );
+};
+
 module.exports = {
   generateNomor,
   getMkaTerpakai,
@@ -552,4 +648,6 @@ module.exports = {
   getAksesorisByKode,
   saveData,
   deleteData,
+  relinkMkaKeSpk,
+  generateNomor,
 };

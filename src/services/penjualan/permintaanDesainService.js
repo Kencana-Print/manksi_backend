@@ -619,7 +619,8 @@ const cariSoMap = async (conn, nomor) => {
 
   const [map] = await conn.query(
     `SELECT mspk_nomor AS nomor, mspk_cab AS cab
-     FROM tmemospk WHERE mspk_nomor = ? AND mspk_aktif = 'Y'`[nomor],
+     FROM tmemospk WHERE mspk_nomor = ? AND mspk_aktif = 'Y'`,
+    [nomor],
   );
   if (map.length)
     return {

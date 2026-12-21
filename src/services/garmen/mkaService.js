@@ -34,16 +34,12 @@ const getBrowseList = async (filters) => {
         IFNULL(h.mkb_nomor, '') AS Nomor,
         s.spk_tanggal      AS Tanggal,
         IFNULL(v.divisi, '') AS Divisi,
-        s.spk_nomor        AS SPK,
-        s.spk_nama         AS NamaSpk,
-        s.spk_jumlah       AS JumlahSPK,
+        IFNULL(o.so_nomor, s.spk_nomor) AS SO,
+        IFNULL(o.so_nama, s.spk_nama)   AS NamaSO,
+        IFNULL(o.so_jumlah, s.spk_jumlah) AS JumlahSPK,
         0                  AS JumlahAksesoris,
         0                  AS JumlahBelumSiap,
         IF(s.spk_close = 0, 'OPEN', 'CLOSE') AS StatusSpk,
-        -- Mode ini tidak menghitung agregasi kesiapan (biar query tetap
-        -- ringan, mengikuti pola Delphi ckTglSpk yang juga tidak menghitung
-        -- ini) — kalau perlu kesiapan akurat di mode ini juga, kasih tahu,
-        -- bisa ditambahkan JOIN agregasi yang sama seperti mode default.
         IF(h.mkb_nomor IS NULL, NULL, 'OPEN') AS StatusMka,
         IFNULL(h.mkb_note, '') AS Keterangan,
         IFNULL(h.user_create, '') AS UserCreate,
@@ -52,6 +48,7 @@ const getBrowseList = async (filters) => {
        FROM tspk s
        LEFT JOIN tdivisi v ON v.kode = s.spk_divisi
        LEFT JOIN tmka_hdr h ON h.mkb_spk_nomor = s.spk_nomor
+       LEFT JOIN tsalesorder o ON o.so_spk_ref = s.spk_nomor
        WHERE s.spk_divisi IN (3, 4, 6)
          AND (s.spk_divisi IN (3, 4) OR h.mkb_nomor IS NOT NULL)
          AND s.spk_aktif = 'Y'
@@ -88,15 +85,12 @@ const getBrowseList = async (filters) => {
           h.mkb_tanggal      AS Tanggal,
           IFNULL(v.divisi, '') AS Divisi,
           h.mkb_spk_nomor    AS SPK,
-          IFNULL(s.spk_nama, '') AS NamaSpk,
-          IFNULL(s.spk_jumlah, 0) AS JumlahSPK,
+          IFNULL(o.so_nomor, h.mkb_spk_nomor) AS SO,
+          IFNULL(o.so_nama, IFNULL(s.spk_nama, '')) AS NamaSO,
+          IFNULL(o.so_jumlah, IFNULL(s.spk_jumlah, 0)) AS JumlahSPK,
           IFNULL(agg.TotalKode, 0)      AS JumlahAksesoris,
           IFNULL(agg.BelumSiapCount, 0) AS JumlahBelumSiap,
-          -- [BARU] Status SPK — SELALU status close produksi, konsisten di
-          -- semua baris (baik RowType MKA maupun SPK)
           IF(IFNULL(s.spk_close, 0) = 0, 'OPEN', 'CLOSE') AS StatusSpk,
-          -- [BARU] Status MKA — status kesiapan aksesoris dari Gudang,
-          -- HANYA relevan untuk baris MKA
           IF(
             IFNULL(agg.TotalKode, 0) > 0 AND IFNULL(agg.BelumSiapCount, 0) = 0,
             'CLOSE', 'OPEN'
@@ -107,24 +101,33 @@ const getBrowseList = async (filters) => {
           'MKA'              AS RowType
         FROM tmka_hdr h
         LEFT JOIN tspk s ON s.spk_nomor = h.mkb_spk_nomor
-        LEFT JOIN tdivisi v ON v.kode = s.spk_divisi
+        LEFT JOIN tsalesorder o
+          ON o.so_nomor = CONVERT(h.mkb_spk_nomor USING utf8mb4)
+          OR o.so_spk_ref = h.mkb_spk_nomor
+        LEFT JOIN tdivisi v ON v.kode = IFNULL(s.spk_divisi, o.so_divisi)
         LEFT JOIN (
           SELECT
             g.Nomor,
             COUNT(*) AS TotalKode,
             SUM(CASE WHEN g.TotalDiminta > IFNULL(r.TotalRealisasi, 0) THEN 1 ELSE 0 END) AS BelumSiapCount
           FROM (
-            SELECT dd.mkbd_nomor AS Nomor, dd.mkbd_brg_kode AS Kode, SUM(dd.mkbd_jumlah) AS TotalDiminta
-            FROM tmka_dtl dd
-            GROUP BY dd.mkbd_nomor, dd.mkbd_brg_kode
+            SELECT dd.mkbd_nomor AS Nomor, hh.mkb_spk_nomor AS SpkNomor,
+                   dd.mkbd_brg_kode AS Kode, SUM(dd.mkbd_jumlah) AS TotalDiminta
+            FROM tmka_hdr hh
+            INNER JOIN tmka_dtl dd ON dd.mkbd_nomor = hh.mkb_nomor
+            WHERE hh.mkb_tanggal >= ? AND hh.mkb_tanggal < DATE_ADD(?, INTERVAL 1 DAY)
+            GROUP BY dd.mkbd_nomor, hh.mkb_spk_nomor, dd.mkbd_brg_kode
           ) g
-          LEFT JOIN tmka_hdr hh ON hh.mkb_nomor = g.Nomor
           LEFT JOIN (
             SELECT j.re_spk_nomor AS SpkNomor, i.red_brg_kode AS Kode, SUM(i.red_jumlah) AS TotalRealisasi
             FROM tgarmenrealisasi_hdr j
             INNER JOIN tgarmenrealisasi_dtl i ON i.red_nomor = j.re_nomor
+            WHERE j.re_spk_nomor IN (
+              SELECT hx.mkb_spk_nomor FROM tmka_hdr hx
+              WHERE hx.mkb_tanggal >= ? AND hx.mkb_tanggal < DATE_ADD(?, INTERVAL 1 DAY)
+            )
             GROUP BY j.re_spk_nomor, i.red_brg_kode
-          ) r ON r.SpkNomor = hh.mkb_spk_nomor AND r.Kode = g.Kode
+          ) r ON r.SpkNomor = g.SpkNomor AND r.Kode = g.Kode
           GROUP BY g.Nomor
         ) agg ON agg.Nomor = h.mkb_nomor
         WHERE h.mkb_tanggal >= ? AND h.mkb_tanggal < DATE_ADD(?, INTERVAL 1 DAY)
@@ -135,17 +138,19 @@ const getBrowseList = async (filters) => {
           s.spk_tanggal      AS Tanggal,
           IFNULL(v.divisi, '') AS Divisi,
           s.spk_nomor        AS SPK,
-          s.spk_nama         AS NamaSpk,
-          s.spk_jumlah       AS JumlahSPK,
+          IFNULL(o.so_nomor, s.spk_nomor) AS SO,
+          IFNULL(o.so_nama, s.spk_nama)   AS NamaSO,
+          IFNULL(o.so_jumlah, s.spk_jumlah) AS JumlahSPK,
           0                  AS JumlahAksesoris,
           0                  AS JumlahBelumSiap,
           IF(s.spk_close = 0, 'OPEN', 'CLOSE') AS StatusSpk,
-          NULL               AS StatusMka,  -- belum ada MKA, tidak relevan
+          NULL               AS StatusMka,
           s.spk_keterangan   AS Keterangan,
           s.user_create      AS UserCreate,
           s.date_create      AS Created,
           'SPK'              AS RowType
         FROM tspk s
+        LEFT JOIN tsalesorder o ON o.so_spk_ref = s.spk_nomor
         LEFT JOIN tdivisi v ON v.kode = s.spk_divisi
         WHERE s.spk_tanggal >= ? AND s.spk_tanggal < DATE_ADD(?, INTERVAL 1 DAY)
           AND s.spk_aktif = 'Y'
@@ -154,7 +159,7 @@ const getBrowseList = async (filters) => {
           ${extraWhereSPK}
      ) z
      ORDER BY z.Tanggal ASC, z.Nomor ASC`,
-    [...paramsMKA, ...paramsSPK],
+    [startDate, endDate, startDate, endDate, ...paramsMKA, ...paramsSPK],
   );
   return rows;
 };
@@ -203,8 +208,14 @@ const getDetail = async (nomor) => {
                ), 0) AS realisasi
              FROM tmka_hdr a
              INNER JOIN tmka_dtl c ON c.mkbd_nomor = a.mkb_nomor
-             WHERE a.mkb_spk_nomor IN (
-               SELECT spk_nomor FROM tspk WHERE spk_close = 0
+             WHERE (
+               a.mkb_spk_nomor IN (SELECT spk_nomor FROM tspk WHERE spk_close = 0)
+               OR EXISTS (
+                 SELECT 1 FROM tsalesorder o
+                 WHERE o.so_nomor = CONVERT(a.mkb_spk_nomor USING utf8mb4)
+                   AND o.so_aktif = 'Y' AND o.so_close = 0
+                   AND IFNULL(o.so_spk_ref, '') = ''
+               )
              )
              GROUP BY a.mkb_nomor, c.mkbd_brg_kode
            ) x
@@ -321,8 +332,8 @@ const getExportDetail = async (filters) => {
     `SELECT
        z.Nomor,
        z.Tanggal,
-       z.SPK,
-       z.NamaSpk,
+       z.SO,
+       z.NamaSO,
        z.Kode,
        z.NamaAksesoris,
        z.Satuan,
@@ -333,8 +344,8 @@ const getExportDetail = async (filters) => {
        SELECT
          h.mkb_nomor AS Nomor,
          h.mkb_tanggal AS Tanggal,
-         h.mkb_spk_nomor AS SPK,
-         IFNULL(s.spk_nama, '') AS NamaSpk,
+         IFNULL(o.so_nomor, h.mkb_spk_nomor) AS SO,
+         IFNULL(o.so_nama, IFNULL(s.spk_nama, '')) AS NamaSO,
          d.mkbd_brg_kode AS Kode,
          IF(
            IFNULL(b.brg_note, '') = '',
@@ -363,8 +374,14 @@ const getExportDetail = async (filters) => {
                ), 0) AS realisasi
              FROM tmka_hdr a
              INNER JOIN tmka_dtl c ON c.mkbd_nomor = a.mkb_nomor
-             WHERE a.mkb_spk_nomor IN (
-               SELECT spk_nomor FROM tspk WHERE spk_close = 0
+             WHERE (
+               a.mkb_spk_nomor IN (SELECT spk_nomor FROM tspk WHERE spk_close = 0)
+               OR EXISTS (
+                 SELECT 1 FROM tsalesorder o
+                 WHERE o.so_nomor = CONVERT(a.mkb_spk_nomor USING utf8mb4)
+                   AND o.so_aktif = 'Y' AND o.so_close = 0
+                   AND IFNULL(o.so_spk_ref, '') = ''
+               )
              )
              GROUP BY a.mkb_nomor, c.mkbd_brg_kode
            ) x
@@ -375,6 +392,9 @@ const getExportDetail = async (filters) => {
          d.mkbd_jumlah AS Jumlah
        FROM tmka_hdr h
        LEFT JOIN tspk s ON s.spk_nomor = h.mkb_spk_nomor
+       LEFT JOIN tsalesorder o
+         ON o.so_nomor = CONVERT(h.mkb_spk_nomor USING utf8mb4)
+         OR o.so_spk_ref = h.mkb_spk_nomor
        LEFT JOIN tmka_dtl d ON d.mkbd_nomor = h.mkb_nomor ${extraJoinWhere}
        LEFT JOIN tgarmen_brg b
          ON b.brg_kode = d.mkbd_brg_kode AND b.brg_jenis = 'ACCESORIES'

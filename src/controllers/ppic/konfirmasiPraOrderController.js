@@ -2,9 +2,9 @@ const konfirmasiPraOrderService = require("../../services/ppic/konfirmasiPraOrde
 
 const getBrowse = async (req, res) => {
   try {
-    const { startDate, endDate, divisi, status } = req.query;
+    const { startDate, endDate, divisi, status, workshop } = req.query;
     const data = await konfirmasiPraOrderService.getBrowse(
-      { startDate, endDate, divisi, status },
+      { startDate, endDate, divisi, status, workshop },
       req.user,
     );
     res.json({ success: true, data });

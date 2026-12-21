@@ -375,6 +375,7 @@ const laporanSpandukMonitoringLipatRoutes = require("./routes/laporan/spanduk/mo
 const laporanSpandukMonitoringCuiringRoutes = require("./routes/laporan/spanduk/monitoringCuiringRoutes");
 const laporanSpandukMonitoringHapusPlangkanRoutes = require("./routes/laporan/spanduk/monitoringHapusPlangkanRoutes");
 const laporanSpandukMonitoringAfdrukRoutes = require("./routes/laporan/spanduk/monitoringAfdrukRoutes");
+const laporanSpandukMonitoringPemakaianObatRoutes = require("./routes/laporan/spanduk/monitoringPemakaianObatRoutes");
 const laporanSpandukMonitoringKoliRoutes = require("./routes/laporan/spanduk/monitoringKoliRoutes");
 const laporanSpandukBsTusirRoutes = require("./routes/laporan/spanduk/bsTusirRoutes");
 const laporanSpandukMonitoringHasilProofRoutes = require("./routes/laporan/spanduk/monitoringHasilProofRoutes");
@@ -449,6 +450,8 @@ const agendaKerjaRoutes = require("./routes/tools/agendaKerjaRoutes");
 const agendaPicRoutes = require("./routes/tools/agendaPicRoutes");
 const notulensiMeetingRoutes = require("./routes/tools/notulensiMeetingRoutes");
 const notulensiMeetingFormRoutes = require("./routes/tools/notulensiMeetingFormRoutes");
+const pengajuanSistemRoutes = require("./routes/tools/pengajuanSistemRoutes");
+const pengajuanSistemFormRoutes = require("./routes/tools/pengajuanSistemFormRoutes");
 const memoInternalRoutes = require("./routes/tools/memoInternalRoutes");
 
 const versionRoutes = require("./routes/system/versionRoutes");
@@ -1167,6 +1170,10 @@ app.use(
   laporanSpandukMonitoringAfdrukRoutes,
 );
 app.use(
+  "/api/laporan/spanduk/monitoring-pemakaian-obat",
+  laporanSpandukMonitoringPemakaianObatRoutes,
+);
+app.use(
   "/api/laporan/spanduk/monitoring-koli",
   laporanSpandukMonitoringKoliRoutes,
 );
@@ -1285,6 +1292,8 @@ app.use("/api/tools/agenda-kerja", agendaKerjaRoutes);
 app.use("/api/tools/agenda-pic", agendaPicRoutes);
 app.use("/api/tools/notulensi-meeting", notulensiMeetingRoutes);
 app.use("/api/tools/notulensi-meeting-form", notulensiMeetingFormRoutes);
+app.use("/api/tools/pengajuan-sistem", pengajuanSistemRoutes);
+app.use("/api/tools/pengajuan-sistem-form", pengajuanSistemFormRoutes);
 app.use("/api/tools/memo-internal", memoInternalRoutes);
 
 app.use("/api/system/version", versionRoutes);

@@ -2,9 +2,14 @@
 // Status Bahan + Estimasi Kedatangan untuk tab Cutting Planning SPK.
 // Sumber: MKB atas SO dari SPK tsb. Hanya dibaca, tidak disimpan.
 const db = require("../../config/database");
+const { hitungStatusBahanSpk } = require("../garmen/realisasiBahanService");
 
 const STATUS_BELUM_MKB = "MKB belum dibuat";
 const STATUS_NON_BAHAN = "Non Bahan";
+// Status dari Permintaan Bahan dan Realisasi Permintaan Bahan (mengalahkan MKB)
+const STATUS_DIMINTA = "Diminta";
+const STATUS_REALISASI_SEBAGIAN = "Realisasi sebagian";
+const STATUS_SUDAH_REALISASI = "Sudah realisasi";
 
 // Dua nilai: Ready / PO. Kondisi lain ditampilkan apa adanya.
 const ringkasStatus = (ket) => {
@@ -162,9 +167,51 @@ const getStatusBahanBySpk = async (spkList) => {
   const planByKunci = {};
   for (const r of planRows) planByKunci[r.kunci] = r.tgl;
 
+  // Permintaan Bahan dan Realisasi Permintaan Bahan per SPK. Bahan yang sudah
+  // diminta/direalisasi tidak lagi dibaca dari MKB (stok MKB sudah terpakai SPK
+  // itu sendiri, jadi "Belum ready" menyesatkan).
+  const [realisasiMap, [mintaRows]] = await Promise.all([
+    hitungStatusBahanSpk(list),
+    db.query(
+      `SELECT DISTINCT min_spk_nomor AS spk FROM tmintabahan_hdr
+       WHERE min_spk_nomor IN (?)`,
+      [list],
+    ),
+  ]);
+  const sudahDiminta = new Set(mintaRows.map((r) => r.spk));
+
   const result = {};
   for (const spk of list) {
     const kunci = kunciBySpk[spk].find((k) => mkbByKunci[k]);
+    const mkb = kunci ? mkbByKunci[kunci] : "";
+
+    // Prioritas: Realisasi > Permintaan > MKB
+    const rb = realisasiMap.get(spk)?.status;
+    if (rb === "CLOSE") {
+      result[spk] = {
+        StatusBahan: STATUS_SUDAH_REALISASI,
+        MkbNomor: mkb,
+        EstimasiKedatangan: "",
+      };
+      continue;
+    }
+    if (rb === "PROSES") {
+      result[spk] = {
+        StatusBahan: STATUS_REALISASI_SEBAGIAN,
+        MkbNomor: mkb,
+        EstimasiKedatangan: kunci ? planByKunci[kunci] || "" : "",
+      };
+      continue;
+    }
+    if (sudahDiminta.has(spk)) {
+      result[spk] = {
+        StatusBahan: STATUS_DIMINTA,
+        MkbNomor: mkb,
+        EstimasiKedatangan: kunci ? planByKunci[kunci] || "" : "",
+      };
+      continue;
+    }
+
     if (!kunci) {
       result[spk] = {
         StatusBahan:
@@ -174,10 +221,8 @@ const getStatusBahanBySpk = async (spkList) => {
       };
       continue;
     }
-    const mkb = mkbByKunci[kunci];
-    const status = ringkasStatus(ketMap[mkb]);
     result[spk] = {
-      StatusBahan: status,
+      StatusBahan: ringkasStatus(ketMap[mkb]),
       MkbNomor: mkb,
       EstimasiKedatangan: planByKunci[kunci] || "",
     };
@@ -196,4 +241,124 @@ const withStatusBahan = async (rows) => {
   }));
 };
 
-module.exports = { getStatusBahanBySpk, withStatusBahan };
+// Status Bahan per nomor referensi baris Komitmen Kirim (SO / MAP / SPK lama).
+// Prioritas: Realisasi > Permintaan > MKB. Realisasi dan Permintaan dibaca lewat
+// SPK turunan SO (tspk.spk_so_ref); SPK lama memakai nomornya sendiri.
+// { [ref]: { StatusBahan } }
+const getStatusBahanByRef = async (refList) => {
+  const refs = [...new Set((refList || []).filter(Boolean))];
+  if (!refs.length) return {};
+
+  const [[soRows], [turunanRows], [spkRows]] = await Promise.all([
+    db.query(
+      `SELECT so_nomor, IFNULL(so_bahan, 'Y') AS so_bahan
+       FROM tsalesorder WHERE so_nomor IN (?)`,
+      [refs],
+    ),
+    db.query(
+      `SELECT spk_nomor, spk_so_ref FROM tspk
+       WHERE spk_so_ref IN (?) AND spk_aktif = 'Y'`,
+      [refs],
+    ),
+    db.query(
+      `SELECT spk_nomor, spk_so_ref, spk_memo FROM tspk
+       WHERE spk_nomor IN (?)`,
+      [refs],
+    ),
+  ]);
+  const soMap = {};
+  for (const r of soRows) soMap[r.so_nomor] = r;
+  const spkMap = {};
+  for (const r of spkRows) spkMap[r.spk_nomor] = r;
+  const turunanBySo = {};
+  for (const r of turunanRows) {
+    (turunanBySo[r.spk_so_ref] = turunanBySo[r.spk_so_ref] || []).push(
+      r.spk_nomor,
+    );
+  }
+
+  // Per ref: kunci MKB dan daftar SPK untuk Permintaan/Realisasi
+  const info = {};
+  const semuaKunci = new Set();
+  const semuaSpk = new Set();
+  for (const ref of refs) {
+    const adaSo = Boolean(soMap[ref]);
+    const kunci = !adaSo && spkMap[ref] ? buatKunci(ref, spkMap[ref]) : [ref];
+    const spk = adaSo ? turunanBySo[ref] || [] : spkMap[ref] ? [ref] : [];
+    info[ref] = { kunci, spk };
+    kunci.forEach((k) => semuaKunci.add(k));
+    spk.forEach((x) => semuaSpk.add(x));
+  }
+
+  const spkList = [...semuaSpk];
+  const [[mkbRows], realisasiMap, mintaRows] = await Promise.all([
+    db.query(
+      `SELECT mkb_spk_nomor AS kunci, mkb_nomor AS nomor
+       FROM tmkb_hdr
+       WHERE mkb_spk_nomor IN (?)
+       ORDER BY mkb_tanggal, date_create, mkb_nomor`,
+      [[...semuaKunci]],
+    ),
+    spkList.length ? hitungStatusBahanSpk(spkList) : new Map(),
+    spkList.length
+      ? db
+          .query(
+            `SELECT DISTINCT min_spk_nomor AS spk FROM tmintabahan_hdr
+             WHERE min_spk_nomor IN (?)`,
+            [spkList],
+          )
+          .then(([r]) => r)
+      : [],
+  ]);
+  const mkbByKunci = {};
+  for (const r of mkbRows) mkbByKunci[r.kunci] = r.nomor; // terakhir menimpa
+  const ketMap = await getKeteranganMkb([
+    ...new Set(Object.values(mkbByKunci)),
+  ]);
+  const sudahDiminta = new Set(mintaRows.map((r) => r.spk));
+
+  // Estimasi kedatangan = tanggal terjauh di tplanningspk (plan_datang <> 0),
+  // sama dengan yang diinput di form MKB
+  const [planRows] = await db.query(
+    `SELECT plan_spk AS kunci, DATE_FORMAT(MAX(plan_tanggal), '%Y-%m-%d') AS tgl
+     FROM tplanningspk
+     WHERE plan_spk IN (?) AND plan_datang <> 0
+     GROUP BY plan_spk`,
+    [[...semuaKunci]],
+  );
+  const planByKunci = {};
+  for (const r of planRows) planByKunci[r.kunci] = r.tgl;
+
+  const result = {};
+  for (const ref of refs) {
+    const { kunci, spk } = info[ref];
+    const st = spk.map((x) => realisasiMap.get(x)?.status);
+    let status;
+    if (st.length && st.every((x) => x === "CLOSE")) {
+      status = STATUS_SUDAH_REALISASI;
+    } else if (st.some((x) => x === "CLOSE" || x === "PROSES")) {
+      status = STATUS_REALISASI_SEBAGIAN;
+    } else if (spk.some((x) => sudahDiminta.has(x))) {
+      status = STATUS_DIMINTA;
+    } else {
+      const mkb = mkbByKunci[kunci.find((k) => mkbByKunci[k])];
+      if (mkb) status = ringkasStatus(ketMap[mkb]);
+      else
+        status =
+          soMap[ref]?.so_bahan === "N" ? STATUS_NON_BAHAN : STATUS_BELUM_MKB;
+    }
+    const kMkb = kunci.find((k) => mkbByKunci[k]);
+    result[ref] = {
+      StatusBahan: status,
+      EstimasiKedatangan:
+        status === STATUS_SUDAH_REALISASI ? "" : planByKunci[kMkb] || "",
+    };
+  }
+  return result;
+};
+
+module.exports = {
+  getStatusBahanBySpk,
+  withStatusBahan,
+  getStatusBahanByRef,
+};

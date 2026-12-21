@@ -456,6 +456,22 @@ const getCatatanKonselingKaosan = async (req, res) => {
   }
 };
 
+const closeSpkLamaKaosan = async (req, res) => {
+  try {
+    const data = await penjadwalanPpicFormService.closeSpkLamaKaosan(
+      req.body,
+      req.user.kode,
+    );
+    res.status(200).json({
+      success: true,
+      message: "SPK lama berhasil di-close.",
+      data,
+    });
+  } catch (error) {
+    res.status(400).json({ success: false, message: error.message });
+  }
+};
+
 const cekKapasitasTanggal = async (req, res) => {
   try {
     const { divisi, tanggal, qty, joKode, proNomor, soNomor, mapNomor, cab } =
@@ -503,5 +519,6 @@ module.exports = {
   getRiwayatKaosan,
   tambahCatatanKonselingKaosan,
   getCatatanKonselingKaosan,
+  closeSpkLamaKaosan,
   cekKapasitasTanggal,
 };

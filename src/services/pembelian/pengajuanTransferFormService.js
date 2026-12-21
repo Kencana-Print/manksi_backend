@@ -1493,7 +1493,7 @@ const getDetailForm = async (nomor) => {
       d.ptd_akun, k.rek_nama AS akunnama,
       d.ptd_cc_kode, c.cc_nama,
       d.ptd_dc_nama, d.ptd_jur_no, d.ptd_batal,
-      d.ptd_diajukan, d.ptd_asal_nomor, d.ptd_pgj
+      d.ptd_diajukan, d.ptd_asal_nomor, d.ptd_pgj, d.ptd_pgj_qty
     FROM finance.tpengajuan_transfer_hdr h
     INNER JOIN finance.tpengajuan_transfer_dtl d ON d.ptd_nomor = h.pth_nomor
     LEFT JOIN finance.trekening r ON r.rek_kode = h.pth_rek_kode
@@ -1536,6 +1536,7 @@ const getDetailForm = async (nomor) => {
       diajukan: Number(r.ptd_diajukan) !== 0,
       asalNomor: r.ptd_asal_nomor || "",
       pgj: r.ptd_pgj || "",
+      pgjQty: Number(r.ptd_pgj_qty) || 0,
     }));
 
   // Tandai baris Klaim Kas Kecil dan isi akun tujuan untuk realisasi
@@ -1695,7 +1696,7 @@ const validasiPengajuanDana = async (conn, detail) => {
     daftar.push({ nomor, nourut: Number(nourut), kunci, baris: d });
   }
 
-  await kunciItemPengajuanDanaBbk(
+  const dataPgj = await kunciItemPengajuanDanaBbk(
     conn,
     daftar.map((x) => ({ nomor: x.nomor, nourut: x.nourut })),
     { mulai: PGJ_BBK_MULAI },
@@ -1706,6 +1707,20 @@ const validasiPengajuanDana = async (conn, detail) => {
       throw new Error(
         `Nominal item ${x.nomor} no. ${x.nourut} harus lebih dari 0.`,
       );
+    // Form Pengajuan Transfer tidak punya input qty: satu baris = seluruh sisa
+    // item (nominal terkunci dari F5). Qty kosong/0 dianggap seluruh sisa,
+    // lalu disimpan sebagai qty nyata supaya BBK/PJT lain menghitung sisa dengan benar.
+    const sisa = dataPgj.get(x.kunci)?.qtySisa || 0;
+    let qty = 0;
+    if (sisa > 0) {
+      qty = Number(x.baris.pgjQty);
+      if (!(qty > 0)) qty = sisa;
+      if (qty - sisa > 0.000001)
+        throw new Error(
+          `Qty item ${x.nomor} no. ${x.nourut} (${qty}) melebihi sisa ${sisa}.`,
+        );
+    }
+    x.baris.pgjQty = qty;
     x.baris.pgj = x.kunci;
   }
 };
@@ -1717,19 +1732,31 @@ const validasiPengajuanDanaRealisasi = async (conn, nomorPjt, detail) => {
   for (const d of detail) {
     if (!d.nama || d.jurnal || d.batal || !d.tglRealisasi) continue;
     const [[row]] = await conn.query(
-      `SELECT ptd_pgj, ptd_diajukan FROM finance.tpengajuan_transfer_dtl
+      `SELECT ptd_pgj, ptd_diajukan, ptd_pgj_qty FROM finance.tpengajuan_transfer_dtl
        WHERE ptd_nomor = ? AND ptd_nourut = ?`,
       [nomorPjt, d.nourut],
     );
     if (!row || !row.ptd_pgj || Number(row.ptd_diajukan) === 0) continue;
     const [nomor, nourut] = String(row.ptd_pgj).split("|");
-    items.push({ nomor, nourut: Number(nourut) });
+    items.push({
+      nomor,
+      nourut: Number(nourut),
+      qty: Number(row.ptd_pgj_qty) || 0,
+    });
   }
   if (!items.length) return;
-  await kunciItemPengajuanDanaBbk(conn, items, {
-    mulai: PGJ_BBK_MULAI,
-    pjtNomor: nomorPjt,
-  });
+  const dataPgj = await kunciItemPengajuanDanaBbk(
+    conn,
+    items.map((i) => ({ nomor: i.nomor, nourut: i.nourut })),
+    { mulai: PGJ_BBK_MULAI, pjtNomor: nomorPjt },
+  );
+  for (const i of items) {
+    const sisa = dataPgj.get(`${i.nomor}|${i.nourut}`)?.qtySisa || 0;
+    if (i.qty - sisa > 0.000001)
+      throw new Error(
+        `Qty item ${i.nomor} no. ${i.nourut} (${i.qty}) melebihi sisa ${sisa}.`,
+      );
+  }
 };
 
 // Beri penanda 'PGJ|nomor|nourut' pada baris debet jurnal BBK hasil realisasi,
@@ -2367,8 +2394,8 @@ const saveData = async (payload, user) => {
           (ptd_nomor, ptd_nourut, ptd_sup_kode, ptd_bank,
            ptd_rekening, ptd_atasnama, ptd_trs,
            ptd_nominal, ptd_ket, ptd_batal,
-           ptd_diajukan, ptd_asal_nomor, ptd_pgj)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ptd_diajukan, ptd_asal_nomor, ptd_pgj, ptd_pgj_qty)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `,
         [
           actualNomor,
@@ -2384,6 +2411,7 @@ const saveData = async (payload, user) => {
           d.batal ? 1 : d.diajukan === false ? 0 : 1,
           String(d.asalNomor || "").slice(0, 20),
           String(d.pgj || "").slice(0, 40),
+          d.pgj ? Number(d.pgjQty) || 0 : 0,
         ],
       );
 
