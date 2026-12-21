@@ -2,6 +2,7 @@ const db = require("../../config/database");
 const { kategoriDari, urutanKategori } = require("./rekapKategori");
 const {
   petaRekeningSupplier,
+  petaRekeningVoucher,
   infoRekening,
   ambilPettyCashBanyak,
   pckDiPjt,
@@ -151,26 +152,41 @@ const getBrowseDetail = async (startDate, endDate, user) => {
     );
     for (const p of pj) petaPjt.set(p.vou_nomor, p.vou_link || "-");
   }
-  const petaRek = await petaRekeningSupplier(
-    rows.map((r) => r.kodeSupplier),
-    user,
-  );
   // Baris petty cash (PCK) tidak punya supplier: tampilkan nama store, dan
   // status PJT dibaca dari ptd_trs
   const pckNota = [
     ...new Set(rows.filter((r) => r.tipe === TIPE_PCK).map((r) => r.nota)),
   ];
-  const [petaPck, petaPckPjt] = await Promise.all([
+  const [petaVouRek, petaPck, petaPckPjt] = await Promise.all([
+    petaRekeningVoucher(vouRows, user),
     ambilPettyCashBanyak(pckNota),
     pckDiPjt(pckNota),
   ]);
+  const petaRek = await petaRekeningSupplier(
+    rows
+      .filter((r) => {
+        const vk = String(r.vouNomor || "")
+          .trim()
+          .toUpperCase();
+        return !(vk && petaVouRek.has(vk));
+      })
+      .map((r) => r.kodeSupplier),
+    user,
+  );
   return rows.map((r) => {
+    const vk = String(r.vouNomor || "")
+      .trim()
+      .toUpperCase();
+    const rek =
+      vk && petaVouRek.has(vk)
+        ? petaVouRek.get(vk)
+        : infoRekening(petaRek, r.kodeSupplier);
     const pck =
       r.tipe === TIPE_PCK ? petaPck.get(String(r.nota).toUpperCase()) : null;
     return {
       ...r,
       namaSupplier: pck ? pck.namaStore || pck.store : r.namaSupplier,
-      ...infoRekening(petaRek, r.kodeSupplier),
+      ...rek,
       kategori: kategoriDari(r.tipe),
       kategoriUrut: urutanKategori(r.tipe),
       pjtNomor: r.vouNomor

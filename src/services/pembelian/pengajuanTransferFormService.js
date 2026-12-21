@@ -81,6 +81,9 @@ const getRekapVoucherOptions = async (search = "") => {
         h.vou_sup_kode AS supKode,
         s.sup_nama AS supplier,
         IFNULL(h.vou_keterangan, '') AS keterangan,
+        TRIM(IFNULL(h.vou_bank, '')) AS bank,
+        TRIM(IFNULL(h.vou_rekening, '')) AS rekening,
+        TRIM(IFNULL(h.vou_atasnama, '')) AS atasnama,
         ${SQL_NOMINAL_VOUCHER} AS nominal
      FROM tvoucher_hdr h
      INNER JOIN tsupplier s ON s.sup_kode = h.vou_sup_kode
@@ -128,6 +131,9 @@ const getVoucherOptions = async (search = "") => {
       h.vou_sup_kode AS supKode,
       s.sup_nama AS supplier,
       IFNULL(h.vou_keterangan, '') AS keterangan,
+      TRIM(IFNULL(h.vou_bank, '')) AS bank,
+      TRIM(IFNULL(h.vou_rekening, '')) AS rekening,
+      TRIM(IFNULL(h.vou_atasnama, '')) AS atasnama,
       ${SQL_NOMINAL_VOUCHER} AS nominal
     FROM tvoucher_hdr h
     INNER JOIN tsupplier s ON s.sup_kode = h.vou_sup_kode
@@ -486,6 +492,9 @@ const validasiVoucher = async (conn, detail, nomorPjt) => {
   const daftar = [...new Set(baris.map((d) => String(d.trs).trim()))];
   const [vou] = await conn.query(
     `SELECT h.vou_nomor AS nomor, h.vou_sup_kode AS sup,
+            TRIM(IFNULL(h.vou_bank, '')) AS bank,
+            TRIM(IFNULL(h.vou_rekening, '')) AS rekening,
+            TRIM(IFNULL(h.vou_atasnama, '')) AS atasnama,
             ${SQL_NOMINAL_VOUCHER} AS nominal
      FROM tvoucher_hdr h
      WHERE h.vou_nomor IN (?)`,
@@ -525,6 +534,11 @@ const validasiVoucher = async (conn, detail, nomorPjt) => {
       throw new Error(
         `Nominal ${v.nomor} melebihi sisa voucher (${Number(v.nominal).toLocaleString("id-ID")}).`,
       );
+    if (v.rekening) {
+      d.bank = v.bank;
+      d.rekening = v.rekening;
+      d.atasnama = v.atasnama;
+    }
     d.trs = v.nomor;
   }
 };
@@ -800,6 +814,9 @@ const getRekapPanggilRows = async (rekapNomor) => {
         `SELECT h.vou_nomor AS nomor, h.vou_sup_kode AS supKode,
                 IFNULL(s.sup_nama, '') AS supNama,
                 IFNULL(h.vou_keterangan, '') AS keterangan,
+                TRIM(IFNULL(h.vou_bank, '')) AS vouBank,
+                TRIM(IFNULL(h.vou_rekening, '')) AS vouRekening,
+                TRIM(IFNULL(h.vou_atasnama, '')) AS vouAtasnama,
                 ${SQL_NOMINAL_VOUCHER} AS nominal
          FROM tvoucher_hdr h
          LEFT JOIN tsupplier s ON s.sup_kode = h.vou_sup_kode
@@ -808,41 +825,57 @@ const getRekapPanggilRows = async (rekapNomor) => {
       );
       const petaVou = new Map(vou.map((v) => [v.nomor, v]));
 
-      const [bank] = await db.query(
-        `SELECT supd_kode AS kode, supd_bank AS bank, supd_rekening AS rekening,
-                supd_atasnama AS atasnama
-         FROM tsupplieritem
-         WHERE supd_kode IN (?)
-         ORDER BY supd_kode, supd_bank`,
-        [[...new Set(vou.map((v) => v.supKode))].concat(["-"])],
-      );
+      const supFallback = [
+        ...new Set(
+          vou
+            .filter((v) => !v.vouRekening)
+            .map((v) => v.supKode)
+            .filter(Boolean),
+        ),
+      ];
       const petaBank = new Map();
-      for (const b of bank) {
-        const arr = petaBank.get(b.kode) || [];
-        arr.push(b);
-        petaBank.set(b.kode, arr);
+      if (supFallback.length) {
+        const [bank] = await db.query(
+          `SELECT supd_kode AS kode, supd_bank AS bank, supd_rekening AS rekening,
+                  supd_atasnama AS atasnama
+           FROM tsupplieritem
+           WHERE supd_kode IN (?)
+           ORDER BY supd_kode, supd_bank`,
+          [supFallback],
+        );
+        for (const b of bank) {
+          const arr = petaBank.get(b.kode) || [];
+          arr.push(b);
+          petaBank.set(b.kode, arr);
+        }
       }
 
       for (const no of sisa) {
         const v = petaVou.get(no);
         if (!v || !(Number(v.nominal) > 0.005)) continue;
-        const daftar = petaBank.get(v.supKode) || [];
+        const pakaiSnap = !!v.vouRekening;
+        const daftar = pakaiSnap ? [] : petaBank.get(v.supKode) || [];
         const b = daftar[0];
         hasilVou.set(no, {
           jenis: "VOU",
           trs: v.nomor,
           kode: v.supKode,
           nama: v.supNama,
-          bank: b?.bank || "",
-          rekening: b?.rekening || "",
-          atasnama: b?.atasnama || "",
+          bank: pakaiSnap ? v.vouBank : b?.bank || "",
+          rekening: pakaiSnap ? v.vouRekening : b?.rekening || "",
+          atasnama: pakaiSnap ? v.vouAtasnama : b?.atasnama || "",
           nominal: Number(v.nominal),
           ket: String(v.keterangan || "")
             .trim()
             .slice(0, 250),
           rekapNomor: nomor,
-          cekRekening:
-            daftar.length === 0 ? "KOSONG" : daftar.length > 1 ? "BANYAK" : "",
+          cekRekening: pakaiSnap
+            ? ""
+            : daftar.length === 0
+              ? "KOSONG"
+              : daftar.length > 1
+                ? "BANYAK"
+                : "",
         });
       }
     }

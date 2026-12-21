@@ -431,10 +431,10 @@ const getPrintData = async (nomor) => {
        (d.voud_bs * d.voud_tarifbs)                  AS nilai_bs,
        (d.voud_total - (d.voud_bs * d.voud_tarifbs)) AS total_baris,
        IFNULL(s.sup_nama, '')                         AS sup_nama,
-       IFNULL(s.sup_rekening, '')                     AS sup_rekening,
-       IFNULL(s.sup_bank, '')                         AS sup_bank,
-       IFNULL(s.sup_cabang, '')                       AS sup_cabang,
-       IFNULL(s.sup_atasnama, '')                     AS sup_atasnama,
+       IFNULL(h.vou_rekening, '')                     AS sup_rekening,
+       IFNULL(h.vou_bank, '')                         AS sup_bank,
+       IFNULL(h.vou_cabang, '')                       AS sup_cabang,
+       IFNULL(h.vou_atasnama, '')                     AS sup_atasnama,
        COALESCE(NULLIF(e.pojh_keterangan, ''), NULLIF(${SQL_LABEL_POB}, ''), ${SQL_LABEL_NONBAHAN}) AS pojh_keterangan,
        IFNULL((
          SELECT bpj_po_nomor FROM tbpj_hdr

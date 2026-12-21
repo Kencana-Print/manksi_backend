@@ -261,7 +261,9 @@ const alasanPoBahanTidakValid = async (po, sup, statusPpn) => {
 // Cabang efektif untuk nota BPB Jasa: irisan izin user (cabs; null = semua) dengan
 // cabang yang dipilih (mis. "P05" untuk BPB Jasa MMT). null = tanpa filter cabang.
 const cabEfektif = (cabs, pilih) => {
-  const p = String(pilih || "").trim().toUpperCase();
+  const p = String(pilih || "")
+    .trim()
+    .toUpperCase();
   if (!p) return cabs;
   if (cabs && !cabs.includes(p)) return [];
   return [p];
@@ -306,7 +308,14 @@ const getInfoPoMmt = async (
     [po],
   );
   if (!tot) return { error: `${k.label} ${po} tidak ditemukan.` };
-  if (cabs && !cabs.includes(String(tot.cab || "").trim().toUpperCase())) {
+  if (
+    cabs &&
+    !cabs.includes(
+      String(tot.cab || "")
+        .trim()
+        .toUpperCase(),
+    )
+  ) {
     return { error: `${k.label} ${po} bukan cabang anda.` };
   }
   if (String(tot.sup || "").trim() !== String(sup).trim()) {
@@ -360,7 +369,15 @@ const cekBpeVsPoe = async (bpe, excludeVou = "", cabs = null) => {
      FROM tbpbpoexternal_hdr b WHERE b.bpe_nomor = ?`,
     [excludeVou, bpe],
   );
-  if (r && cabs && !cabs.includes(String(r.cab || "").trim().toUpperCase())) {
+  if (
+    r &&
+    cabs &&
+    !cabs.includes(
+      String(r.cab || "")
+        .trim()
+        .toUpperCase(),
+    )
+  ) {
     throw new Error(`BPB ${bpe} bukan cabang anda.`);
   }
   if (r && Number(r.n) > 0) {
@@ -1092,7 +1109,11 @@ const getNotaDetail = async (
       if (!bj) throw new Error(`Nota ${kode} tidak ditemukan.`);
       if (
         bpjCab &&
-        !bpjCab.includes(String(bj.cab || "").trim().toUpperCase())
+        !bpjCab.includes(
+          String(bj.cab || "")
+            .trim()
+            .toUpperCase(),
+        )
       )
         throw new Error(`Nota ${kode} bukan cabang anda.`);
       const notaPpn = Number(bj.ppn) === 1;
@@ -1544,13 +1565,13 @@ const getNilaiSisa = async (nota, tipe = "") => {
 const getDetailForm = async (nomor) => {
   const [rows] = await db.query(
     `SELECT h.vou_nomor, DATE_FORMAT(h.vou_tanggal,'%Y-%m-%d') AS vou_tanggal,
-            h.vou_sup_kode, h.vou_disc, h.vou_total, h.vou_keterangan,
+            h.vou_sup_kode, h.vou_rekening, h.vou_bank, h.vou_cabang,
+            h.vou_atasnama, h.vou_disc, h.vou_total, h.vou_keterangan,
             h.vou_nomor_pajak, h.vou_nomor_invoice, h.vou_sts_ppn, h.vou_ppn,
             d.voud_nota, DATE_FORMAT(d.voud_tgl_nota,'%Y-%m-%d') AS voud_tgl_nota,
             d.voud_type, d.voud_total AS voud_nilai,
             d.voud_bs, d.voud_tarifbs,
-            s.sup_nama, s.sup_rekening, s.sup_bank,
-            s.sup_cabang, s.sup_atasnama
+            s.sup_nama
      FROM tvoucher_hdr h
      INNER JOIN tsupplier s ON s.sup_kode = h.vou_sup_kode
      LEFT JOIN tvoucher_dtl d ON d.voud_vou_nomor = h.vou_nomor
@@ -1696,10 +1717,10 @@ const getDetailForm = async (nomor) => {
     tanggal: hdr.vou_tanggal,
     supKode: hdr.vou_sup_kode,
     supNama: hdr.sup_nama,
-    supRekening: hdr.sup_rekening,
-    supBank: hdr.sup_bank,
-    supCabang: hdr.sup_cabang,
-    supAtasnama: hdr.sup_atasnama,
+    supRekening: hdr.vou_rekening || "",
+    supBank: hdr.vou_bank || "",
+    supCabang: hdr.vou_cabang || "",
+    supAtasnama: hdr.vou_atasnama || "",
     nomorPajak: hdr.vou_nomor_pajak || "",
     nomorInvoice: hdr.vou_nomor_invoice || "",
     statusPpn: Number(hdr.vou_sts_ppn) === 1,
@@ -1769,6 +1790,77 @@ const getRekapTersedia = async (supKode) => {
   return [...unit.values()];
 };
 
+// ── Validasi rekening snapshot terhadap master supplier ──────────────
+// Sumber sah: tsupplieritem (multi rekening) atau header tsupplier.
+// Nilai yang dikembalikan diambil langsung dari DB agar tidak tercampur.
+const validasiRekeningSupplier = async (
+  supKode,
+  { rekening = "", bank = "", atasnama = "" } = {},
+) => {
+  const sup = String(supKode || "").trim();
+  const rekIn = String(rekening || "").trim();
+  const bankIn = String(bank || "")
+    .trim()
+    .toUpperCase();
+  const anIn = String(atasnama || "")
+    .trim()
+    .toUpperCase();
+
+  const [items] = await db.query(
+    `SELECT TRIM(IFNULL(supd_rekening, '')) AS rekening,
+            TRIM(IFNULL(supd_bank, '')) AS bank,
+            '' AS cabang,
+            TRIM(IFNULL(supd_atasnama, '')) AS atasnama
+     FROM tsupplieritem
+     WHERE supd_kode = ? AND TRIM(IFNULL(supd_rekening, '')) <> ''`,
+    [sup],
+  );
+
+  const [[hdr]] = await db.query(
+    `SELECT TRIM(IFNULL(sup_rekening, '')) AS rekening,
+            TRIM(IFNULL(sup_bank, '')) AS bank,
+            TRIM(IFNULL(sup_cabang, '')) AS cabang,
+            TRIM(IFNULL(sup_atasnama, '')) AS atasnama
+     FROM tsupplier
+     WHERE sup_kode = ? AND TRIM(IFNULL(sup_rekening, '')) <> ''`,
+    [sup],
+  );
+
+  const punyaRekening = items.length > 0 || !!hdr;
+
+  if (!rekIn) {
+    if (punyaRekening) {
+      throw new Error(
+        `Supplier ${sup} memiliki rekening terdaftar. Pilih rekening lewat tombol cari supplier terlebih dahulu.`,
+      );
+    }
+    return { rekening: "", bank: "", cabang: "", atasnama: "" };
+  }
+
+  const cocokItem = items.filter((r) => r.rekening === rekIn);
+  if (cocokItem.length === 1) {
+    return cocokItem[0];
+  }
+  if (cocokItem.length > 1) {
+    const tepat = cocokItem.filter(
+      (r) =>
+        r.bank.toUpperCase() === bankIn && r.atasnama.toUpperCase() === anIn,
+    );
+    if (tepat.length >= 1) return tepat[0];
+    throw new Error(
+      `Rekening ${rekIn} tercatat ganda untuk supplier ${sup}. Pilih ulang baris rekening lewat tombol cari supplier.`,
+    );
+  }
+
+  if (hdr && hdr.rekening === rekIn) {
+    return hdr;
+  }
+
+  throw new Error(
+    `Rekening ${rekIn} tidak terdaftar pada master supplier ${sup}.`,
+  );
+};
+
 // ── Save ──────────────────────────────────────────────────────────────
 // Delphi simpandata:
 // - UPDATE/INSERT tvoucher_hdr
@@ -1782,6 +1874,9 @@ const save = async (payload, userKode) => {
     nomor,
     tanggal,
     supKode,
+    supRekening,
+    supBank,
+    supAtasnama,
     nomorPajak,
     nomorInvoice,
     statusPpn,
@@ -1835,6 +1930,12 @@ const save = async (payload, userKode) => {
   }
 
   if (!supKode) throw new Error("Supplier belum diisi.");
+
+  const rekSnap = await validasiRekeningSupplier(supKode, {
+    rekening: supRekening,
+    bank: supBank,
+    atasnama: supAtasnama,
+  });
 
   const ket = String(keterangan || "").trim();
   if (!ket) throw new Error("Keterangan voucher wajib diisi.");
@@ -1967,7 +2068,12 @@ const save = async (payload, userKode) => {
         [daftarBpj],
       );
       const luar = cabBpjRows.filter(
-        (r) => !cabs.includes(String(r.bpj_cab || "").trim().toUpperCase()),
+        (r) =>
+          !cabs.includes(
+            String(r.bpj_cab || "")
+              .trim()
+              .toUpperCase(),
+          ),
       );
       if (luar.length)
         throw new Error(
@@ -2282,7 +2388,8 @@ const save = async (payload, userKode) => {
       // Delphi UPDATE tvoucher_hdr
       await conn.query(
         `UPDATE tvoucher_hdr SET
-           vou_tanggal = ?, vou_sup_kode = ?, vou_nomor_pajak = ?,
+           vou_tanggal = ?, vou_sup_kode = ?, vou_rekening = ?, vou_bank = ?,
+           vou_cabang = ?, vou_atasnama = ?, vou_nomor_pajak = ?,
            vou_nomor_invoice = ?,
            vou_sts_ppn = ?, vou_ppn = ?, vou_disc = ?, vou_total = ?,
            vou_keterangan = ?, date_modified = NOW(), user_modified = ?
@@ -2290,6 +2397,10 @@ const save = async (payload, userKode) => {
         [
           tanggal,
           supKode,
+          rekSnap.rekening,
+          rekSnap.bank,
+          rekSnap.cabang,
+          rekSnap.atasnama,
           nomorPajak,
           invoice,
           statusPpn ? 1 : 0,
@@ -2306,15 +2417,20 @@ const save = async (payload, userKode) => {
       anomor = await getMaxNomor(tahun);
       await conn.query(
         `INSERT INTO tvoucher_hdr
-          (vou_nomor, vou_tanggal, vou_sup_kode, vou_nomor_pajak,
+          (vou_nomor, vou_tanggal, vou_sup_kode, vou_rekening, vou_bank,
+            vou_cabang, vou_atasnama, vou_nomor_pajak,
             vou_nomor_invoice,
             vou_sts_ppn, vou_ppn, vou_disc, vou_total, vou_keterangan,
             date_create, user_create)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), ?)`,
         [
           anomor,
           tanggal,
           supKode,
+          rekSnap.rekening,
+          rekSnap.bank,
+          rekSnap.cabang,
+          rekSnap.atasnama,
           nomorPajak || "",
           invoice,
           statusPpn ? 1 : 0,

@@ -131,6 +131,42 @@ const infoRekening = (peta, supKode) => {
   };
 };
 
+// ── Rekening snapshot dari voucher (tvoucher_hdr) ─────────────────────
+// Dibatasi bolehLihatRekening(user). Hanya voucher dengan vou_rekening
+// terisi yang masuk peta; voucher lama kosong fallback ke master.
+const petaRekeningVoucher = async (vouList, user) => {
+  const peta = new Map();
+  const nomors = [
+    ...new Set(vouList.map((v) => String(v || "").trim()).filter(Boolean)),
+  ];
+  if (!nomors.length || !bolehLihatRekening(user)) {
+    return peta;
+  }
+  const [rows] = await db.query(
+    `SELECT vou_nomor AS nomor,
+            TRIM(IFNULL(vou_bank, '')) AS bank,
+            TRIM(IFNULL(vou_rekening, '')) AS rekening,
+            TRIM(IFNULL(vou_atasnama, '')) AS atasnama
+     FROM tvoucher_hdr
+     WHERE vou_nomor IN (?) AND TRIM(IFNULL(vou_rekening, '')) <> ''`,
+    [nomors],
+  );
+  for (const r of rows) {
+    peta.set(
+      String(r.nomor || "")
+        .trim()
+        .toUpperCase(),
+      {
+        bank: r.bank,
+        rekening: r.rekening,
+        atasnama: r.atasnama,
+        jumlahRekening: 1,
+      },
+    );
+  }
+  return peta;
+};
+
 // ── Lookup ────────────────────────────────────────────────────────────
 const searchSupplier = (search = "") => voucherForm.searchSupplier(search);
 
@@ -351,6 +387,9 @@ const getVoucherOptions = async (search = "", excludeNomor = "", user) => {
             h.vou_sup_kode AS supKode,
             s.sup_nama AS supplier,
             IFNULL(h.vou_keterangan, '') AS keterangan,
+            TRIM(IFNULL(h.vou_bank, '')) AS vouBank,
+            TRIM(IFNULL(h.vou_rekening, '')) AS vouRekening,
+            TRIM(IFNULL(h.vou_atasnama, '')) AS vouAtasnama,
             ${SQL_NOMINAL_VOUCHER} AS nominal
      FROM tvoucher_hdr h
      INNER JOIN tsupplier s ON s.sup_kode = h.vou_sup_kode
@@ -372,11 +411,34 @@ const getVoucherOptions = async (search = "", excludeNomor = "", user) => {
       kategori: kategoriDari(TIPE_VOUCHER),
       kategoriUrut: urutanKategori(TIPE_VOUCHER),
     }));
-  const petaRek = await petaRekeningSupplier(
-    daftar.map((r) => r.supKode),
-    user,
-  );
-  return daftar.map((r) => ({ ...r, ...infoRekening(petaRek, r.supKode) }));
+  const lihatRek = bolehLihatRekening(user);
+  const petaRek = lihatRek
+    ? await petaRekeningSupplier(
+        daftar.filter((r) => !r.vouRekening).map((r) => r.supKode),
+        user,
+      )
+    : new Map();
+  return daftar.map(({ vouBank, vouRekening, vouAtasnama, ...r }) => {
+    if (!lihatRek) {
+      return {
+        ...r,
+        bank: "",
+        rekening: "",
+        atasnama: "",
+        jumlahRekening: 0,
+      };
+    }
+    if (vouRekening) {
+      return {
+        ...r,
+        bank: vouBank,
+        rekening: vouRekening,
+        atasnama: vouAtasnama,
+        jumlahRekening: 1,
+      };
+    }
+    return { ...r, ...infoRekening(petaRek, r.supKode) };
+  });
 };
 
 // Data voucher dari server (sumber kebenaran saat simpan): nomor kanonik,
@@ -602,16 +664,30 @@ const getById = async (nomor, user) => {
     for (const p of pj) petaPjt.set(p.vou_nomor, p.vou_link || "-");
   }
   const pckNota = rows.filter((r) => r.tipe === TIPE_PCK).map((r) => r.nota);
-  const [petaRek, petaPck, petaPckPjt] = await Promise.all([
-    petaRekeningSupplier(
-      rows.map((r) => r.supKode),
-      user,
-    ),
+  const [petaVouRek, petaPck, petaPckPjt] = await Promise.all([
+    petaRekeningVoucher(vouRows, user),
     ambilPettyCashBanyak(pckNota),
     pckDiPjt(pckNota),
   ]);
+  const petaRek = await petaRekeningSupplier(
+    rows
+      .filter((r) => {
+        const vk = String(r.vouNomor || "")
+          .trim()
+          .toUpperCase();
+        return !(vk && petaVouRek.has(vk));
+      })
+      .map((r) => r.supKode),
+    user,
+  );
   const detail = rows.map((r) => {
-    const rek = infoRekening(petaRek, r.supKode);
+    const vk = String(r.vouNomor || "")
+      .trim()
+      .toUpperCase();
+    const rek =
+      vk && petaVouRek.has(vk)
+        ? petaVouRek.get(vk)
+        : infoRekening(petaRek, r.supKode);
     const pck =
       r.tipe === TIPE_PCK ? petaPck.get(String(r.nota).toUpperCase()) : null;
     return {
@@ -1186,6 +1262,7 @@ module.exports = {
   getById,
   save,
   petaRekeningSupplier,
+  petaRekeningVoucher,
   infoRekening,
   ambilPettyCashBanyak,
   pckDiPjt,
