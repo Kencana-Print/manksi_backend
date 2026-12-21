@@ -38,7 +38,7 @@ const run = async () => {
        )`;
 
   const [rows] = await db.query(
-    `SELECT h.min_nomor, h.min_spk_nomor
+    `SELECT h.min_nomor, h.min_spk_nomor, h.min_ket
      FROM tmintabahan_hdr h
      WHERE h.min_close = 2
        ${TAHUN ? "AND h.min_nomor LIKE ?" : ""}
@@ -58,6 +58,13 @@ const run = async () => {
   }
 
   console.log(`Seharusnya CLOSE menurut aturan baru: ${jadiClose.length}`);
+  const perKet = {};
+  for (const r of jadiClose) {
+    const ket = String(r.min_ket || "").toUpperCase();
+    const k = ket.includes("BARU") ? "BARU" : ket || "(kosong)";
+    perKet[k] = (perKet[k] || 0) + 1;
+  }
+  console.log("Rincian per keterangan:", perKet);
   console.table(jadiClose);
 
   if (!APPLY) {

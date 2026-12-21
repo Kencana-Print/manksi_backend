@@ -310,129 +310,164 @@ const getBrowseDetail = async (startDate, endDate) => {
   return rows;
 };
 
-// Toleransi MKB (keputusan user 21 Des 2026): permintaan CLOSE bila realisasi
-// minimal 95% dari MKB SPK-nya.
 const TOLERANSI_MKB = 0.05;
 
-// Bahan induk: kode non-spanduk 9 digit = 7 digit induk + 2 digit setting.
-// Kode spanduk (SB) dipakai utuh.
 const indukBahan = (kode) => {
   const k = String(kode || "");
   return k.startsWith("SB") ? k : k.substring(0, 7);
 };
 
+const adalahBarisSubstitusi = (ket) =>
+  /^substitusi/i.test(String(ket || "").trim());
+
 /**
- * Status permintaan bahan (min_close): 0 OPEN, 1 CLOSE, 2 ONPROSES.
- * Aturan 1: per bahan yang diminta (promind_kodem), dibatasi sebesar yang
- * diminta, bahan asli yang sudah digantikan substitusi dianggap terpenuhi.
- * Aturan 2: realisasi permintaan ini (dibatasi MKB per bahan induk, dijumlah
- * per satuan) minimal 95% dari MKB SPK.
- * kecualiRealisasi: nomor realisasi yang sedang dihapus (opsional).
+ * Status permintaan bahan: 1 = CLOSE, 2 = ONPROSES, 0 = OPEN.
+ * kecualiRealisasi: nomor realisasi yang diabaikan (dipakai saat realisasi dihapus).
+ * - Aturan 1 (semua jenis): per bahan diminta dibatasi qty minta; bahan asli yang
+ *   digantikan (mind_substitusi_untuk) dianggap terpenuhi.
+ * - BARU: aturan 2, total realisasi vs MKB (per bahan induk + satuan), toleransi 5%.
+ * - Selain BARU + ada baris Substitusi: total realisasi semua kode >= total minta
+ *   tanpa baris substitusi, per satuan.
  */
 const hitungStatusMinta = async (conn, noMinta, kecualiRealisasi = "") => {
-  const [[hitung]] = await conn.query(
-    `SELECT
-       SUM(x.minta) AS total_minta,
-       SUM(IF(x.is_waived = 1, x.minta, LEAST(x.realized, x.minta)))
-         AS total_realized_capped
-     FROM (
-       SELECT md.mind_jumlah AS minta,
-         IFNULL((
-           SELECT SUM(pd.promind_jumlah)
-           FROM tproduksiminta_dtl pd
-           INNER JOIN tproduksiminta_hdr ph
-             ON ph.promin_nomor = pd.promind_promin_nomor
-           WHERE ph.promin_minta = md.mind_nomor
-             AND pd.promind_kodem = md.mind_bhn_kode
-             AND pd.promind_promin_nomor <> ?
-         ), 0) AS realized,
-         IF(EXISTS(
-           SELECT 1 FROM tmintabahan_dtl sub
-           WHERE sub.mind_nomor = md.mind_nomor
-             AND sub.mind_substitusi_untuk = md.mind_bhn_kode
-         ), 1, 0) AS is_waived
-       FROM tmintabahan_dtl md
-       WHERE md.mind_nomor = ?
-     ) x`,
-    [kecualiRealisasi, noMinta],
-  );
-  const totalMinta = Number(hitung.total_minta) || 0;
-  const totalCapped = Number(hitung.total_realized_capped) || 0;
-
-  if (totalMinta > 0 && totalCapped >= totalMinta) return 1;
-
-  // Aturan 2: toleransi terhadap MKB
-  const [[mh]] = await conn.query(
-    `SELECT min_spk_nomor FROM tmintabahan_hdr WHERE min_nomor = ?`,
+  const [[hdr]] = await conn.query(
+    `SELECT min_spk_nomor AS spk, IFNULL(min_ket, '') AS ket
+     FROM tmintabahan_hdr WHERE min_nomor = ?`,
     [noMinta],
   );
-  const spk = mh?.min_spk_nomor || "";
-  if (spk) {
-    const [refRows] = await conn.query(
-      `SELECT spk_so_ref FROM tspk WHERE spk_nomor = ?`,
-      [spk],
-    );
-    const kunci = [spk, refRows[0]?.spk_so_ref].filter(Boolean);
+  if (!hdr) return 0;
+  const isBaru = String(hdr.ket).toUpperCase().includes("BARU");
 
-    const [[mkbRows], [realRows]] = await Promise.all([
-      conn.query(
-        `SELECT d.mkbd_bhn_kode AS kode, IFNULL(b.Bhn_satuan, '') AS satuan,
-                SUM(d.mkbd_jumlah) AS jumlah
-         FROM tmkb_hdr h
-         INNER JOIN tmkb_dtl d ON d.mkbd_mkb_nomor = h.mkb_nomor
-         LEFT JOIN tbahan b ON b.Bhn_kode = d.mkbd_bhn_kode
-         WHERE h.mkb_spk_nomor IN (?)
-         GROUP BY d.mkbd_bhn_kode, b.Bhn_satuan`,
-        [kunci],
-      ),
-      conn.query(
-        `SELECT x.kode, IFNULL(b.Bhn_satuan, '') AS satuan,
-                SUM(x.jumlah) AS jumlah
-         FROM (
-           SELECT IF(IFNULL(d.promind_kodem, '') = '',
-                     d.promind_bhn_kode, d.promind_kodem) AS kode,
-                  d.promind_jumlah AS jumlah
-           FROM tproduksiminta_hdr h
-           INNER JOIN tproduksiminta_dtl d
-             ON d.promind_promin_nomor = h.promin_nomor
-           WHERE h.promin_minta = ? AND h.promin_aktif = 'Y'
-             AND h.promin_nomor <> ?
-         ) x
-         LEFT JOIN tbahan b ON b.Bhn_kode = x.kode
-         GROUP BY x.kode, b.Bhn_satuan`,
-        [noMinta, kecualiRealisasi],
-      ),
-    ]);
+  const [mintaRows] = await conn.query(
+    `SELECT md.mind_bhn_kode AS kode, md.mind_jumlah AS minta,
+            IFNULL(md.mind_ket, '') AS ket,
+            IFNULL(md.mind_substitusi_untuk, '') AS untuk,
+            IFNULL(b.Bhn_satuan, '') AS sat
+     FROM tmintabahan_dtl md
+     LEFT JOIN tbahan b ON b.Bhn_kode = md.mind_bhn_kode
+     WHERE md.mind_nomor = ?`,
+    [noMinta],
+  );
 
-    const perInduk = new Map(); // induk|satuan -> { satuan, butuh, real }
-    const ambil = (kode, satuan) => {
-      const key = `${indukBahan(kode)}|${satuan}`;
-      if (!perInduk.has(key)) perInduk.set(key, { satuan, butuh: 0, real: 0 });
-      return perInduk.get(key);
-    };
-    for (const m of mkbRows)
-      ambil(m.kode, m.satuan).butuh += Number(m.jumlah) || 0;
-    for (const r of realRows)
-      ambil(r.kode, r.satuan).real += Number(r.jumlah) || 0;
+  // Realisasi permintaan ini saja: bahan = kodem (diminta), kalau kosong bahan fisik
+  const [realRows] = await conn.query(
+    `SELECT x.kode, x.qty, IFNULL(b.Bhn_satuan, '') AS sat
+     FROM (
+       SELECT IF(IFNULL(pd.promind_kodem, '') <> '', pd.promind_kodem, pd.promind_bhn_kode) AS kode,
+              SUM(pd.promind_jumlah) AS qty
+       FROM tproduksiminta_dtl pd
+       INNER JOIN tproduksiminta_hdr ph ON ph.promin_nomor = pd.promind_promin_nomor
+       WHERE ph.promin_minta = ? AND ph.promin_aktif = 'Y' AND ph.promin_nomor <> ?
+       GROUP BY 1
+     ) x
+     LEFT JOIN tbahan b ON b.Bhn_kode = x.kode`,
+    [noMinta, kecualiRealisasi],
+  );
 
-    const perSatuan = new Map(); // satuan -> { butuh, capped }
-    for (const v of perInduk.values()) {
-      if (v.butuh <= 0) continue;
-      if (!perSatuan.has(v.satuan))
-        perSatuan.set(v.satuan, { butuh: 0, capped: 0 });
-      const s = perSatuan.get(v.satuan);
-      s.butuh += v.butuh;
-      s.capped += Math.min(v.real, v.butuh);
-    }
-    const cukup =
-      perSatuan.size > 0 &&
-      [...perSatuan.values()].every(
-        (s) => round2(s.capped) >= round2(s.butuh * (1 - TOLERANSI_MKB)),
+  const totalRealisasi = realRows.reduce((s, r) => s + (Number(r.qty) || 0), 0);
+  if (totalRealisasi <= 0) return 0;
+
+  // ── Aturan 1: per bahan diminta ──
+  const realPerKode = new Map(
+    realRows.map((r) => [r.kode, Number(r.qty) || 0]),
+  );
+  const diganti = new Set(mintaRows.map((r) => r.untuk).filter(Boolean));
+  let totalMinta = 0;
+  let totalCapped = 0;
+  for (const m of mintaRows) {
+    const minta = Number(m.minta) || 0;
+    const real = realPerKode.get(m.kode) || 0;
+    totalMinta += minta;
+    totalCapped += diganti.has(m.kode) ? minta : Math.min(real, minta);
+  }
+  if (totalMinta > 0 && round2(totalCapped) >= round2(totalMinta)) return 1;
+
+  // ── Selain BARU, ada baris Substitusi: total minta (tanpa baris substitusi) vs total realisasi ──
+  if (!isBaru && mintaRows.some((m) => adalahBarisSubstitusi(m.ket))) {
+    const mintaPerSat = new Map();
+    for (const m of mintaRows) {
+      if (adalahBarisSubstitusi(m.ket)) continue;
+      mintaPerSat.set(
+        m.sat,
+        (mintaPerSat.get(m.sat) || 0) + (Number(m.minta) || 0),
       );
-    if (cukup && totalCapped > 0) return 1;
+    }
+    const realPerSat = new Map();
+    for (const r of realRows) {
+      realPerSat.set(
+        r.sat,
+        (realPerSat.get(r.sat) || 0) + (Number(r.qty) || 0),
+      );
+    }
+    const sats = [...mintaPerSat.entries()].filter(([, v]) => v > 0);
+    if (
+      sats.length > 0 &&
+      sats.every(
+        ([sat, minta]) => round2(realPerSat.get(sat) || 0) >= round2(minta),
+      )
+    ) {
+      return 1;
+    }
   }
 
-  return totalCapped > 0 ? 2 : 0;
+  // ── BARU: total realisasi vs MKB ──
+  if (isBaru) {
+    // MKB bisa tersimpan di nomor SPK atau nomor SO (spk_so_ref), sama seperti form Permintaan Bahan
+    const [[spkRow]] = await conn.query(
+      `SELECT spk_so_ref AS soRef FROM tspk WHERE spk_nomor = ?`,
+      [hdr.spk],
+    );
+    const lookup = spkRow && spkRow.soRef ? [hdr.spk, spkRow.soRef] : [hdr.spk];
+    const [mkbRows] = await conn.query(
+      `SELECT i.mkbd_bhn_kode AS kode, SUM(i.mkbd_jumlah) AS butuh,
+              IFNULL(MAX(b.Bhn_satuan), '') AS sat
+       FROM tmkb_hdr j
+       INNER JOIN tmkb_dtl i ON i.mkbd_mkb_nomor = j.MKB_NOMOR
+       LEFT JOIN tbahan b ON b.Bhn_kode = i.mkbd_bhn_kode
+       WHERE j.MKB_SPK_NOMOR IN (?)
+       GROUP BY i.mkbd_bhn_kode`,
+      [lookup],
+    );
+
+    if (mkbRows.length > 0) {
+      const mkbPerInduk = new Map();
+      for (const r of mkbRows) {
+        const key = `${indukBahan(r.kode)}|${r.sat}`;
+        mkbPerInduk.set(
+          key,
+          (mkbPerInduk.get(key) || 0) + (Number(r.butuh) || 0),
+        );
+      }
+      const realPerInduk = new Map();
+      for (const r of realRows) {
+        const key = `${indukBahan(r.kode)}|${r.sat}`;
+        realPerInduk.set(
+          key,
+          (realPerInduk.get(key) || 0) + (Number(r.qty) || 0),
+        );
+      }
+      // realisasi per bahan induk dibatasi MKB-nya, lalu dijumlah per satuan
+      const perSatuan = new Map();
+      for (const [key, butuh] of mkbPerInduk) {
+        const sat = key.split("|")[1];
+        const cur = perSatuan.get(sat) || { butuh: 0, capped: 0 };
+        cur.butuh += butuh;
+        cur.capped += Math.min(realPerInduk.get(key) || 0, butuh);
+        perSatuan.set(sat, cur);
+      }
+      const daftar = [...perSatuan.values()].filter((v) => v.butuh > 0);
+      if (
+        daftar.length > 0 &&
+        daftar.every(
+          (v) => round2(v.capped) >= round2(v.butuh * (1 - TOLERANSI_MKB)),
+        )
+      ) {
+        return 1;
+      }
+    }
+  }
+
+  return 2;
 };
 
 /**
