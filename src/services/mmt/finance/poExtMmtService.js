@@ -223,7 +223,10 @@ const getLookupPoForBpb = async (keyword) => {
 /**
  * Lookup Detail PO: Digunakan untuk menarik item-item setelah PO dipilih
  */
-const getPoDetailForBpb = async (noPo) => {
+// sebelumBpb: nomor BPB yang sedang dibuka (ubah/lihat). "Sudah terima/finishing" hanya
+// menghitung BPB milik PO yang sama dengan nomor LEBIH KECIL, jadi sisa yang tampil adalah
+// posisi saat BPB itu dibuat (BPE terkecil ke terbesar). Kosong (BPB baru) = semua BPB.
+const getPoDetailForBpb = async (noPo, sebelumBpb = "") => {
   try {
     const sql = `
             SELECT h.*, 
@@ -234,10 +237,10 @@ const getPoDetailForBpb = async (noPo) => {
                    u.Sup_nama, u.Sup_alamat, u.Sup_kota,
                    (SELECT IFNULL(SUM(bh.bpe_jumlah), 0) 
                     FROM tbpbpoexternal_hdr bh 
-                    WHERE bh.bpe_po = h.poe_nomor) AS totalTerima,
+                    WHERE bh.bpe_po = h.poe_nomor AND (? = '' OR bh.bpe_nomor < ?)) AS totalTerima,
                     (SELECT IFNULL(SUM(bh.bpe_finishing), 0)
                      FROM tbpbpoexternal_hdr bh
-                     WHERE bh.bpe_po = h.poe_nomor) AS totalFinishing
+                     WHERE bh.bpe_po = h.poe_nomor AND (? = '' OR bh.bpe_nomor < ?)) AS totalFinishing
             FROM tpoexternal_hdr h
             LEFT JOIN tspk s ON s.spk_nomor = h.poe_spk_nomor
             LEFT JOIN tdivisi v ON v.kode = s.spk_divisi
@@ -246,7 +249,7 @@ const getPoDetailForBpb = async (noPo) => {
             WHERE h.poe_nomor = ?
         `;
 
-    const [rows] = await pool.query(sql, [noPo]);
+    const [rows] = await pool.query(sql, [sebelumBpb, sebelumBpb, sebelumBpb, sebelumBpb, noPo]);
     if (rows.length === 0) return null;
 
     const header = rows[0];

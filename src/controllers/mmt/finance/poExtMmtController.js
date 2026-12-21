@@ -96,7 +96,10 @@ const getLookupBpb = async (req, res) => {
 const getDetailForBpb = async (req, res) => {
   try {
     const { nomor } = req.params;
-    const data = await poService.getPoDetailForBpb(nomor);
+    const data = await poService.getPoDetailForBpb(
+      nomor,
+      String(req.query.sebelum || ""),
+    );
 
     if (!data) {
       return res.status(404).json({
