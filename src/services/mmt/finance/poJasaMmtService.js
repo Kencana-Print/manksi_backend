@@ -46,7 +46,7 @@ const getPoJasaBrowse = async (startDate, endDate, userCab) => {
         h.poe_nomor AS Nomor, h.poe_tanggal AS Tanggal, h.poe_dateline AS DateLinePO,
         h.poe_cab AS Cab, h.poe_spk_nomor AS SPK, s.spk_nama AS NamaSPK,
         h.poe_sup AS KdSup, IFNULL(u.Sup_nama, h.poe_sup) AS Supplier, h.poe_jumlah AS QtyPO,
-        (SELECT IFNULL(SUM(hh.bpe_jumlah), 0) FROM tbpbpoexternal_hdr hh WHERE hh.bpe_po = h.poe_nomor) AS QtyBPB,
+        ((SELECT IFNULL(SUM(hh.bpe_jumlah), 0) FROM tbpbpoexternal_hdr hh WHERE hh.bpe_po = h.poe_nomor) + (SELECT IFNULL(SUM(bj.bpj_jumlah), 0) FROM tbpj_hdr bj WHERE bj.bpj_po_nomor = h.poe_nomor)) AS QtyBPB,
         h.poe_bahansendiri AS BahanSendiri,
         IFNULL(h.poe_potongan_bahan, 0) AS PotonganBahan,
         IFNULL(h.poe_total_bersih, (h.poe_total - IFNULL(h.poe_potongan_bahan, 0))) AS TagihanBersih,
@@ -87,7 +87,7 @@ const deletePoJasa = async (nomor, userCab) => {
     const [rows] = await connection.query(
       `SELECT poe_tanggal, poe_status, poe_cab,
         DATE_FORMAT(date_create, '%Y-%m-%d') AS tgl_create,
-        (SELECT IFNULL(SUM(bpe_jumlah), 0) FROM tbpbpoexternal_hdr WHERE bpe_po = poe_nomor) as QtyBPB,
+        ((SELECT IFNULL(SUM(bpe_jumlah), 0) FROM tbpbpoexternal_hdr WHERE bpe_po = poe_nomor) + (SELECT IFNULL(SUM(bpj_jumlah), 0) FROM tbpj_hdr WHERE bpj_po_nomor = poe_nomor)) as QtyBPB,
         (SELECT IFNULL(SUM(voud_total), 0) FROM tvoucher_dtl WHERE voud_nota = poe_nomor) as Voucher
        FROM tpojasa_mmt_hdr WHERE poe_nomor = ?`,
       [nomor],
@@ -250,7 +250,7 @@ const getLookupPoForBpb = async (keyword) => {
         h.poe_status AS Status,
         h.poe_jumlah AS TotalQtyPO,
         IFNULL(h.poe_potongan_bahan, 0) AS PotonganBahan,
-        (SELECT IFNULL(SUM(bpe_jumlah), 0) FROM tbpbpoexternal_hdr WHERE bpe_po = h.poe_nomor) AS TotalQtyBPB
+        ((SELECT IFNULL(SUM(bpe_jumlah), 0) FROM tbpbpoexternal_hdr WHERE bpe_po = h.poe_nomor) + (SELECT IFNULL(SUM(bpj_jumlah), 0) FROM tbpj_hdr WHERE bpj_po_nomor = h.poe_nomor)) AS TotalQtyBPB
       FROM tpojasa_mmt_hdr h
       LEFT JOIN tsupplier u ON u.Sup_kode = h.poe_sup
       WHERE 1=1
@@ -283,9 +283,11 @@ const getPoDetailForBpb = async (noPo) => {
         v.divisi AS nama_divisi, 
         j.jo_nama,
         u.Sup_nama, u.Sup_alamat, u.Sup_kota,
-        (SELECT IFNULL(SUM(bh.bpe_jumlah), 0) 
-         FROM tbpbpoexternal_hdr bh 
-         WHERE bh.bpe_po = h.poe_nomor) AS totalTerima,
+        ((SELECT IFNULL(SUM(bh.bpe_jumlah), 0)
+          FROM tbpbpoexternal_hdr bh
+          WHERE bh.bpe_po = h.poe_nomor)
+         + (SELECT IFNULL(SUM(bj.bpj_jumlah), 0)
+            FROM tbpj_hdr bj WHERE bj.bpj_po_nomor = h.poe_nomor)) AS totalTerima,
         (SELECT IFNULL(SUM(bh.bpe_finishing), 0)
          FROM tbpbpoexternal_hdr bh 
          WHERE bh.bpe_po = h.poe_nomor) AS totalFinishing
@@ -343,6 +345,45 @@ const getSudahTerima = async (noPo) => {
 
 // Satuan dasar upah: M2 (panjang x lebar SPK), PCS (per lembar) atau TITIK (mata ayam).
 const SATUAN_KERJA = ["M2", "PCS", "TITIK"];
+// ── Gudang asal PO Jasa MMT ──
+// Kolom poe_gdgp_kode dibuat lewat migrasi (scripts/sql/20261221_tpojasa_mmt_hdr_gudang_asal.sql).
+// Sebelum migrasi dijalankan, fitur gudang asal diam (tidak error).
+let _adaKolomGudang = null;
+const adaKolomGudang = async () => {
+  if (_adaKolomGudang) return true;
+  const [r] = await pool.query(
+    `SELECT 1 FROM information_schema.columns
+     WHERE table_schema = DATABASE() AND table_name = 'tpojasa_mmt_hdr'
+       AND column_name = 'poe_gdgp_kode' LIMIT 1`,
+  );
+  _adaKolomGudang = r.length > 0;
+  return _adaKolomGudang;
+};
+
+// Gudang asal PO Jasa MMT dari master gudang (tgudang), dibatasi GPM dan WH-16, yang aktif.
+const SQL_GUDANG_MMT = `FROM tgudang
+  WHERE gdg_status = 0 AND gdg_kode IN ('GPM', 'WH-16')`;
+
+const getGudangAsalMmt = async () => {
+  const [rows] = await pool.query(
+    `SELECT gdg_kode AS Kode, TRIM(gdg_nama) AS Nama ${SQL_GUDANG_MMT} ORDER BY gdg_kode`,
+  );
+  return { aktif: await adaKolomGudang(), items: rows };
+};
+
+// Gudang asal tersimpan di PO (null bila kolom belum ada / belum diisi).
+const getGudangAsalPo = async (nomorPo, conn = pool) => {
+  if (!(await adaKolomGudang())) return null;
+  const [[r]] = await conn.query(
+    `SELECT h.poe_gdgp_kode AS kode, TRIM(g.gdg_nama) AS nama
+     FROM tpojasa_mmt_hdr h
+     LEFT JOIN tgudang g ON g.gdg_kode = h.poe_gdgp_kode AND g.gdg_status = 0
+     WHERE h.poe_nomor = ?`,
+    [nomorPo],
+  );
+  return r && r.kode && r.nama ? r : null;
+};
+
 const KET_KERJA = "KERJA"; // penanda baris kerja di tpojasa_mmt_dtl_bahan
 const KET_KOMPONEN = "KOMPONEN"; // penanda baris komponen kwitansi
 const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
@@ -384,16 +425,35 @@ const savePoJasa = async (payload, currentUser) => {
     const isNewMode =
       !payload.isEditMode || !nomorPo || nomorPo === "AUTO";
     let approvedPinUrut = 0;
+    let existingPo = null;
 
     if (!String(payload.poe_sup || "").trim()) {
       throw new Error("Mitra / vendor wajib diisi.");
     }
-    // Mitra boleh teks bebas (tanpa master supplier): nama tersimpan di poe_sup (varchar 30).
-    if (String(payload.poe_sup).trim().length > 30) {
-      throw new Error("Nama mitra maksimal 30 karakter.");
+    // Mitra wajib dari master supplier (kode tersimpan di poe_sup), bukan teks bebas,
+    // supaya bisa dicocokkan ke BPB dan Voucher Pembayaran.
+    {
+      const [supRows] = await connection.query(
+        "SELECT Sup_kode FROM tsupplier WHERE Sup_kode = ? LIMIT 1",
+        [String(payload.poe_sup).trim()],
+      );
+      if (supRows.length === 0) {
+        throw new Error(
+          "Mitra harus dipilih dari master supplier (tombol cari), tidak boleh diketik bebas.",
+        );
+      }
     }
     const spkNomor = String(payload.poe_spk_nomor || "").trim();
     if (!spkNomor) throw new Error("Nomor SPK wajib diisi.");
+
+    // Cabang PO Jasa MMT hanya P02/P04/P05/MT1 (bukan HO atau kosong)
+    {
+      const cabPo = String(payload.poe_cab || "").trim().toUpperCase();
+      if (!["P02", "P04", "P05", "MT1"].includes(cabPo)) {
+        throw new Error("Cabang PO Jasa MMT harus P02, P04, P05, atau MT1.");
+      }
+      payload.poe_cab = cabPo;
+    }
 
     // Panjang x lebar selalu dari master SPK
     const [spkRows] = await connection.query(
@@ -416,12 +476,23 @@ const savePoJasa = async (payload, currentUser) => {
       }
     } else {
       const [existingRows] = await connection.query(
-        `SELECT poe_tanggal FROM tpojasa_mmt_hdr WHERE poe_nomor = ? LIMIT 1`,
+        `SELECT poe_tanggal, poe_status, poe_sup, poe_spk_nomor, poe_jumlah, poe_total_bersih,
+                (SELECT IFNULL(SUM(bpj_jumlah), 0) FROM tbpj_hdr WHERE bpj_po_nomor = poe_nomor)
+                + (SELECT IFNULL(SUM(bpe_jumlah), 0) FROM tbpbpoexternal_hdr WHERE bpe_po = poe_nomor)
+                  AS qty_bpb
+         FROM tpojasa_mmt_hdr WHERE poe_nomor = ? LIMIT 1 FOR UPDATE`,
         [nomorPo],
       );
       if (existingRows.length === 0) {
         throw new Error("Data PO Jasa tidak ditemukan.");
       }
+      // PO yang sudah CLOSE (selesai diterima/ditutup di BPB) tidak boleh diubah
+      if (existingRows[0].poe_status === "CLOSE") {
+        throw new Error(
+          "PO Jasa sudah CLOSE. Tidak bisa diubah. Batalkan centang Close PO pada BPB terakhir bila perlu membuka kembali.",
+        );
+      }
+      existingPo = existingRows[0];
 
       const [voucherCheck] = await connection.query(
         `SELECT 1 FROM tvoucher_dtl WHERE voud_nota = ? LIMIT 1`,
@@ -533,6 +604,28 @@ const savePoJasa = async (payload, currentUser) => {
 
     // 4. Header. poe_total = total upah, poe_total_bersih = hasil pembulatan ratusan.
     const totalBulat = bulatkanRatusan(totalUpah);
+    // Pengaman ekstra: PO yang sudah punya BPB, nilai-nilai yang dipakai BPB dikunci
+    if (existingPo && Number(existingPo.qty_bpb) > 0) {
+      const sama = (a, b) => Math.abs(Number(a) - Number(b)) < 0.005;
+      const alasan = [];
+      if (String(existingPo.poe_sup).trim() !== String(payload.poe_sup).trim())
+        alasan.push("mitra");
+      if (String(existingPo.poe_spk_nomor).trim() !== spkNomor) alasan.push("SPK");
+      if (!sama(existingPo.poe_jumlah, maxOutput)) alasan.push("output/jumlah");
+      if (!sama(existingPo.poe_total_bersih, totalBulat)) alasan.push("total upah");
+      if (alasan.length)
+        throw new Error(
+          `PO sudah punya BPB (diterima ${Number(existingPo.qty_bpb).toLocaleString("id-ID")}). ${alasan.join(", ")} tidak bisa diubah. Hanya keterangan, tanggal, dan komponen yang boleh diubah.`,
+        );
+    }
+    const gdgAsal = String(payload.poe_gdgp_kode || "").trim();
+    if (gdgAsal) {
+      const [ok] = await connection.query(
+        `SELECT 1 ${SQL_GUDANG_MMT} AND gdg_kode = ? LIMIT 1`,
+        [gdgAsal],
+      );
+      if (!ok.length) throw new Error("Gudang asal tidak valid untuk MMT.");
+    }
     await connection.query(
       `INSERT INTO tpojasa_mmt_hdr (
         poe_nomor, poe_tanggal, poe_dateline, poe_cab, poe_spk_nomor, poe_sup, poe_ket,
@@ -586,6 +679,13 @@ const savePoJasa = async (payload, currentUser) => {
          SET pin_dipakai = "Y" 
          WHERE pin_trs = ? AND pin_nomor = ? AND pin_urut = ?`,
         [PIN_TRS, nomorPo, urutDipakai],
+      );
+    }
+
+    if (await adaKolomGudang()) {
+      await connection.query(
+        `UPDATE tpojasa_mmt_hdr SET poe_gdgp_kode = ? WHERE poe_nomor = ?`,
+        [gdgAsal || null, nomorPo],
       );
     }
 
@@ -929,4 +1029,6 @@ module.exports = {
   syncSpk,
   hitungUpahKerja,
   bulatkanRatusan,
+  getGudangAsalMmt,
+  getGudangAsalPo,
 };

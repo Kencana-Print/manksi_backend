@@ -1,9 +1,58 @@
 const db = require("../../config/database");
 const tutupBukuService = require("../tutupBukuService");
 const spkFormService = require("../ppic/spkFormService");
+const { getGudangAsalPo } = require("../mmt/finance/poJasaMmtService");
 
 // Cabang yang boleh membuat BPB Jasa
 const CAB_BPB_JASA = ["P01", "P04", "P05"];
+
+// ── PO Jasa MMT (tpojasa_mmt_hdr) sebagai sumber PO BPB Jasa ─────────────
+// Nomor PO MMT: PJM/xxxxx/yyyy. Tarif per unit = total bersih PO / jumlah PO,
+// jadi total semua BPB = total bersih PO. Tabel BPB tetap tbpj_hdr/tbpj_dtl.
+const TARIF_MMT_SQL = `ROUND(m.poe_total_bersih / NULLIF(m.poe_jumlah, 0), 4)`;
+
+// Cari PO di tabel garmen dulu, lalu PO Jasa MMT. null = tidak ada.
+const cariPo = async (poNomor, conn = db) => {
+  const [[g]] = await conn.query(
+    `SELECT pojh_cab AS cab FROM tpojasa_hdr WHERE pojh_nomor = ?`,
+    [poNomor],
+  );
+  if (g) return { isMmt: false, cab: String(g.cab || "").trim().toUpperCase() };
+  const [[m]] = await conn.query(
+    `SELECT poe_cab AS cab, poe_jumlah AS jumlah, poe_status AS status
+     FROM tpojasa_mmt_hdr WHERE poe_nomor = ?`,
+    [poNomor],
+  );
+  if (m)
+    return {
+      isMmt: true,
+      cab: String(m.cab || "").trim().toUpperCase(),
+      jumlah: Number(m.jumlah) || 0,
+      status: m.status,
+    };
+  return null;
+};
+
+// Status PO Jasa MMT mengikuti total BPB: OPEN -> PROSES -> CLOSE
+// (CLOSE juga bila user mencentang Close PO).
+const syncStatusPoMmt = async (conn, poNomor, tutup = false) => {
+  const [[po]] = await conn.query(
+    `SELECT poe_jumlah AS jumlah FROM tpojasa_mmt_hdr WHERE poe_nomor = ? FOR UPDATE`,
+    [poNomor],
+  );
+  if (!po) return;
+  const [[t]] = await conn.query(
+    `SELECT IFNULL(SUM(bpj_jumlah), 0) AS total FROM tbpj_hdr WHERE bpj_po_nomor = ?`,
+    [poNomor],
+  );
+  const total = Number(t.total) || 0;
+  const status =
+    total > 0 && (tutup || total >= Number(po.jumlah)) ? "CLOSE" : total > 0 ? "PROSES" : "OPEN";
+  await conn.query(`UPDATE tpojasa_mmt_hdr SET poe_status = ? WHERE poe_nomor = ?`, [
+    status,
+    poNomor,
+  ]);
+};
 
 // ─────────────────────────────────────────────────────────
 // GENERATE NOMOR
@@ -60,7 +109,7 @@ const getDataPO = async (poNomor) => {
      WHERE h.pojh_nomor = ?`,
     [poNomor],
   );
-  if (!hdr) throw new Error("Nomor PO tidak ditemukan.");
+  if (!hdr) return getDataPoMmt(poNomor);
 
   // Detail bahan (filter statuspotong <> 1, sesuai Delphi)
   const [dtl] = await db.query(
@@ -92,6 +141,116 @@ const getDataPO = async (poNomor) => {
   );
 
   return { header: hdr, detail: dtl };
+};
+
+// Rincian PO Jasa MMT untuk ditampilkan di form BPB: baris kerja (biaya), komponen yang
+// dikirim ke mitra, dan ringkasan nilai. Hanya baca.
+const getRincianPoMmt = async (poNomor, conn = db) => {
+  const [dtl] = await conn.query(
+    `SELECT poeb_nama, poeb_satuan, poeb_est_pakai, poeb_qty_keluar,
+            poeb_harga, poeb_potongan, poeb_ket
+     FROM tpojasa_mmt_dtl_bahan WHERE poeb_nomor = ? ORDER BY poeb_nourut`,
+    [poNomor],
+  );
+  const [[h]] = await conn.query(
+    `SELECT m.poe_total, m.poe_total_bersih, IFNULL(m.poe_potongan_bahan, 0) AS potongan,
+            IFNULL((SELECT SUM(poed2_nominal) FROM tpojasa_mmt_dtl2
+                    WHERE poed2_nomor = m.poe_nomor), 0) AS dp,
+            COALESCE(sk.spk_panjang, ms.mspk_panjang) AS panjang,
+            COALESCE(sk.spk_lebar, ms.mspk_lebar) AS lebar
+     FROM tpojasa_mmt_hdr m
+     LEFT JOIN tspk sk ON sk.spk_nomor = m.poe_spk_nomor
+     LEFT JOIN tmemospk ms ON ms.mspk_nomor = m.poe_spk_nomor
+     WHERE m.poe_nomor = ?`,
+    [poNomor],
+  );
+  const kerja = dtl
+    .filter((d) => d.poeb_ket === "KERJA")
+    .map((d) => ({
+      jenis: d.poeb_nama,
+      satuan: d.poeb_satuan,
+      basis: Number(d.poeb_est_pakai) || 0,
+      tarif: Number(d.poeb_harga) || 0,
+      output: Number(d.poeb_qty_keluar) || 0,
+      upah: Number(d.poeb_potongan) || 0,
+    }));
+  const komponen = dtl
+    .filter((d) => d.poeb_ket === "KOMPONEN")
+    .map((d) => ({
+      nama: d.poeb_nama,
+      satuan: d.poeb_satuan,
+      qty: Number(d.poeb_qty_keluar) || 0,
+    }));
+  return {
+    kerja,
+    komponen,
+    biaya: {
+      totalUpah: Number(h?.poe_total) || 0,
+      potongan: Number(h?.potongan) || 0,
+      dp: Number(h?.dp) || 0,
+      totalBersih: Number(h?.poe_total_bersih) || 0,
+      panjang: Number(h?.panjang) || 0,
+      lebar: Number(h?.lebar) || 0,
+    },
+  };
+};
+
+// Bentuk respons sama dengan PO garmen supaya form tidak perlu dua jalur.
+const getDataPoMmt = async (poNomor) => {
+  const [[m]] = await db.query(
+    `SELECT
+       m.poe_nomor AS pojh_nomor, m.poe_cab AS pojh_cab,
+       DATE_FORMAT(m.poe_tanggal, '%Y-%m-%d') AS pojh_tanggal,
+       m.poe_ket AS pojh_keterangan, g.gdgp_kode AS pojh_gdgp_kode,
+       g.gdgp_kode AS gdgp_tujuan_kode, g.gdgp_nama AS gdgp_tujuan_nama,
+       m.poe_sup AS pojh_sup_kode, '' AS pojh_jasa_kode,
+       m.poe_spk_nomor AS pojh_spk_nomor, m.poe_jumlah AS pojh_jumlah,
+       ${TARIF_MMT_SQL} AS pojh_tarif,
+       0 AS pojh_status_ppn, m.poe_status,
+       'JASA MMT' AS jasa_nama,
+       s.sup_nama, s.sup_alamat, s.sup_kota, s.sup_top,
+       IFNULL(sk.spk_nama, ms.mspk_nama) AS spk_nama,
+       IFNULL(sk.spk_jumlah, ms.mspk_jumlah) AS spk_jumlah,
+       DATE_FORMAT(IFNULL(sk.spk_tanggal, ms.mspk_tanggal), '%Y-%m-%d') AS tgl_spk,
+       IFNULL(sk.spk_sablon, '-') AS xsablon,
+       IFNULL(sk.spk_bordir, '-') AS xbordir,
+       IFNULL(o.jo_nama, o2.jo_nama) AS jo_nama, g.gdgp_nama,
+       IFNULL(sk.spk_ukuran, ms.mspk_ukuran) AS spk_ukuran,
+       IFNULL(sk.spk_kain, ms.mspk_kain) AS spk_kain,
+       IFNULL(sk.spk_finishing, ms.mspk_finishing) AS spk_finishing,
+       DATE_FORMAT(IFNULL(sk.spk_dateline, ms.mspk_dateline), '%Y-%m-%d') AS spk_dateline,
+       IFNULL(sk.spk_keterangan, ms.mspk_keterangan) AS spk_ket,
+       IFNULL(sk.spk_cus_kode, ms.mspk_cus_kode) AS spk_cus_kode,
+       IFNULL((SELECT SUM(hh.bpj_jumlah) FROM tbpj_hdr hh
+               WHERE hh.bpj_po_nomor = m.poe_nomor), 0) AS sudah_terima
+     FROM tpojasa_mmt_hdr m
+     INNER JOIN tsupplier s ON s.sup_kode = m.poe_sup
+     LEFT  JOIN tspk sk ON sk.spk_nomor = m.poe_spk_nomor
+     LEFT  JOIN tmemospk ms ON ms.mspk_nomor = m.poe_spk_nomor
+     LEFT  JOIN tjenisorder o ON o.jo_kode = sk.spk_jo_kode
+     LEFT  JOIN tjenisorder o2 ON o2.jo_kode = ms.mspk_jo_kode
+     LEFT  JOIN tgudangproduksi g ON g.gdgp_kode = 'MMT01' AND g.gdgp_aktif = 0
+     WHERE m.poe_nomor = ?`,
+    [poNomor],
+  );
+  if (!m) throw new Error("Nomor PO tidak ditemukan.");
+  if (m.poe_status === "CLOSE")
+    throw new Error("PO Jasa MMT sudah CLOSE. Tidak bisa dibuatkan BPB.");
+  // PO MMT tidak punya detail bahan: BPB cukup mencatat Jml Terima di header.
+  // Gudang asal dipilih di PO Jasa MMT; bila belum diisi, tetap default master
+  const asal = await getGudangAsalPo(poNomor);
+  if (asal) {
+    m.pojh_gdgp_kode = asal.kode;
+    m.gdgp_nama = asal.nama;
+  }
+  // Gdg Tujuan awal = gudang asal PO (bisa diganti user); kosong bila PO belum punya
+  m.gdgp_tujuan_kode = asal?.kode || null;
+  m.gdgp_tujuan_nama = asal?.nama || null;
+  return {
+    header: { ...m, is_mmt: 1 },
+    detail: [],
+    rincianMmt: await getRincianPoMmt(poNomor),
+  };
 };
 
 // ─────────────────────────────────────────────────────────
@@ -260,7 +419,47 @@ const cekStatusInv = async (nomor) => {
 // GET BY NOMOR (untuk form edit)
 // Sesuai Delphi loaddataall
 // ─────────────────────────────────────────────────────────
+// Status tutup buku & PIN5 untuk satu BPB Jasa (dipakai form edit garmen dan MMT)
+const statusTutup = async (nomor, tanggal) => {
+  const zdtClose = await tutupBukuService.getTanggalTutupBuku();
+  const zClose = await tutupBukuService.getManualTutupBuku("BPB JASA");
+  const tglTrx = new Date(tanggal);
+  const isClose = zClose ? tglTrx < zClose : tglTrx < zdtClose;
+
+  let pin5Status = "";
+  let pin5Urut = 0;
+  if (isClose) {
+    const [pinRows] = await db.query(
+      `SELECT pin_acc, pin_dipakai, pin_urut
+       FROM tspk_pin5
+       WHERE pin_trs = 'BPB JASA' AND pin_nomor = ?
+       ORDER BY pin_urut DESC LIMIT 1`,
+      [nomor],
+    );
+    if (!pinRows.length) {
+      pin5Status = "MINTA";
+    } else {
+      const p = pinRows[0];
+      pin5Urut = p.pin_urut;
+      if (p.pin_acc === "" && p.pin_dipakai === "") pin5Status = "WAIT";
+      else if (p.pin_acc === "Y" && p.pin_dipakai === "") pin5Status = "ACC";
+      else if (p.pin_acc === "N") pin5Status = "TOLAK";
+      else pin5Status = "MINTA";
+    }
+  }
+
+  return { isClose, pin5Status, pin5Urut };
+};
+
 const getById = async (nomor) => {
+  const [[cek]] = await db.query(
+    `SELECT 1 AS mmt FROM tbpj_hdr h
+     INNER JOIN tpojasa_mmt_hdr m ON m.poe_nomor = h.bpj_po_nomor
+     WHERE h.bpj_nomor = ?`,
+    [nomor],
+  );
+  if (cek) return getByIdMmt(nomor);
+
   const [[hdr]] = await db.query(
     `SELECT
        h.bpj_nomor,
@@ -368,32 +567,7 @@ const getById = async (nomor) => {
   );
 
   // Cek tutup buku & PIN5 — sesuai Delphi loaddataall cekClose
-  const zdtClose = await tutupBukuService.getTanggalTutupBuku();
-  const zClose = await tutupBukuService.getManualTutupBuku("BPB JASA");
-  const tglTrx = new Date(hdr.bpj_tanggal);
-  const isClose = zClose ? tglTrx < zClose : tglTrx < zdtClose;
-
-  let pin5Status = "";
-  let pin5Urut = 0;
-  if (isClose) {
-    const [pinRows] = await db.query(
-      `SELECT pin_acc, pin_dipakai, pin_urut
-       FROM tspk_pin5
-       WHERE pin_trs = 'BPB JASA' AND pin_nomor = ?
-       ORDER BY pin_urut DESC LIMIT 1`,
-      [nomor],
-    );
-    if (!pinRows.length) {
-      pin5Status = "MINTA";
-    } else {
-      const p = pinRows[0];
-      pin5Urut = p.pin_urut;
-      if (p.pin_acc === "" && p.pin_dipakai === "") pin5Status = "WAIT";
-      else if (p.pin_acc === "Y" && p.pin_dipakai === "") pin5Status = "ACC";
-      else if (p.pin_acc === "N") pin5Status = "TOLAK";
-      else pin5Status = "MINTA";
-    }
-  }
+  const { isClose, pin5Status, pin5Urut } = await statusTutup(nomor, hdr.bpj_tanggal);
 
   // Info babaran std untuk komponen aktif
   let babaranStd = 0;
@@ -408,6 +582,91 @@ const getById = async (nomor) => {
     pin5Urut,
     isClose,
     babaranStd,
+  };
+};
+
+// BPB Jasa dari PO Jasa MMT: header saja (tanpa detail bahan).
+const getByIdMmt = async (nomor) => {
+  const [[hdr]] = await db.query(
+    `SELECT
+       h.bpj_nomor,
+       DATE_FORMAT(h.bpj_tanggal,    '%Y-%m-%d') AS bpj_tanggal,
+       h.bpj_po_nomor, h.bpj_sup_kode,
+       DATE_FORMAT(h.bpj_jatuhtempo, '%Y-%m-%d') AS bpj_jatuhtempo,
+       h.bpj_jumlah, h.bpj_gdgp_kode, h.bpj_cab,
+       h.bpj_supplier, h.bpj_nomaterial, h.bpj_bhn_kode,
+       h.bpj_qty_berat, h.bpj_sat_berat,
+       h.bpj_komponen, h.bpj_kelompok_tujuan, h.bpj_alasan,
+       h.bpj_status_inv, h.bpj_bayar_realisasi,
+       h.bpj_status_ppn, h.bpj_ppn,
+       h.user_create, h.user_modified,
+       DATE_FORMAT(h.date_create, '%Y-%m-%d %H:%i') AS date_create,
+       m.poe_cab AS pojh_cab, ga.gdgp_kode AS gdgp_asal_kode,
+       m.poe_ket AS pojh_keterangan, '' AS pojh_jasa_kode,
+       m.poe_spk_nomor AS pojh_spk_nomor,
+       m.poe_jumlah AS pojh_jumlah, ${TARIF_MMT_SQL} AS pojh_tarif,
+       0 AS pojh_status_ppn,
+       IF(m.poe_status = 'CLOSE', 1, 0) AS pojh_status,
+       'JASA MMT' AS jasa_nama, 1 AS is_mmt,
+       s.sup_nama, s.sup_alamat, s.sup_kota, s.sup_top,
+       IFNULL(sk.spk_nama, ms.mspk_nama) AS spk_nama,
+       IFNULL(sk.spk_jumlah, ms.mspk_jumlah) AS spk_jumlah,
+       DATE_FORMAT(IFNULL(sk.spk_tanggal, ms.mspk_tanggal), '%Y-%m-%d') AS tgl_spk,
+       IFNULL(sk.spk_sablon, '-') AS xsablon,
+       IFNULL(sk.spk_bordir, '-') AS xbordir,
+       IFNULL(o.jo_nama, o2.jo_nama) AS jo_nama,
+       IFNULL(sk.spk_ukuran, ms.mspk_ukuran) AS spk_ukuran,
+       IFNULL(sk.spk_kain, ms.mspk_kain) AS spk_kain,
+       IFNULL(sk.spk_finishing, ms.mspk_finishing) AS spk_finishing,
+       DATE_FORMAT(IFNULL(sk.spk_dateline, ms.mspk_dateline), '%Y-%m-%d') AS spk_dateline,
+       IFNULL(sk.spk_keterangan, ms.mspk_keterangan) AS spk_ket,
+       IFNULL(sk.spk_cus_kode, ms.mspk_cus_kode) AS spk_cus_kode,
+       ga.gdgp_nama AS gdgp_asal_nama,
+       gt.gdgp_nama AS gdgp_tujuan_nama,
+       IFNULL((SELECT SUM(hh.bpj_jumlah) FROM tbpj_hdr hh
+               WHERE hh.bpj_po_nomor = m.poe_nomor), 0) - h.bpj_jumlah AS sudah_terima
+     FROM tbpj_hdr h
+     INNER JOIN tpojasa_mmt_hdr m ON m.poe_nomor = h.bpj_po_nomor
+     INNER JOIN tsupplier s ON s.sup_kode = m.poe_sup
+     LEFT  JOIN tspk sk ON sk.spk_nomor = m.poe_spk_nomor
+     LEFT  JOIN tmemospk ms ON ms.mspk_nomor = m.poe_spk_nomor
+     LEFT  JOIN tjenisorder o ON o.jo_kode = sk.spk_jo_kode
+     LEFT  JOIN tjenisorder o2 ON o2.jo_kode = ms.mspk_jo_kode
+     LEFT  JOIN tgudangproduksi ga ON ga.gdgp_kode = 'MMT01' AND ga.gdgp_aktif = 0
+     LEFT  JOIN tgudangproduksi gt ON gt.gdgp_kode = h.bpj_gdgp_kode
+     WHERE h.bpj_nomor = ?`,
+    [nomor],
+  );
+  if (!hdr) return null;
+  const asal = await getGudangAsalPo(hdr.bpj_po_nomor);
+  if (asal) {
+    hdr.gdgp_asal_kode = asal.kode;
+    hdr.gdgp_asal_nama = asal.nama;
+  }
+  // Gudang tujuan MMT berasal dari master tgudang (GPM/WH-16), bukan tgudangproduksi
+  if (!hdr.gdgp_tujuan_nama && hdr.bpj_gdgp_kode) {
+    const [[gt]] = await db.query(
+      `SELECT TRIM(gdg_nama) AS nama FROM tgudang WHERE gdg_kode = ?`,
+      [hdr.bpj_gdgp_kode],
+    );
+    if (gt) hdr.gdgp_tujuan_nama = gt.nama;
+  }
+  hdr.tgl_minta = "";
+  hdr.nama_kain = "";
+  hdr.sat_kain = "";
+  hdr.jml_kain = 0;
+  hdr.sudah_kain = 0;
+  hdr.kurang_kain = 0;
+  hdr.sup_kode_kain = "";
+  const { isClose, pin5Status, pin5Urut } = await statusTutup(nomor, hdr.bpj_tanggal);
+  return {
+    header: hdr,
+    detail: [],
+    rincianMmt: await getRincianPoMmt(hdr.bpj_po_nomor),
+    pin5Status,
+    pin5Urut,
+    isClose,
+    babaranStd: 0,
   };
 };
 
@@ -447,13 +706,12 @@ const save = async (data, userKode, isNew) => {
 
   // Cabang BPB mengikuti cabang PO (bukan kiriman klien). Hanya P01/P04/P05,
   // dan harus dalam izin cabang user.
-  const [[poCab]] = await db.query(
-    `SELECT pojh_cab FROM tpojasa_hdr WHERE pojh_nomor = ?`,
-    [PoNomor],
-  );
-  if (!poCab) throw new Error(`PO ${PoNomor} tidak ditemukan.`);
-  const Cab = String(poCab.pojh_cab || data.Cab || "").trim().toUpperCase();
-  if (Cab && !CAB_BPB_JASA.includes(Cab))
+  const po = await cariPo(PoNomor);
+  if (!po) throw new Error(`PO ${PoNomor} tidak ditemukan.`);
+  const isMmt = po.isMmt;
+  const Cab = String(po.cab || data.Cab || "").trim().toUpperCase();
+  // PO Jasa MMT boleh cabang MMT mana pun (P05/P02/MT1...), selama dalam izin user
+  if (Cab && !isMmt && !CAB_BPB_JASA.includes(Cab))
     throw new Error(`Cabang ${Cab} tidak bisa membuat BPB Jasa.`);
   if (Cab && cabs && !cabs.includes(Cab))
     throw new Error("PO tsb bukan cabang anda.");
@@ -462,12 +720,22 @@ const save = async (data, userKode, isNew) => {
     throw new Error("Jumlah Terima masih kosong.");
   if (!GdgpKode) throw new Error("Nama Gudang produksi harus diisi.");
 
+  // PO Jasa MMT: jumlah terima tidak boleh melebihi sisa PO, PPN opsional
+  let ppnAktif = 0;
+  let ppnPersen = 0;
+  if (isMmt) {
+    ppnAktif = Number(data.StatusPpn) ? 1 : 0;
+    ppnPersen = ppnAktif ? Number(data.PpnPersen) || 0 : 0;
+    if (ppnAktif && !(ppnPersen > 0 && ppnPersen <= 100))
+      throw new Error("Persen PPN tidak valid.");
+  }
+
   // Validasi komponen (sesuai Delphi, pakai tgl cutoff 01-12-2024)
   const CUTOFF_DATE = new Date("2024-12-01");
   const tglSpk = data.TglSpk ? new Date(data.TglSpk) : null;
   const spkNomor = data.SpkNomor || "";
 
-  if (tglSpk && tglSpk >= CUTOFF_DATE) {
+  if (!isMmt && tglSpk && tglSpk >= CUTOFF_DATE) {
     if (GdgpAsalKode === "GP001") {
       const ok = await cekKomponen(spkNomor, "POTONG");
       if (!ok)
@@ -487,7 +755,7 @@ const save = async (data, userKode, isNew) => {
 
   // Validasi J07 (CUTTING)
   const jasaKode = data.JasaKode || "";
-  if (jasaKode === "J07") {
+  if (!isMmt && jasaKode === "J07") {
     if (!QtyBerat || Number(QtyBerat) === 0)
       throw new Error("Babaran tidak boleh kosong. Cek jumlah dan berat kain!");
     if (!Komponen) throw new Error("Komponen belum dipilih.");
@@ -544,12 +812,50 @@ const save = async (data, userKode, isNew) => {
         "Sudah dibuat Voucher Pembayaran. Jumlah terima per komponen tidak bisa diubah.",
       );
     }
+    if (isMmt) {
+      const [[pl]] = await db.query(
+        `SELECT bpj_status_ppn, bpj_ppn FROM tbpj_hdr WHERE bpj_nomor = ?`,
+        [data.Nomor],
+      );
+      if (
+        Number(pl.bpj_status_ppn) !== ppnAktif ||
+        Number(pl.bpj_ppn) !== ppnPersen
+      )
+        throw new Error(
+          "Sudah dibuat Voucher Pembayaran. PPN tidak bisa diubah.",
+        );
+    }
     hanyaUbahBerat = true;
   }
 
   const conn = await db.getConnection();
   try {
     await conn.beginTransaction();
+
+    // PO Jasa MMT: kunci baris PO lalu cek ulang sisa di dalam transaksi, supaya dua BPB
+    // yang disimpan bersamaan tidak sama-sama lolos. BPB baru atas PO CLOSE ditolak.
+    if (isMmt) {
+      const [[kunci]] = await conn.query(
+        `SELECT poe_jumlah AS jumlah, poe_status AS status
+         FROM tpojasa_mmt_hdr WHERE poe_nomor = ? FOR UPDATE`,
+        [PoNomor],
+      );
+      if (!kunci) throw new Error(`PO ${PoNomor} tidak ditemukan.`);
+      if (isNew && kunci.status === "CLOSE")
+        throw new Error(
+          `PO ${PoNomor} sudah CLOSE. BPB baru tidak bisa dibuat. Buka kembali PO (batalkan centang Close PO pada BPB terakhir) bila masih ada yang diterima.`,
+        );
+      const [[sdh]] = await conn.query(
+        `SELECT IFNULL(SUM(bpj_jumlah), 0) AS total FROM tbpj_hdr
+         WHERE bpj_po_nomor = ? AND bpj_nomor <> ?`,
+        [PoNomor, isNew ? "" : data.Nomor || ""],
+      );
+      const sisa = Number(kunci.jumlah) - Number(sdh.total);
+      if (Number(JumlahTerima) > sisa + 0.0001)
+        throw new Error(
+          `Jumlah terima ${Number(JumlahTerima).toLocaleString("id-ID")} melebihi sisa PO (${sisa.toLocaleString("id-ID")}). Kurangi jumlah terima.`,
+        );
+    }
 
     let nomor = isNew ? await generateNomor(Tanggal, conn) : data.Nomor;
 
@@ -646,10 +952,19 @@ const save = async (data, userKode, isNew) => {
       );
     }
 
+    // PPN BPB Jasa MMT (kolom bpj_status_ppn / bpj_ppn hanya dipakai PO MMT)
+    if (isMmt) {
+      await conn.query(
+        `UPDATE tbpj_hdr SET bpj_status_ppn = ?, bpj_ppn = ? WHERE bpj_nomor = ?`,
+        [ppnAktif, ppnPersen, nomor],
+      );
+    }
+
     // Delete + insert detail
     await conn.query(`DELETE FROM tbpj_dtl WHERE bpjd_bpj_nomor = ?`, [nomor]);
 
-    for (const row of Detail) {
+    // PO Jasa MMT tidak punya detail bahan: hanya header
+    for (const row of isMmt ? [] : Detail) {
       if (!row.kode || Number(row.jumlah) <= 0) continue;
       // Status: Delay=0, True=1, Cancel=2
       const status =
@@ -678,7 +993,9 @@ const save = async (data, userKode, isNew) => {
 
     // Update status PO jika chkStatus
     // Sesuai Delphi: simpandata update pojh_status
-    if (data.StatusPo !== undefined) {
+    if (isMmt) {
+      await syncStatusPoMmt(conn, PoNomor, !!data.StatusPo);
+    } else if (data.StatusPo !== undefined) {
       await conn.query(
         `UPDATE tpojasa_hdr SET pojh_status = ? WHERE pojh_nomor = ?`,
         [data.StatusPo ? 1 : 0, PoNomor],
@@ -715,4 +1032,5 @@ module.exports = {
   cekStatusInv,
   getById,
   save,
+  syncStatusPoMmt,
 };

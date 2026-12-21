@@ -95,6 +95,15 @@ const checkPin = async (req, res) => {
   }
 };
 
+const getGudangAsal = async (req, res) => {
+  try {
+    const data = await poService.getGudangAsalMmt();
+    res.json({ success: true, ...data });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
 const getLookupBpb = async (req, res) => {
   try {
     const { q } = req.query;
@@ -238,6 +247,7 @@ module.exports = {
   submitPin,
   checkPin,
   getLookupBpb,
+  getGudangAsal,
   getDetailForBpb,
   getSudahTerima,
   save,

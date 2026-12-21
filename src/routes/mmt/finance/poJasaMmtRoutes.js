@@ -33,6 +33,7 @@ router.use(verifyToken);
 
 // === Dipakai menu lain (BPB MMT): cukup login ===
 router.get("/lookup-bpb", poCtrl.getLookupBpb);
+router.get("/gudang-asal", poCtrl.getGudangAsal);
 router.get("/date-close", poCtrl.getDateClose);
 router.get("/date-close/:modul", poCtrl.getDateClose);
 router.get("/detail/:nomor", poCtrl.getDetailForBpb);

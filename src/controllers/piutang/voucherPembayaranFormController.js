@@ -38,13 +38,14 @@ const getNotaDetail = async (req, res) => {
 
 const searchNota = async (req, res) => {
   try {
-    const { type, supKode, search, cab } = req.query;
+    const { type, supKode, search, cab, statusPpn } = req.query;
     const data = await svc.searchNota(
       type,
       supKode,
       search,
       cabScope(req.user),
       cab || "",
+      statusPpn === undefined || statusPpn === "" ? null : Number(statusPpn) ? 1 : 0,
     );
     res.json({ success: true, data });
   } catch (err) {

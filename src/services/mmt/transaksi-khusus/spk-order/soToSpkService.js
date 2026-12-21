@@ -617,16 +617,39 @@ const generateNomorLegacy = async (perushKode, joKode, conn) => {
 // ============================================================
 const getDetail = async (nomor) => {
   const [header] = await db.query(
-    `SELECT s.*, j.jo_nama, a.sal_nama, p.perush_nama, c.cus_nama, c.cus_perfect
+    `SELECT s.*,
+            COALESCE(
+              NULLIF(TRIM(s.spk_repeat), ''),
+              NULLIF(TRIM(so.so_repeat), ''),
+              NULLIF(TRIM(legacy_so.spk_repeat), ''),
+              ''
+            ) AS spk_repeat,
+            j.jo_nama, a.sal_nama, p.perush_nama, c.cus_nama, c.cus_perfect,
+            m.mspk_mh_nomor AS spk_mh_nomor,
+            m.mspk_referensi AS spk_map_referensi,
+            m.mspk_cab AS spk_map_cab
      FROM tspk s
+     LEFT JOIN tsalesorder so ON so.so_nomor = s.spk_so_ref
+     LEFT JOIN tspk legacy_so ON legacy_so.spk_nomor = s.spk_so_ref AND legacy_so.spk_is_so = 1
      LEFT JOIN tjenisorder j ON s.spk_jo_kode = j.jo_kode
      LEFT JOIN tsales a ON s.spk_sal_kode = a.sal_kode
      LEFT JOIN tperusahaan p ON s.spk_perush_kode = p.perush_kode
      LEFT JOIN tcustomer c ON s.spk_cus_kode = c.cus_kode
+     LEFT JOIN tmemospk m ON m.mspk_nomor = s.spk_memo
      WHERE s.spk_nomor = ? AND s.spk_is_so = 0`,
     [nomor],
   );
   if (header.length === 0) throw new Error("Data SPK PPIC tidak ditemukan.");
+
+  // Gambar desain: dipakai frontend sebagai kandidat pertama
+  const h = header[0];
+  const hCab = (h.spk_cab || h.spk_map_cab || "HO-").trim().toUpperCase();
+  const hMap = (h.spk_memo || "").trim();
+  const hRef = (h.spk_map_referensi || "").trim();
+  const hSo = (h.spk_so_ref || h.spk_nomor || "").trim();
+  h.image_url =
+    resolveImageUrl(hCab, hMap, hSo) ||
+    (hRef ? resolveImageUrl(hCab, hRef, "") : null);
 
   const isPremium = isPremiumWorkshop(header[0].spk_cab);
 
