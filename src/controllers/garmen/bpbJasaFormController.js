@@ -1,4 +1,5 @@
 const svc = require("../../services/garmen/bpbJasaFormService");
+const { cabScope } = require("../../middleware/cabangScope");
 
 const getDataPO = async (req, res) => {
   try {
@@ -8,6 +9,12 @@ const getDataPO = async (req, res) => {
         .status(400)
         .json({ success: false, message: "Nomor PO wajib." });
     const data = await svc.getDataPO(nomor);
+    const cabs = cabScope(req.user);
+    const cabPo = String(data?.header?.pojh_cab || "").trim().toUpperCase();
+    if (cabs && cabPo && !cabs.includes(cabPo))
+      return res
+        .status(403)
+        .json({ success: false, message: "PO tsb bukan cabang anda." });
     res.json({ success: true, data });
   } catch (err) {
     res.status(400).json({ success: false, message: err.message });
@@ -77,7 +84,11 @@ const getById = async (req, res) => {
 const save = async (req, res) => {
   try {
     const userKode = req.user?.kode || req.user?.user_kode || "";
-    const nomor = await svc.save(req.body, userKode, true);
+    const nomor = await svc.save(
+      { ...req.body, cabs: cabScope(req.user) },
+      userKode,
+      true,
+    );
     res.json({ success: true, data: { nomor }, message: "Berhasil disimpan." });
   } catch (err) {
     res.status(400).json({ success: false, message: err.message });
@@ -87,7 +98,11 @@ const save = async (req, res) => {
 const update = async (req, res) => {
   try {
     const userKode = req.user?.kode || req.user?.user_kode || "";
-    const data = { ...req.body, Nomor: req.body.Nomor || req.params.nomor };
+    const data = {
+      ...req.body,
+      Nomor: req.body.Nomor || req.params.nomor,
+      cabs: cabScope(req.user),
+    };
     const nomor = await svc.save(data, userKode, false);
     res.json({ success: true, data: { nomor }, message: "Berhasil diupdate." });
   } catch (err) {

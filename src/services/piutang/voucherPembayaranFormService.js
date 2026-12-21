@@ -258,6 +258,15 @@ const alasanPoBahanTidakValid = async (po, sup, statusPpn) => {
   return `PO ${po} tidak memiliki baris bahan.`;
 };
 
+// Cabang efektif untuk nota BPB Jasa: irisan izin user (cabs; null = semua) dengan
+// cabang yang dipilih (mis. "P05" untuk BPB Jasa MMT). null = tanpa filter cabang.
+const cabEfektif = (cabs, pilih) => {
+  const p = String(pilih || "").trim().toUpperCase();
+  if (!p) return cabs;
+  if (cabs && !cabs.includes(p)) return [];
+  return [p];
+};
+
 // ── PO External MMT (POE) dan PO Jasa MMT (POJ) ──────────────────────
 // Diperlakukan seperti PO Bahan: supplier harus cocok, voucher yang sedang diedit tidak
 // dihitung "sudah dibayar", dan voucher atas BPB milik PO (khusus POE: tbpbpoexternal_hdr)
@@ -322,6 +331,16 @@ const getInfoPoMmt = async (
       [tot.nomor, excludeVou],
     );
     dibayarBpb = Number(bv.dibayar);
+  } else {
+    // PO Jasa MMT: voucher atas BPB Jasa (tbpj_hdr) milik PO ikut mengurangi sisa
+    const [[bv]] = await db.query(
+      `SELECT IFNULL(SUM(v.voud_total), 0) AS dibayar
+       FROM tbpj_hdr b
+       INNER JOIN tvoucher_dtl v ON v.voud_nota = b.bpj_nomor
+       WHERE b.bpj_po_nomor = ? AND v.voud_vou_nomor <> ?`,
+      [tot.nomor, excludeVou],
+    );
+    dibayarBpb = Number(bv.dibayar);
   }
   return {
     nomor: tot.nomor,
@@ -347,6 +366,24 @@ const cekBpeVsPoe = async (bpe, excludeVou = "", cabs = null) => {
   if (r && Number(r.n) > 0) {
     throw new Error(
       `PO ${r.po} sudah divoucher langsung (PO External). BPB ${bpe} tidak bisa divoucher lagi.`,
+    );
+  }
+};
+
+// BPB Jasa dari PO Jasa MMT tidak boleh divoucher bila PO-nya sudah divoucher langsung (POJ).
+const cekBpjVsPoj = async (bpj, excludeVou = "") => {
+  const [[r]] = await db.query(
+    `SELECT b.bpj_po_nomor AS po,
+            (SELECT COUNT(*) FROM tvoucher_dtl v
+             WHERE v.voud_nota = b.bpj_po_nomor AND v.voud_vou_nomor <> ?) AS n
+     FROM tbpj_hdr b
+     INNER JOIN tpojasa_mmt_hdr m ON m.poe_nomor = b.bpj_po_nomor
+     WHERE b.bpj_nomor = ?`,
+    [excludeVou, bpj],
+  );
+  if (r && Number(r.n) > 0) {
+    throw new Error(
+      `PO ${r.po} sudah divoucher langsung (PO Jasa MMT). BPB ${bpj} tidak bisa divoucher lagi.`,
     );
   }
 };
@@ -683,6 +720,7 @@ const getNotaDetail = async (
   type = null,
   supKode = "",
   cabs = null,
+  cabPilih = "",
 ) => {
   const prefix = kode.substring(0, 3).toUpperCase();
 
@@ -874,6 +912,11 @@ const getNotaDetail = async (
   let sql = "";
   let params = [kode];
 
+  // BPB Jasa: batasi cabang (izin user + pilihan "BPB Jasa MMT" = P05)
+  const bpjCab = cabEfektif(cabs, cabPilih);
+  if (bpjCab && bpjCab.length === 0 && (prefix === "BJG" || type === "BPJ"))
+    throw new Error("BPB Jasa bukan cabang anda.");
+
   if (prefix === "RTG") {
     sql = `
       SELECT 'RET' AS Tipe, ret_nomor AS Nomor,
@@ -908,15 +951,19 @@ const getNotaDetail = async (
       SELECT 'BPJ' AS Tipe, bpj_nomor AS Nomor,
              DATE_FORMAT(bpj_tanggal, '%Y-%m-%d') AS Tanggal,
              bpj_keterangan AS Keterangan,
-             pojh_TARIF * BPJ_JUMLAH *
-               IF(pojh_status_ppn=1,((100+pojh_ppn)/100),1) AS Total,
+             COALESCE(pojh_tarif, ROUND(poe_total_bersih / NULLIF(poe_jumlah, 0), 4)) * BPJ_JUMLAH *
+               IF(COALESCE(pojh_status_ppn, bpj_status_ppn)=1,((100+COALESCE(pojh_ppn, bpj_ppn))/100),1) AS Total,
              IFNULL((
                SELECT SUM(voud_total) FROM tvoucher_dtl
                WHERE voud_nota = bpj_nomor
              ), 0) AS SudahDibayar
       FROM tbpj_hdr
-      INNER JOIN tpojasa_hdr ON bpj_po_nomor = pojh_nomor
-      WHERE bpj_nomor = ? AND pojh_status_ppn = ${statusPpn}`;
+      LEFT JOIN tpojasa_hdr ON bpj_po_nomor = pojh_nomor
+      LEFT JOIN tpojasa_mmt_hdr ON bpj_po_nomor = poe_nomor
+      WHERE bpj_nomor = ?
+        AND COALESCE(pojh_status_ppn, bpj_status_ppn) = ${statusPpn}
+        ${bpjCab ? "AND bpj_cab IN (?)" : ""}`;
+    if (bpjCab) params.push(bpjCab);
   } else if (prefix === "PJG") {
     // PJG tidak pakai filter statusPpn
     sql = `
@@ -1031,15 +1078,44 @@ const getNotaDetail = async (
   // Query agregat (SUM tanpa GROUP BY) selalu mengembalikan 1 baris berisi NULL
   // kalau tidak ada yang cocok, jadi yang dicek harus Nomor, bukan hanya row.
   if (!row || !row.Nomor) {
-    if (["RTG", "PBG", "BJG"].includes(prefix)) {
+    if (prefix === "BJG") {
+      // Bedakan: nota tidak ada, di luar cabang, atau status PPN tidak sama dengan voucher
+      const [[bj]] = await db.query(
+        `SELECT bpj_cab AS cab,
+                COALESCE(pojh_status_ppn, bpj_status_ppn) AS ppn,
+                COALESCE(pojh_ppn, bpj_ppn) AS persen
+         FROM tbpj_hdr
+         LEFT JOIN tpojasa_hdr ON bpj_po_nomor = pojh_nomor
+         WHERE bpj_nomor = ?`,
+        [kode],
+      );
+      if (!bj) throw new Error(`Nota ${kode} tidak ditemukan.`);
+      if (
+        bpjCab &&
+        !bpjCab.includes(String(bj.cab || "").trim().toUpperCase())
+      )
+        throw new Error(`Nota ${kode} bukan cabang anda.`);
+      const notaPpn = Number(bj.ppn) === 1;
+      const vouPpn = Number(statusPpn) === 1;
+      if (notaPpn !== vouPpn) {
+        throw new Error(
+          notaPpn
+            ? `Nota ${kode} memakai PPN (${Number(bj.persen) || 0}%), tapi voucher ini Non PPN. Centang PPN pada voucher, atau pilih nota lain.`
+            : `Nota ${kode} tidak memakai PPN, tapi voucher ini memakai PPN. Hilangkan centang PPN pada voucher, atau pilih nota lain.`,
+        );
+      }
+      throw new Error(`Nota ${kode} tidak bisa dipanggil.`);
+    }
+    if (["RTG", "PBG"].includes(prefix)) {
       throw new Error(
-        `Nota ${kode} tidak ditemukan, atau status PPN nota tidak sama dengan voucher (voucher: ${Number(statusPpn) === 1 ? "PPN" : "Non PPN"}).`,
+        `Nota ${kode} tidak ditemukan, atau status PPN nota tidak sama dengan voucher (voucher: ${Number(statusPpn) === 1 ? "PPN" : "Non PPN"}). Samakan centang PPN voucher dengan nota.`,
       );
     }
     throw new Error("Nota tidak ditemukan.");
   }
 
   if (resolvedType === "BPE") await cekBpeVsPoe(row.Nomor, "", cabs);
+  if (resolvedType === "BPJ") await cekBpjVsPoj(row.Nomor);
 
   let nilai = Number(row.Total) - Number(row.SudahDibayar);
   let keterangan = row.Keterangan;
@@ -1080,7 +1156,14 @@ const getNotaDetail = async (
 
 // ── Search nota untuk modal bantuan ──────────────────────────────────
 // Delphi F1/F2/F3/F4/F5 pada GridDetail col2
-const searchNota = async (type, supKode, search = "", cabs = null) => {
+const searchNota = async (
+  type,
+  supKode,
+  search = "",
+  cabs = null,
+  cabPilih = "",
+  statusPpn = null, // 0/1 = saring nota BPJ sesuai status PPN voucher; null = semua
+) => {
   let sql = "";
   const params = [];
   const like = `%${search}%`;
@@ -1110,23 +1193,31 @@ const searchNota = async (type, supKode, search = "", cabs = null) => {
     params.push(supKode);
     if (search) params.push(like, like);
   } else if (type === "BPJ") {
+    const cabBpj = cabEfektif(cabs, cabPilih);
+    if (cabBpj && cabBpj.length === 0) return [];
     sql = `SELECT bpj_nomor AS Nomor, 
+                  bpj_cab AS Cab,
                   DATE_FORMAT(bpj_tanggal,'%Y-%m-%d') AS Tanggal,
                   bpj_keterangan AS Keterangan, 
                   sup_nama AS Supplier,
-                  (pojh_TARIF * BPJ_JUMLAH * IF(pojh_status_ppn=1,((100+pojh_ppn)/100),1)) AS Total,
+                  (COALESCE(pojh_tarif, ROUND(poe_total_bersih / NULLIF(poe_jumlah, 0), 4)) * BPJ_JUMLAH * IF(COALESCE(pojh_status_ppn, bpj_status_ppn)=1,((100+COALESCE(pojh_ppn, bpj_ppn))/100),1)) AS Total,
                   IFNULL((
                     SELECT SUM(voud_total) FROM tvoucher_dtl
                     WHERE voud_nota = bpj_nomor
                   ), 0) AS SudahDibayar
            FROM tbpj_hdr
-           INNER JOIN tpojasa_hdr ON bpj_po_nomor = pojh_nomor
+           LEFT JOIN tpojasa_hdr ON bpj_po_nomor = pojh_nomor
+           LEFT JOIN tpojasa_mmt_hdr ON bpj_po_nomor = poe_nomor
            INNER JOIN tsupplier ON sup_kode = bpj_sup_kode
            WHERE sup_kode = ?
+             ${cabBpj ? "AND bpj_cab IN (?)" : ""}
+             ${statusPpn === null ? "" : "AND COALESCE(pojh_status_ppn, bpj_status_ppn) = ?"}
              ${search ? "AND (bpj_nomor LIKE ? OR sup_nama LIKE ?)" : ""}
            HAVING (Total - SudahDibayar) > 0
            ORDER BY bpj_tanggal DESC LIMIT 100`;
     params.push(supKode);
+    if (cabBpj) params.push(cabBpj);
+    if (statusPpn !== null) params.push(statusPpn);
     if (search) params.push(like, like);
   } else if (type === "PJG") {
     // Delphi F5: pojd_statuspotong=1
@@ -1161,7 +1252,10 @@ const searchNota = async (type, supKode, search = "", cabs = null) => {
                                     FROM tbpbpoexternal_hdr b
                                     INNER JOIN tvoucher_dtl bv ON bv.voud_nota = b.bpe_nomor
                                     WHERE b.bpe_po = h.poe_nomor), 0)`
-                        : ""
+                        : `- IFNULL((SELECT SUM(bv.voud_total)
+                                    FROM tbpj_hdr b
+                                    INNER JOIN tvoucher_dtl bv ON bv.voud_nota = b.bpj_nomor
+                                    WHERE b.bpj_po_nomor = h.poe_nomor), 0)`
                     } AS Sisa
              FROM ${k.hdr} h
              INNER JOIN tsupplier ON sup_kode = h.poe_sup AND h.poe_sup = ?
@@ -1863,8 +1957,29 @@ const save = async (payload, userKode) => {
       d.nomor = info.nomor;
     }
   }
+  if (cabs) {
+    const daftarBpj = detail
+      .filter((x) => x.tipe === "BPJ" && x.nomor)
+      .map((x) => x.nomor);
+    if (daftarBpj.length) {
+      const [cabBpjRows] = await db.query(
+        `SELECT bpj_nomor, bpj_cab FROM tbpj_hdr WHERE bpj_nomor IN (?)`,
+        [daftarBpj],
+      );
+      const luar = cabBpjRows.filter(
+        (r) => !cabs.includes(String(r.bpj_cab || "").trim().toUpperCase()),
+      );
+      if (luar.length)
+        throw new Error(
+          `BPB Jasa ${luar.map((r) => r.bpj_nomor).join(", ")} bukan cabang anda.`,
+        );
+    }
+  }
   for (const d of detail.filter((x) => x.tipe === "BPE" && x.nomor)) {
     await cekBpeVsPoe(d.nomor, isEdit ? nomor : "", cabs);
+  }
+  for (const d of detail.filter((x) => x.tipe === "BPJ" && x.nomor)) {
+    await cekBpjVsPoj(d.nomor, isEdit ? nomor : "");
   }
 
   // PON vs BPG: tidak boleh keduanya di satu voucher, dan tidak boleh bila voucher lain sudah memakai salah satunya

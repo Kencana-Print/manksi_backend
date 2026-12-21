@@ -4,6 +4,7 @@ const { verifyToken } = require('../../../middleware/authMiddleware');
 
 router.use(verifyToken);
 const laporanLhkController = require('../../../controllers/mmt/laporan/laporanLhkController');
+const laporanLhkBySpkController = require('../../../controllers/mmt/laporan/laporanLhkBySpkController');
 
 // ==========================================
 // RUTE LAPORAN & AGREGASI LHK (READ-ONLY)
@@ -24,5 +25,9 @@ router.get("/export", laporanLhkController.getAllDataForExport);
 // 5. Detail Rekap Pengerjaan Per Mesin Spesifik
 // Endpoint: GET /api/lap-lhk/detail-mesin?startDate=2026-08-01&endDate=2026-08-31&mesin=SB01
 router.get("/detail-mesin", laporanLhkController.getDetailRekapMesin);
+
+// 6. Lacak SPK - LHK by SPK Nomor
+// Endpoint: GET /api/mmt/laporan-lhk/by-spk?spkNomor=SPK-MD-MT-000383
+router.get("/by-spk", laporanLhkBySpkController.getLhkBySpk);
 
 module.exports = router;

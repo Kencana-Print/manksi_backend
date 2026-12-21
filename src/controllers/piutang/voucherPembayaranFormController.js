@@ -21,13 +21,14 @@ const searchSupplier = async (req, res) => {
 
 const getNotaDetail = async (req, res) => {
   try {
-    const { kode, statusPpn, type, supKode } = req.query;
+    const { kode, statusPpn, type, supKode, cab } = req.query;
     const data = await svc.getNotaDetail(
       kode,
       statusPpn ? Number(statusPpn) : 0,
       type || null,
       supKode || "",
       cabScope(req.user),
+      cab || "",
     );
     res.json({ success: true, data });
   } catch (err) {
@@ -37,8 +38,15 @@ const getNotaDetail = async (req, res) => {
 
 const searchNota = async (req, res) => {
   try {
-    const { type, supKode, search } = req.query;
-    const data = await svc.searchNota(type, supKode, search, cabScope(req.user));
+    const { type, supKode, search, cab, statusPpn } = req.query;
+    const data = await svc.searchNota(
+      type,
+      supKode,
+      search,
+      cabScope(req.user),
+      cab || "",
+      statusPpn === undefined || statusPpn === "" ? null : Number(statusPpn) ? 1 : 0,
+    );
     res.json({ success: true, data });
   } catch (err) {
     res.status(400).json({ success: false, message: err.message });

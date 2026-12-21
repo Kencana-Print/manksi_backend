@@ -16,11 +16,11 @@ const getBrowse = async (tglAwal, tglAkhir, cab = "") => {
       RIGHT(g.gdgp_nama, LENGTH(g.gdgp_nama) - 6)  AS Gudang,
       h.bpj_keterangan      AS Keterangan,
       s.sup_nama            AS Supplier,
-      po.pojh_spk_nomor     AS Spk_Nomor,
+      COALESCE(po.pojh_spk_nomor, pm.poe_spk_nomor) AS Spk_Nomor,
       sk.spk_nama           AS SPK,
       h.bpj_jumlah          AS Jumlah,
-      po.pojh_tarif         AS Tarif,
-      h.bpj_jumlah * po.pojh_tarif  AS Total,
+      COALESCE(po.pojh_tarif, ROUND(pm.poe_total_bersih / NULLIF(pm.poe_jumlah, 0), 4)) AS Tarif,
+      h.bpj_jumlah * COALESCE(po.pojh_tarif, ROUND(pm.poe_total_bersih / NULLIF(pm.poe_jumlah, 0), 4)) AS Total,
       IF(h.bpj_status_inv = 1, 'Sudah', 'Belum')       AS Voucher_bayar,
       IF(h.bpj_bayar_realisasi = 1, 'Sudah', 'Belum')  AS BayarkeProduksi,
       (SELECT voud_vou_nomor FROM tvoucher_dtl
@@ -46,12 +46,16 @@ const getBrowse = async (tglAwal, tglAkhir, cab = "") => {
     FROM tbpj_hdr h
     LEFT JOIN tsupplier        s   ON s.sup_kode   = h.bpj_sup_kode
     LEFT JOIN tpojasa_hdr      po  ON po.pojh_nomor = h.bpj_po_nomor
-    LEFT JOIN tspk             sk  ON sk.spk_nomor  = po.pojh_spk_nomor
+    LEFT JOIN tpojasa_mmt_hdr  pm  ON pm.poe_nomor  = h.bpj_po_nomor
+    LEFT JOIN tspk             sk  ON sk.spk_nomor  = COALESCE(po.pojh_spk_nomor, pm.poe_spk_nomor)
     LEFT JOIN tgudangproduksi  g   ON g.gdgp_kode   = h.bpj_gdgp_kode
     WHERE h.bpj_tanggal >= ? AND h.bpj_tanggal <= ?
   `;
   const params = [tglAwal, tglAkhir];
-  if (cab && cab !== "ALL") {
+  if (Array.isArray(cab)) {
+    query += ` AND h.bpj_cab IN (?)`;
+    params.push(cab);
+  } else if (cab && cab !== "ALL") {
     query += ` AND h.bpj_cab = ?`;
     params.push(cab);
   }
@@ -79,7 +83,10 @@ const getBrowseDetail = async (tglAwal, tglAkhir, cab = "") => {
     WHERE h.bpj_tanggal >= ? AND h.bpj_tanggal <= ?
   `;
   const params = [tglAwal, tglAkhir];
-  if (cab && cab !== "ALL") {
+  if (Array.isArray(cab)) {
+    query += ` AND h.bpj_cab IN (?)`;
+    params.push(cab);
+  } else if (cab && cab !== "ALL") {
     query += ` AND h.bpj_cab = ?`;
     params.push(cab);
   }
@@ -118,8 +125,9 @@ const getById = async (nomor) => {
        DATE_FORMAT(h.bpj_tanggal,    '%Y-%m-%d') AS bpj_tanggal_fmt,
        DATE_FORMAT(h.bpj_jatuhtempo, '%Y-%m-%d') AS bpj_jatuhtempo_fmt,
        s.sup_nama, s.sup_alamat, s.sup_kota,
-       po.pojh_tarif, po.pojh_jasa_kode, po.pojh_spk_nomor,
-       po.pojh_jumlah AS pojh_jumlah,
+       COALESCE(po.pojh_tarif, ROUND(pm.poe_total_bersih / NULLIF(pm.poe_jumlah, 0), 4)) AS pojh_tarif, po.pojh_jasa_kode,
+       COALESCE(po.pojh_spk_nomor, pm.poe_spk_nomor) AS pojh_spk_nomor,
+       COALESCE(po.pojh_jumlah, pm.poe_jumlah) AS pojh_jumlah,
        j.jasa_nama,
        sk.spk_nama, sk.spk_jumlah, sk.spk_divisi,
        sk.spk_ukuran, sk.spk_kain, sk.spk_finishing,
@@ -127,8 +135,9 @@ const getById = async (nomor) => {
      FROM tbpj_hdr h
      LEFT JOIN tsupplier       s   ON s.sup_kode    = h.bpj_sup_kode
      LEFT JOIN tpojasa_hdr     po  ON po.pojh_nomor = h.bpj_po_nomor
+     LEFT JOIN tpojasa_mmt_hdr pm  ON pm.poe_nomor  = h.bpj_po_nomor
      LEFT JOIN tjasa           j   ON j.jasa_kode   = po.pojh_jasa_kode
-     LEFT JOIN tspk            sk  ON sk.spk_nomor  = po.pojh_spk_nomor
+     LEFT JOIN tspk            sk  ON sk.spk_nomor  = COALESCE(po.pojh_spk_nomor, pm.poe_spk_nomor)
      LEFT JOIN tgudangproduksi g   ON g.gdgp_kode   = h.bpj_gdgp_kode
      WHERE h.bpj_nomor = ?`,
     [nomor],
@@ -340,14 +349,15 @@ const save = async (data, userKode, isNew) => {
 // ─────────────────────────────────────────────────────────
 const deleteData = async (nomor, userCab) => {
   const [[row]] = await db.query(
-    `SELECT bpj_cab, bpj_status_inv,
+    `SELECT bpj_cab, bpj_status_inv, bpj_po_nomor,
             DATE(date_create) AS tgl_create
      FROM tbpj_hdr WHERE bpj_nomor = ?`,
     [nomor],
   );
   if (!row) throw new Error("Data tidak ditemukan.");
 
-  if (userCab && row.bpj_cab !== userCab)
+  // userCab: array cabang yang boleh diakses (null = semua)
+  if (userCab && !userCab.includes(row.bpj_cab))
     throw new Error("Data tsb bukan cabang anda.");
 
   if (row.bpj_status_inv === 1)
@@ -362,6 +372,15 @@ const deleteData = async (nomor, userCab) => {
     throw new Error("Perlu Pengajuan Hapus Data.");
 
   await db.query(`DELETE FROM tbpj_hdr WHERE bpj_nomor = ?`, [nomor]);
+  // PO Jasa MMT: status PO kembali menyesuaikan total BPB yang tersisa
+  const [[mmt]] = await db.query(
+    `SELECT 1 AS ada FROM tpojasa_mmt_hdr WHERE poe_nomor = ?`,
+    [row.bpj_po_nomor],
+  );
+  if (mmt) {
+    const { syncStatusPoMmt } = require("./bpbJasaFormService");
+    await syncStatusPoMmt(db, row.bpj_po_nomor);
+  }
   return nomor;
 };
 
@@ -491,12 +510,12 @@ const getDataCetak = async (nomor) => {
        h.bpj_jumlah,
        h.bpj_po_nomor,
        h.user_create,
-       po.pojh_nomor,
-       po.pojh_tarif,
-       po.pojh_jumlah   AS pojh_jumlah,
-       po.pojh_status_ppn,
-       po.pojh_spk_nomor,
-       j.jasa_nama,
+       h.bpj_po_nomor AS pojh_nomor,
+       COALESCE(po.pojh_tarif, ROUND(pm.poe_total_bersih / NULLIF(pm.poe_jumlah, 0), 4)) AS pojh_tarif,
+       COALESCE(po.pojh_jumlah, pm.poe_jumlah)   AS pojh_jumlah,
+       IFNULL(po.pojh_status_ppn, 0) AS pojh_status_ppn,
+       COALESCE(po.pojh_spk_nomor, pm.poe_spk_nomor) AS pojh_spk_nomor,
+       IFNULL(j.jasa_nama, 'JASA MMT') AS jasa_nama,
        s.sup_nama, s.sup_alamat, s.sup_telp,
        IFNULL(sk.spk_nama,  ms.mspk_nama)    AS spk_nama,
        IFNULL(sk.spk_ukuran, ms.mspk_ukuran) AS spk_ukuran,
@@ -504,11 +523,12 @@ const getDataCetak = async (nomor) => {
        p.perush_alamat AS comp_alamat,
        p.perush_telp   AS comp_telp
      FROM tbpj_hdr h
-     INNER JOIN tpojasa_hdr po ON po.pojh_nomor  = h.bpj_po_nomor
-     INNER JOIN tjasa        j  ON j.jasa_kode   = po.pojh_jasa_kode
-     INNER JOIN tsupplier    s  ON s.sup_kode    = po.pojh_sup_kode
-     LEFT  JOIN tspk         sk ON sk.spk_nomor  = po.pojh_spk_nomor
-     LEFT  JOIN tmemospk     ms ON ms.mspk_nomor = po.pojh_spk_nomor
+     LEFT  JOIN tpojasa_hdr po ON po.pojh_nomor  = h.bpj_po_nomor
+     LEFT  JOIN tpojasa_mmt_hdr pm ON pm.poe_nomor = h.bpj_po_nomor
+     LEFT  JOIN tjasa        j  ON j.jasa_kode   = po.pojh_jasa_kode
+     INNER JOIN tsupplier    s  ON s.sup_kode    = COALESCE(po.pojh_sup_kode, pm.poe_sup)
+     LEFT  JOIN tspk         sk ON sk.spk_nomor  = COALESCE(po.pojh_spk_nomor, pm.poe_spk_nomor)
+     LEFT  JOIN tmemospk     ms ON ms.mspk_nomor = COALESCE(po.pojh_spk_nomor, pm.poe_spk_nomor)
      LEFT  JOIN tperusahaan  p  ON p.perush_kode = 'KP'
      WHERE h.bpj_nomor = ?`,
     [nomor],
@@ -566,7 +586,10 @@ const getExportDetail = async (tglAwal, tglAkhir, cab = "") => {
     WHERE h.bpj_tanggal >= ? AND h.bpj_tanggal <= ?
   `;
   const params = [tglAwal, tglAkhir];
-  if (cab && cab !== "ALL") {
+  if (Array.isArray(cab)) {
+    query += ` AND h.bpj_cab IN (?)`;
+    params.push(cab);
+  } else if (cab && cab !== "ALL") {
     query += ` AND h.bpj_cab = ?`;
     params.push(cab);
   }

@@ -3060,39 +3060,71 @@ const searchPoJasa = async (keyword, cab, page = 1, limit = 20) => {
   const offset = (Number(page) - 1) * limitNum;
   let params = [];
   let whereClause = "WHERE 1=1";
+  // PO Jasa MMT (tpojasa_mmt_hdr): hanya yang belum CLOSE
+  let mmtWhere = "WHERE m.poe_status <> 'CLOSE'";
+  const mmtParams = [];
 
   if (keyword && keyword.trim() !== "") {
     whereClause += ` AND (h.pojh_nomor LIKE ? OR h.pojh_keterangan LIKE ? OR s.sup_nama LIKE ?)`;
     const k = `%${keyword}%`;
     params.push(k, k, k);
+    mmtWhere += ` AND (m.poe_nomor LIKE ? OR m.poe_ket LIKE ? OR u.sup_nama LIKE ?)`;
+    mmtParams.push(k, k, k);
   }
-  if (cab && cab !== "ALL") {
+  if (Array.isArray(cab)) {
+    whereClause += ` AND h.pojh_cab IN (?)`;
+    params.push(cab);
+    mmtWhere += ` AND m.poe_cab IN (?)`;
+    mmtParams.push(cab);
+  } else if (cab && cab !== "ALL") {
     whereClause += ` AND h.pojh_cab = ?`;
     params.push(cab);
+    mmtWhere += ` AND m.poe_cab = ?`;
+    mmtParams.push(cab);
   }
 
   const [countResult] = await db.query(
-    `SELECT COUNT(*) AS total
-     FROM tpojasa_hdr h
-     INNER JOIN tsupplier s ON s.sup_kode = h.pojh_sup_kode
-     ${whereClause}`,
-    params,
+    `SELECT
+       (SELECT COUNT(*) FROM tpojasa_hdr h
+          INNER JOIN tsupplier s ON s.sup_kode = h.pojh_sup_kode
+          ${whereClause})
+       +
+       (SELECT COUNT(*) FROM tpojasa_mmt_hdr m
+          INNER JOIN tsupplier u ON u.sup_kode = m.poe_sup
+          ${mmtWhere}) AS total`,
+    [...params, ...mmtParams],
   );
-  const total = countResult[0].total;
+  const total = Number(countResult[0].total);
 
   const [rows] = await db.query(
-    `SELECT
-       h.pojh_nomor     AS Nomor,
-       DATE_FORMAT(h.pojh_tanggal, '%Y-%m-%d') AS Tanggal,
-       h.pojh_keterangan AS Keterangan,
-       s.sup_nama        AS Supplier,
-       h.pojh_cab        AS Cab
-     FROM tpojasa_hdr h
-     INNER JOIN tsupplier s ON s.sup_kode = h.pojh_sup_kode
-     ${whereClause}
-     ORDER BY h.date_create DESC
+    `SELECT Nomor, Tanggal, Keterangan, Supplier, Cab, Jenis FROM (
+       SELECT
+         h.pojh_nomor     AS Nomor,
+         DATE_FORMAT(h.pojh_tanggal, '%Y-%m-%d') AS Tanggal,
+         h.pojh_keterangan AS Keterangan,
+         s.sup_nama        AS Supplier,
+         h.pojh_cab        AS Cab,
+         'GARMEN'          AS Jenis,
+         h.date_create     AS Dibuat
+       FROM tpojasa_hdr h
+       INNER JOIN tsupplier s ON s.sup_kode = h.pojh_sup_kode
+       ${whereClause}
+       UNION ALL
+       SELECT
+         m.poe_nomor       AS Nomor,
+         DATE_FORMAT(m.poe_tanggal, '%Y-%m-%d') AS Tanggal,
+         m.poe_ket         AS Keterangan,
+         u.sup_nama        AS Supplier,
+         m.poe_cab         AS Cab,
+         'MMT'             AS Jenis,
+         m.date_create     AS Dibuat
+       FROM tpojasa_mmt_hdr m
+       INNER JOIN tsupplier u ON u.sup_kode = m.poe_sup
+       ${mmtWhere}
+     ) x
+     ORDER BY Dibuat DESC
      LIMIT ? OFFSET ?`,
-    [...params, limitNum, offset],
+    [...params, ...mmtParams, limitNum, offset],
   );
 
   return { items: rows, total, page: Number(page), limit: limitNum };

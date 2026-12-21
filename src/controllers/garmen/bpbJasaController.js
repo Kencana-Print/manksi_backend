@@ -1,4 +1,17 @@
 const svc = require("../../services/garmen/bpbJasaService");
+const { cabScope } = require("../../middleware/cabangScope");
+
+// Filter cabang browse/export: HQ & FINANCE bebas; lainnya dipaksa ke cabang yang boleh
+// diakses (P05/MMT = P05, P02, MT1). Cabang di luar izin ditolak.
+const cabFilter = (user, cab) => {
+  const s = cabScope(user);
+  const c = String(cab || "ALL").trim().toUpperCase();
+  if (!s) return c;
+  if (c === "ALL") return s;
+  if (!s.includes(c))
+    throw Object.assign(new Error("Data bukan cabang anda."), { status: 403 });
+  return c;
+};
 
 const getBrowse = async (req, res) => {
   try {
@@ -7,10 +20,14 @@ const getBrowse = async (req, res) => {
       return res
         .status(400)
         .json({ success: false, message: "tglAwal dan tglAkhir wajib." });
-    const data = await svc.getBrowse(tglAwal, tglAkhir, cab);
+    const data = await svc.getBrowse(
+      tglAwal,
+      tglAkhir,
+      cabFilter(req.user, cab),
+    );
     res.json({ success: true, data });
   } catch (err) {
-    res.status(500).json({ success: false, message: err.message });
+    res.status(err.status || 500).json({ success: false, message: err.message });
   }
 };
 
@@ -21,10 +38,14 @@ const getBrowseDetail = async (req, res) => {
       return res
         .status(400)
         .json({ success: false, message: "tglAwal dan tglAkhir wajib." });
-    const data = await svc.getBrowseDetail(tglAwal, tglAkhir, cab);
+    const data = await svc.getBrowseDetail(
+      tglAwal,
+      tglAkhir,
+      cabFilter(req.user, cab),
+    );
     res.json({ success: true, data });
   } catch (err) {
-    res.status(500).json({ success: false, message: err.message });
+    res.status(err.status || 500).json({ success: false, message: err.message });
   }
 };
 
@@ -84,8 +105,7 @@ const update = async (req, res) => {
 
 const deleteData = async (req, res) => {
   try {
-    const userCab = req.user?.cabang || "";
-    await svc.deleteData(req.params.nomor, userCab);
+    await svc.deleteData(req.params.nomor, cabScope(req.user));
     res.json({ success: true, message: "Berhasil dihapus." });
   } catch (err) {
     res.status(400).json({ success: false, message: err.message });
@@ -175,24 +195,32 @@ const getDataCetak = async (req, res) => {
     const data = await svc.getDataCetak(req.params.nomor);
     res.json({ success: true, data });
   } catch (err) {
-    res.status(500).json({ success: false, message: err.message });
+    res.status(err.status || 500).json({ success: false, message: err.message });
   }
 };
 
 const exportData = async (req, res) => {
   try {
     const { tglAwal, tglAkhir, cab = "ALL" } = req.query;
-    const data = await svc.getExportData(tglAwal, tglAkhir, cab);
+    const data = await svc.getExportData(
+      tglAwal,
+      tglAkhir,
+      cabFilter(req.user, cab),
+    );
     res.json({ success: true, data });
   } catch (err) {
-    res.status(500).json({ success: false, message: err.message });
+    res.status(err.status || 500).json({ success: false, message: err.message });
   }
 };
 
 const exportDetail = async (req, res) => {
   try {
     const { tglAwal, tglAkhir, cab = "ALL" } = req.query;
-    const data = await svc.getExportDetail(tglAwal, tglAkhir, cab);
+    const data = await svc.getExportDetail(
+      tglAwal,
+      tglAkhir,
+      cabFilter(req.user, cab),
+    );
     res.json({ success: true, data });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });
