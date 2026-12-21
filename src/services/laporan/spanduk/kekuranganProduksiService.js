@@ -43,11 +43,21 @@ const getKekuranganProduksi = async ({ tglAwal, tglAkhir, perusahaan }) => {
   }
 
   const daftar = master.map((m) => m.Nomor);
-  const [cetak, jahit, lipat] = await Promise.all([
+  const [cetak, dtf, jahit, lipat] = await Promise.all([
     db.query(
       `SELECT lcd_spk_nomor AS spk, SUM(IFNULL(lcd_qty_cetak, 0)) AS v
        FROM tlhk_cetak_dtl WHERE lcd_spk_nomor IN (?)
        GROUP BY lcd_spk_nomor`,
+      [daftar],
+    ),
+    // LHK SO DTF/DTG (tdtf): pcs = Depan + Belakang + Lengan + Variasi + Saku.
+    // Panjang (meter) dan Buangan tidak ikut dijumlah, sama dengan validasi LHK DTF.
+    db.query(
+      `SELECT spk_nomor AS spk,
+              SUM(IFNULL(depan, 0) + IFNULL(belakang, 0) + IFNULL(lengan, 0)
+                  + IFNULL(variasi, 0) + IFNULL(saku, 0)) AS v
+       FROM tdtf WHERE spk_nomor IN (?)
+       GROUP BY spk_nomor`,
       [daftar],
     ),
     db.query(
@@ -65,6 +75,7 @@ const getKekuranganProduksi = async ({ tglAwal, tglAkhir, perusahaan }) => {
   ]);
 
   const pCetak = petakan(cetak[0], "spk", "v");
+  const pDtf = petakan(dtf[0], "spk", "v");
   const pJahit = petakan(jahit[0], "spk", "v");
   const pLipat = petakan(lipat[0], "spk", "v");
 
@@ -72,7 +83,7 @@ const getKekuranganProduksi = async ({ tglAwal, tglAkhir, perusahaan }) => {
     const k = String(m.Nomor).toUpperCase();
     const panjang = angka(m.Panjang);
     const order = angka(m.Jml_Order);
-    const kurangCetak = order - angka(pCetak.get(k));
+    const kurangCetak = order - angka(pCetak.get(k)) - angka(pDtf.get(k));
     const kurangJahit = order - angka(pJahit.get(k));
     const kurangLipat = order - angka(pLipat.get(k));
 
