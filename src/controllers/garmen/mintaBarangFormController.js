@@ -86,10 +86,37 @@ const getBarangByKode = async (req, res) => {
   }
 };
 
+const uploadGambar = async (req, res) => {
+  try {
+    if (!req.file) throw new Error("File gambar tidak ditemukan.");
+    const { nomor, kode } = req.params;
+    const url = await formService.simpanGambar(nomor, kode, req.file, req.user);
+    res.status(200).json({
+      success: true,
+      message: "Gambar berhasil diupload",
+      data: { url },
+    });
+  } catch (error) {
+    res.status(400).json({ success: false, message: error.message });
+  }
+};
+
+const hapusGambar = async (req, res) => {
+  try {
+    const { nomor, kode } = req.params;
+    await formService.hapusGambar(nomor, kode, req.user);
+    res.status(200).json({ success: true, message: "Gambar berhasil dihapus" });
+  } catch (error) {
+    res.status(400).json({ success: false, message: error.message });
+  }
+};
+
 module.exports = {
   validateSpk,
   getDetail,
   save,
   getGudangByKode,
   getBarangByKode,
+  uploadGambar,
+  hapusGambar,
 };

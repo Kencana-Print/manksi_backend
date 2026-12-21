@@ -3,6 +3,9 @@ const tutupBukuService = require("../tutupBukuService");
 
 const JENIS_VALID = ["ACCESORIES", "OBAT", "SPAREPART", "ATK/RTK", "ASET"];
 
+// Peminta ASET boleh semua bagian; yang merealisasi hanya bagian ini.
+const BAGIAN_REALISASI_ASET = ["GA", "EDP", "IT", "TEKNISI"];
+
 const getStokTable = (jenis) => {
   if (jenis === "ACCESORIES") return "tmasterstok_acc";
   if (jenis === "OBAT") return "tmasterstok_obat";
@@ -258,9 +261,13 @@ const recalcMinClose = async (conn, noMinta) => {
     if (cappedRealisasi > 0) adaYangTerisi = true;
   }
 
-  let minClose = 0;
-  if (tpo > 0 && tqCapped >= tpo) minClose = 1;
-  else if (adaYangTerisi) minClose = 2;
+  if (minClose === 0) {
+    const [pembelian] = await conn.query(
+      `SELECT 1 FROM tgarmenmintabeli_hdr WHERE mb_minta_nomor = ? LIMIT 1`,
+      [noMinta],
+    );
+    if (pembelian.length > 0) minClose = 2;
+  }
 
   await conn.query(
     `UPDATE tgarmenminta_hdr SET min_close=? WHERE min_nomor=?`,
@@ -306,6 +313,14 @@ const saveData = async (payload, user) => {
 
     if (!JENIS_VALID.includes(jenis)) {
       throw new Error("Jenis realisasi tidak dikenal.");
+    }
+    if (
+      jenis === "ASET" &&
+      !BAGIAN_REALISASI_ASET.includes(String(user.bagian || "").toUpperCase())
+    ) {
+      throw new Error(
+        `Realisasi Aset hanya bisa dilakukan oleh bagian ${BAGIAN_REALISASI_ASET.join(", ")}.`,
+      );
     }
     if (!noMinta && jenis !== "SPAREPART") {
       throw new Error("Nomor permintaan wajib diisi.");
@@ -455,4 +470,10 @@ const getPrintData = async (nomor) => {
   return { header: hdr[0], details: dtl };
 };
 
-module.exports = { getPermintaanDetail, getDetailForm, saveData, getPrintData };
+module.exports = {
+  getPermintaanDetail,
+  getDetailForm,
+  saveData,
+  getPrintData,
+  BAGIAN_REALISASI_ASET,
+};

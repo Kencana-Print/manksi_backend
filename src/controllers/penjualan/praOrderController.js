@@ -14,7 +14,7 @@ const getDivisi = async (req, res) => {
 
 const getBrowseData = async (req, res) => {
   try {
-    const { startDate, endDate, divisi } = req.query;
+    const { startDate, endDate, divisi, workshop } = req.query;
     const userInfo = {
       kode: req.user.kode,
       jabatan: req.user.jabatan || "",
@@ -27,6 +27,7 @@ const getBrowseData = async (req, res) => {
       endDate,
       divisi,
       userInfo,
+      workshop,
     );
     res.status(200).json({ success: true, data });
   } catch (error) {

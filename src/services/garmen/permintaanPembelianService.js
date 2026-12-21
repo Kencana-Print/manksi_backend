@@ -1,6 +1,7 @@
 const db = require("../../config/database");
 const tutupBukuService = require("../tutupBukuService");
 const { getQtyBpbPerMinta } = require("./poNonBahanFormService");
+const { lepasMintaProses } = require("./permintaanPembelianFormService");
 
 const getBrowse = async (startDate, endDate, jenis, cabang, userBagian) => {
   let queryParams = [startDate, endDate];
@@ -16,6 +17,8 @@ const getBrowse = async (startDate, endDate, jenis, cabang, userBagian) => {
       IFNULL(h.user_create, "") AS Usr,
       h.mb_bagian AS Bagian,
       h.mb_cab AS Cab,
+      h.mb_buffer AS Buffer,
+      h.mb_minta_nomor AS MintaBarang,
       DATE_FORMAT(h.date_create, "%Y-%m-%d %H:%i:%s") AS Created,
       DATE_FORMAT(h.date_modified, "%Y-%m-%d %H:%i:%s") AS Modified,
       IF(h.mb_status = "", IF(IFNULL((SELECT COUNT(mbd2_nomor) FROM tgarmenmintabeli_dtl2 WHERE mbd2_nomor=h.mb_nomor),0) = 0, "", "PROSES BELI"), h.mb_status) AS Status,
@@ -149,7 +152,7 @@ const deletePermintaan = async (nomor) => {
     await conn.beginTransaction();
 
     const [hdr] = await conn.query(
-      `SELECT mb_tanggal, mb_status, 
+      `SELECT mb_tanggal, mb_status, mb_minta_nomor,
         IF(mb_status = "", IF(IFNULL((SELECT COUNT(mbd2_nomor) FROM tgarmenmintabeli_dtl2 WHERE mbd2_nomor=mb_nomor),0) = 0, "", "PROSES BELI"), mb_status) AS StatusHitung 
        FROM tgarmenmintabeli_hdr WHERE mb_nomor = ?`,
       [nomor],
@@ -175,6 +178,8 @@ const deletePermintaan = async (nomor) => {
     await conn.query(`DELETE FROM tgarmenmintabeli_dtl WHERE mbd_nomor = ?`, [
       nomor,
     ]);
+
+    await lepasMintaProses(conn, hdr[0].mb_minta_nomor, nomor);
 
     await conn.commit();
     return true;

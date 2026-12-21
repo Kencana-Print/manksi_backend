@@ -1253,6 +1253,84 @@ const cekBolehUbah = async (nomor) => {
 };
 
 // ─────────────────────────────────────────────────────────
+// BLOKIR PENERIMAAN: jumlah yang keluar dari gudang asal tidak boleh
+// melebihi yang sudah masuk dari proses sebelumnya (rantai GUDANG_MAP).
+// Per SPK, per kode bahan, semua size digabung (kode Potong bisa tanpa
+// size sedangkan proses berikutnya per size). Hanya jumlah baik (MPD_jumlah).
+// ─────────────────────────────────────────────────────────
+const TERIMA_BLOK_MULAI = "2026-12-22";
+const GUDANG_ASAL_DIBLOKIR = ["GP003", "GP004", "GP012", "GP018", "GP021"];
+const TERIMA_BLOK_TOLERANSI = 0; // 0 = ketat; 0.05 = boleh lebih 5%
+
+const cekBlokirTerima = async (
+  conn,
+  { Tanggal, NomorSpk, GdgAsal, Detail, Nomor },
+) => {
+  if (String(Tanggal).slice(0, 10) < TERIMA_BLOK_MULAI) return;
+  if (!NomorSpk || String(NomorSpk).startsWith("SPG")) return;
+  if (!GUDANG_ASAL_DIBLOKIR.includes(GdgAsal)) return;
+
+  // SPK lama (sudah punya mutasi sebelum go-live) tidak diblokir
+  const [[lama]] = await conn.query(
+    `SELECT COUNT(*) AS n FROM tmutasiproduksi_hdr
+     WHERE mph_spk_nomor = ? AND mph_nomor <> ? AND mph_tanggal < ?`,
+    [NomorSpk, Nomor || "", TERIMA_BLOK_MULAI],
+  );
+  if (Number(lama.n) > 0) return;
+
+  const input = {};
+  const nama = {};
+  for (const d of Detail) {
+    const q = Number(d.jumlah) || 0;
+    if (!d.kode || q <= 0) continue;
+    input[d.kode] = (input[d.kode] || 0) + q;
+    nama[d.kode] = d.nama || d.kode;
+  }
+  const kodeList = Object.keys(input);
+  if (!kodeList.length) return;
+
+  const [masuk] = await conn.query(
+    `SELECT d.mpd_bhn_kode AS kode, SUM(d.MPD_jumlah) AS qty
+     FROM tmutasiproduksi_hdr h
+     INNER JOIN tmutasiproduksi_dtl d ON d.mpd_mph_nomor = h.mph_nomor
+     WHERE h.mph_spk_nomor = ? AND h.mph_gdgtujuan = ?
+       AND d.mpd_bhn_kode IN (?)
+     GROUP BY d.mpd_bhn_kode`,
+    [NomorSpk, GdgAsal, kodeList],
+  );
+  const [keluar] = await conn.query(
+    `SELECT d.mpd_bhn_kode AS kode, SUM(d.MPD_jumlah) AS qty
+     FROM tmutasiproduksi_hdr h
+     INNER JOIN tmutasiproduksi_dtl d ON d.mpd_mph_nomor = h.mph_nomor
+     WHERE h.mph_spk_nomor = ? AND h.mph_gdgasal = ?
+       AND h.mph_nomor <> ? AND d.mpd_bhn_kode IN (?)
+     GROUP BY d.mpd_bhn_kode`,
+    [NomorSpk, GdgAsal, Nomor || "", kodeList],
+  );
+  const mMasuk = new Map(masuk.map((r) => [r.kode, Number(r.qty) || 0]));
+  const mKeluar = new Map(keluar.map((r) => [r.kode, Number(r.qty) || 0]));
+
+  const fmt = (n) => Number(n).toLocaleString("id-ID");
+  const pelanggaran = [];
+  for (const kode of kodeList) {
+    const terima = mMasuk.get(kode) || 0;
+    const sudah = mKeluar.get(kode) || 0;
+    if (sudah + input[kode] > terima * (1 + TERIMA_BLOK_TOLERANSI) + 0.0001) {
+      pelanggaran.push(
+        `- ${nama[kode]}: diterima ${fmt(terima)}, sudah keluar ${fmt(sudah)}, ` +
+          `akan disimpan ${fmt(input[kode])} (sisa yang boleh ${fmt(Math.max(terima - sudah, 0))})`,
+      );
+    }
+  }
+  if (pelanggaran.length) {
+    throw new Error(
+      "Jumlah melebihi yang diterima dari proses sebelumnya:\n" +
+        pelanggaran.join("\n"),
+    );
+  }
+};
+
+// ─────────────────────────────────────────────────────────
 // SAVE (simpandata Delphi)
 // Insert/Update header + delete+insert detail
 // xminta5='ACC' → update pin_dipakai='Y'
@@ -1349,7 +1427,13 @@ const save = async (data, userKode, isNewMode, sebelumCommit) => {
   try {
     await conn.beginTransaction();
 
-    let nomor = isNewMode ? null : data.Nomor;
+    await cekBlokirTerima(conn, {
+      Tanggal,
+      NomorSpk,
+      GdgAsal,
+      Detail: validDetail,
+      Nomor: isNewMode ? "" : data.Nomor,
+    });
 
     if (isNewMode) {
       const [[kunci]] = await conn.query("SELECT GET_LOCK(?, 10) AS ok", [

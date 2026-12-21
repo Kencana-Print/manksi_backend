@@ -1,6 +1,8 @@
 const db = require("../../config/database");
 const tutupBukuService = require("../../services/tutupBukuService");
 const { kondisiSpanduk } = require("../master/garmenBrgService");
+const fs = require("fs");
+const path = require("path");
 
 // Cabang tanpa Gudang Produksi, SPK, dan MKA (P02: satu permintaan untuk banyak SPK)
 const CABANG_TANPA_SPK = ["P02", "P03", "P05"];
@@ -257,7 +259,12 @@ const getDetailForm = async (nomor, userCabang, { forPrint = false } = {}) => {
   `;
   const [details] = await db.query(qDtl, [header.min_spk_nomor || "", nomor]);
 
-  return { header, details };
+  const detailDenganFoto = details.map((d) => ({
+    ...d,
+    foto: gambarAda(nomor, d.kode) ? "YA" : "",
+  }));
+
+  return { header, details: detailDenganFoto };
 };
 
 const saveData = async (payload, user) => {
@@ -595,10 +602,91 @@ const getBarangByKode = async (
   return rows[0];
 };
 
+// ── Gambar barang (opsional, 1 gambar per baris barang) ──
+const IMAGE_DIR = path.join(process.cwd(), "public/images/permintaan-barang");
+const MAKS_GAMBAR = 1000000; // 1 MB, sama dengan Permintaan Pembelian
+
+const namaFileGambar = (nomor, kode) => {
+  const nama = `${nomor}_${kode}.jpg`;
+  if (nama !== path.basename(nama) || /[\\/]/.test(nama)) {
+    throw new Error("Nomor atau kode tidak valid.");
+  }
+  return nama;
+};
+
+const gambarAda = (nomor, kode) =>
+  fs.existsSync(path.join(IMAGE_DIR, namaFileGambar(nomor, kode)));
+
+// Aturan sama dengan saveData (edit): cabang dokumen, dan dokumen yang sudah
+// diclose butuh approve. Kode harus ada di detail dokumen.
+const pastikanBolehUbahGambar = async (nomor, kode, user) => {
+  const [rows] = await db.query(
+    `SELECT min_cab, min_close FROM tgarmenminta_hdr WHERE min_nomor = ? LIMIT 1`,
+    [nomor],
+  );
+  if (rows.length === 0) throw new Error("Data transaksi tidak ditemukan.");
+
+  const userCabang = user.cabang ? user.cabang.toUpperCase() : "";
+  if (
+    userCabang &&
+    userCabang !== "ALL" &&
+    !userCabang.startsWith("HO") &&
+    rows[0].min_cab !== userCabang &&
+    !CABANG_UBAH_LINTAS.includes(userCabang)
+  ) {
+    throw new Error(
+      "Nomor permintaan tsb bukan cabang anda. Tidak bisa diubah.",
+    );
+  }
+
+  if (rows[0].min_close !== 0) {
+    const pin = await checkPinStatus(nomor, db);
+    if (["MINTA", "WAIT", "TOLAK"].includes(pin.status)) {
+      throw new Error(
+        "Transaksi tsb sudah diclose. Silahkan minta approve untuk bisa mengubah gambar.",
+      );
+    }
+  }
+
+  const [ada] = await db.query(
+    `SELECT 1 FROM tgarmenminta_dtl WHERE mind_nomor = ? AND mind_brg_kode = ? LIMIT 1`,
+    [nomor, kode],
+  );
+  if (ada.length === 0) {
+    throw new Error("Barang tidak ada di permintaan ini.");
+  }
+};
+
+const simpanGambar = async (nomor, kode, file, user) => {
+  try {
+    if (!file.mimetype.startsWith("image/")) {
+      throw new Error("File harus berupa gambar.");
+    }
+    if (file.size > MAKS_GAMBAR) {
+      throw new Error("Ukuran gambar tidak boleh > 1 Mb.");
+    }
+    await pastikanBolehUbahGambar(nomor, kode, user);
+    const nama = namaFileGambar(nomor, kode);
+    fs.mkdirSync(IMAGE_DIR, { recursive: true });
+    fs.copyFileSync(file.path, path.join(IMAGE_DIR, nama));
+    return `/images/permintaan-barang/${nama}`;
+  } finally {
+    if (fs.existsSync(file.path)) fs.unlinkSync(file.path);
+  }
+};
+
+const hapusGambar = async (nomor, kode, user) => {
+  await pastikanBolehUbahGambar(nomor, kode, user);
+  const filePath = path.join(IMAGE_DIR, namaFileGambar(nomor, kode));
+  if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+};
+
 module.exports = {
   validateSpkAndMka,
   getDetailForm,
   saveData,
   getGudangByKode,
   getBarangByKode,
+  simpanGambar,
+  hapusGambar,
 };

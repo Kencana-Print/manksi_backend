@@ -15,6 +15,12 @@ router.get(
   checkPermission(MENU_ID, "view"),
   controller.getBarangByKode,
 );
+router.get(
+  "/minta/:nomor/items",
+  verifyToken,
+  checkPermission(MENU_ID, "view"),
+  controller.getItemMinta,
+);
 router.post(
   "/gambar/:nomor/:kode",
   verifyToken,

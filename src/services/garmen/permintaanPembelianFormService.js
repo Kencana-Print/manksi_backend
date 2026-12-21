@@ -12,6 +12,16 @@ const PREFIX_JENIS = {
   ASET: "MBI",
 };
 const TUJUAN_TURUN = ["P02", "P04"]; // P02 - KALIOSO, P04 - JERON
+
+// Input Permintaan Pembelian jenis ASET hanya bagian ini.
+const BAGIAN_INPUT_ASET = ["GA", "EDP", "IT", "TEKNISI"];
+
+// Permintaan Pembelian yang bukan untuk buffer stock wajib memanggil Permintaan
+// Barang. Sebelum tanggal ini aturan belum dipaksa (backend boleh dipasang lebih
+// dulu dari frontend). Dokumen yang dibuat sebelum tanggal ini dianggap dokumen
+// lama dan bebas saat diedit. Isi tanggal go-live setelah frontend siap.
+const WAJIB_MINTA_BARANG_MULAI = "2022-12-22";
+const MINTA_BOLEH_DIPANGGIL = [0, 2]; // min_close: 0 OPEN, 2 PROSES
 const generateNomor = async (jenis, tanggal) => {
   const prefix = PREFIX_JENIS[jenis] || "MBK";
 
@@ -154,6 +164,109 @@ const validasiCostCenter = async (conn, items, wajibCc) => {
   });
 };
 
+// Permintaan Barang yang dipanggil Permintaan Pembelian minimal PROSES (2).
+// CLOSE (1) tetap hanya dari Realisasi.
+const tandaiMintaProses = async (conn, mintaNomor) => {
+  if (!mintaNomor) return;
+  await conn.query(
+    `UPDATE tgarmenminta_hdr SET min_close = 2 WHERE min_nomor = ? AND min_close = 0`,
+    [mintaNomor],
+  );
+};
+
+// Kembali ke OPEN hanya jika tidak ada realisasi dan tidak ada Permintaan
+// Pembelian lain yang memanggilnya.
+const lepasMintaProses = async (conn, mintaNomor, kecualiNomor) => {
+  if (!mintaNomor) return;
+  await conn.query(
+    `UPDATE tgarmenminta_hdr SET min_close = 0
+      WHERE min_nomor = ? AND min_close = 2
+        AND NOT EXISTS (SELECT 1 FROM tgarmenrealisasi_hdr WHERE re_minta = ?)
+        AND NOT EXISTS (SELECT 1 FROM tgarmenmintabeli_hdr
+                         WHERE mb_minta_nomor = ? AND mb_nomor <> ?)`,
+    [mintaNomor, mintaNomor, mintaNomor, kecualiNomor || ""],
+  );
+};
+
+// Ceklis buffer + tautan ke Permintaan Barang (header). Buffer = tanpa tautan.
+const siapkanBufferDanMinta = async (
+  conn,
+  { isEdit, nomor, jenis, header, kodeList },
+) => {
+  const buffer =
+    header.mb_buffer === true ||
+    String(header.mb_buffer ?? "")
+      .trim()
+      .toUpperCase() === "Y";
+  const mintaInput = buffer ? "" : String(header.mb_minta_nomor ?? "").trim();
+
+  let lama = null;
+  if (isEdit) {
+    const [rows] = await conn.query(
+      `SELECT DATE_FORMAT(date_create, "%Y-%m-%d") AS dibuat, mb_minta_nomor
+         FROM tgarmenmintabeli_hdr WHERE mb_nomor = ?`,
+      [nomor],
+    );
+    lama = rows[0] || null;
+  }
+
+  if (buffer) return { buffer: true, mintaNomor: "" };
+
+  if (!mintaInput) {
+    const hariIni = new Date().toLocaleDateString("en-CA", {
+      timeZone: "Asia/Jakarta",
+    });
+    const belumBerlaku = hariIni < WAJIB_MINTA_BARANG_MULAI;
+    const dokumenLama =
+      lama && (!lama.dibuat || lama.dibuat < WAJIB_MINTA_BARANG_MULAI);
+    if (belumBerlaku || dokumenLama) return { buffer: false, mintaNomor: "" };
+    throw new Error(
+      "Jika bukan untuk buffer stock, Permintaan Barang wajib dipanggil di header.",
+    );
+  }
+
+  const [[minta]] = await conn.query(
+    `SELECT min_nomor, min_jenis, min_close FROM tgarmenminta_hdr WHERE min_nomor = ?`,
+    [mintaInput],
+  );
+  if (!minta)
+    throw new Error(`Permintaan Barang ${mintaInput} tidak ditemukan.`);
+  if (minta.min_jenis !== jenis) {
+    throw new Error(
+      `Jenis Permintaan Barang ${minta.min_nomor} (${minta.min_jenis}) berbeda dengan jenis permintaan pembelian (${jenis}).`,
+    );
+  }
+
+  // Status hanya diperiksa saat tautan baru/berubah, supaya dokumen yang sudah
+  // tersimpan tetap bisa diedit walau Permintaan Barangnya sudah ditutup.
+  const berubah = !lama || lama.mb_minta_nomor !== minta.min_nomor;
+  if (berubah && !MINTA_BOLEH_DIPANGGIL.includes(Number(minta.min_close))) {
+    throw new Error(
+      `Permintaan Barang ${minta.min_nomor} sudah ditutup. Tidak bisa dipanggil.`,
+    );
+  }
+
+  const [dtl] = await conn.query(
+    `SELECT DISTINCT mind_brg_kode FROM tgarmenminta_dtl WHERE mind_nomor = ?`,
+    [minta.min_nomor],
+  );
+  const adaDiMinta = new Set(
+    dtl.map((r) => String(r.mind_brg_kode).toUpperCase()),
+  );
+  const tidakAda = [
+    ...new Set(
+      kodeList.filter((k) => !adaDiMinta.has(String(k).toUpperCase())),
+    ),
+  ];
+  if (tidakAda.length > 0) {
+    throw new Error(
+      `Barang berikut tidak ada di Permintaan Barang ${minta.min_nomor}: ${tidakAda.join(", ")}.`,
+    );
+  }
+
+  return { buffer: false, mintaNomor: minta.min_nomor };
+};
+
 const saveData = async (data, userKode, bagian, cabang) => {
   const conn = await db.getConnection();
   try {
@@ -183,9 +296,35 @@ const saveData = async (data, userKode, bagian, cabang) => {
     let nomor = data.header.mb_nomor;
     const isEdit = !!data.isEdit;
 
+    // Jenis diambil dari database saat ubah, supaya tidak bisa dikelabui lewat payload
+    let jenisEfektif = data.header.mb_jenis;
+    if (isEdit) {
+      const [rowJenis] = await conn.query(
+        `SELECT mb_jenis FROM tgarmenmintabeli_hdr WHERE mb_nomor = ?`,
+        [nomor],
+      );
+      if (rowJenis.length > 0) jenisEfektif = rowJenis[0].mb_jenis;
+    }
+    if (
+      jenisEfektif === "ASET" &&
+      !BAGIAN_INPUT_ASET.includes(String(bagian || "").toUpperCase())
+    ) {
+      throw new Error(
+        `Permintaan Pembelian Aset hanya bisa dibuat atau diubah oleh bagian ${BAGIAN_INPUT_ASET.join(", ")}.`,
+      );
+    }
+
     if (!TUJUAN_TURUN.includes(data.header.mb_tujuan_turun)) {
       throw new Error("Tujuan Penurunan Bahan wajib dipilih.");
     }
+
+    const { buffer, mintaNomor } = await siapkanBufferDanMinta(conn, {
+      isEdit,
+      nomor,
+      jenis: data.header.mb_jenis,
+      header: data.header,
+      kodeList: kodeUnik,
+    });
 
     // Dokumen baru: CC wajib. Edit: wajib hanya bila dokumen itu sudah punya CC
     // (dokumen lama sebelum fitur ini boleh tetap kosong).
@@ -255,6 +394,15 @@ const saveData = async (data, userKode, bagian, cabang) => {
     }
     // -------------------------------------
 
+    let mintaLama = "";
+    if (isEdit) {
+      const [[lamaRow]] = await conn.query(
+        `SELECT mb_minta_nomor FROM tgarmenmintabeli_hdr WHERE mb_nomor = ?`,
+        [nomor],
+      );
+      mintaLama = lamaRow?.mb_minta_nomor || "";
+    }
+
     // --- 2. PROSES SIMPAN HEADER ---
     if (!isEdit) {
       // Pastikan generateNomor dipanggil dengan tglTrs agar tahun nomor sinkron dengan tgl input
@@ -262,8 +410,8 @@ const saveData = async (data, userKode, bagian, cabang) => {
 
       await conn.query(
         `INSERT INTO tgarmenmintabeli_hdr 
-        (mb_jenis, mb_nomor, mb_tanggal, mb_mintake, mb_tujuan_turun, mb_ket, mb_priority, mb_cab, mb_bagian, date_create, user_create)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), ?)`,
+        (mb_jenis, mb_nomor, mb_tanggal, mb_mintake, mb_tujuan_turun, mb_ket, mb_priority, mb_cab, mb_bagian, mb_buffer, mb_minta_nomor, date_create, user_create)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), ?)`,
         [
           data.header.mb_jenis,
           nomor,
@@ -274,6 +422,8 @@ const saveData = async (data, userKode, bagian, cabang) => {
           data.header.mb_priority,
           cabang,
           bagian,
+          buffer ? "Y" : "",
+          mintaNomor,
           userKode,
         ],
       );
@@ -281,6 +431,7 @@ const saveData = async (data, userKode, bagian, cabang) => {
       await conn.query(
         `UPDATE tgarmenmintabeli_hdr SET 
         mb_tanggal = ?, mb_mintake = ?, mb_tujuan_turun = ?, mb_ket = ?, mb_priority = ?, 
+        mb_buffer = ?, mb_minta_nomor = ?,
         date_modified = NOW(), user_modified = ?
         WHERE mb_nomor = ?`,
         [
@@ -289,6 +440,8 @@ const saveData = async (data, userKode, bagian, cabang) => {
           data.header.mb_tujuan_turun,
           data.header.mb_ket,
           data.header.mb_priority,
+          buffer ? "Y" : "",
+          mintaNomor,
           userKode,
           nomor,
         ],
@@ -324,6 +477,12 @@ const saveData = async (data, userKode, bagian, cabang) => {
       });
 
     await Promise.all(detailQueries);
+
+    // --- 3b. STATUS PERMINTAAN BARANG ---
+    if (mintaLama && mintaLama !== mintaNomor) {
+      await lepasMintaProses(conn, mintaLama, nomor);
+    }
+    await tandaiMintaProses(conn, mintaNomor);
 
     // --- 4. TANDAI PIN TERPAKAI JIKA ADA ---
     if (isAcc) {
@@ -371,6 +530,39 @@ const saveRealisasi = async (nomor, kode, items) => {
   } finally {
     conn.release();
   }
+};
+
+// Barang milik sebuah Permintaan Barang, untuk diisikan ke detail Permintaan Pembelian.
+const getItemMinta = async (nomor, jenis) => {
+  const [hdr] = await db.query(
+    `SELECT min_jenis, min_close FROM tgarmenminta_hdr WHERE min_nomor = ? LIMIT 1`,
+    [nomor],
+  );
+  if (hdr.length === 0) {
+    throw new Error(`Permintaan Barang ${nomor} tidak ditemukan.`);
+  }
+  if (jenis && hdr[0].min_jenis !== jenis) {
+    throw new Error(
+      `Jenis Permintaan Barang ${nomor} (${hdr[0].min_jenis}) berbeda dengan jenis form (${jenis}).`,
+    );
+  }
+  if (!MINTA_BOLEH_DIPANGGIL.includes(Number(hdr[0].min_close))) {
+    throw new Error(`Permintaan Barang ${nomor} sudah CLOSE.`);
+  }
+
+  const [rows] = await db.query(
+    `SELECT
+       d.mind_brg_kode AS kode,
+       IF(b.brg_note = "", b.brg_nama, CONCAT(b.brg_nama, " - ", b.brg_note)) AS nama,
+       b.brg_satuan AS satuan,
+       d.mind_jumlah AS jumlah
+     FROM tgarmenminta_dtl d
+     LEFT JOIN tgarmen_brg b ON b.brg_kode = d.mind_brg_kode
+     WHERE d.mind_nomor = ?
+     ORDER BY d.mind_urut`,
+    [nomor],
+  );
+  return rows;
 };
 
 const getBarangByKode = async (kode, jenis, cabang, bagian) => {
@@ -450,7 +642,9 @@ module.exports = {
   saveData,
   saveRealisasi,
   getBarangByKode,
+  getItemMinta,
   saveGambarItem,
   deleteGambarItem,
   gambarExists,
+  lepasMintaProses,
 };

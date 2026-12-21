@@ -95,11 +95,24 @@ const deleteGambarItem = async (req, res) => {
   }
 };
 
+const getItemMinta = async (req, res) => {
+  try {
+    const data = await service.getItemMinta(
+      req.params.nomor,
+      req.query.jenis || "",
+    );
+    res.status(200).json({ success: true, data });
+  } catch (error) {
+    res.status(400).json({ success: false, message: error.message });
+  }
+};
+
 module.exports = {
   getDetail,
   saveData,
   saveRealisasi,
   getBarangByKode,
+  getItemMinta,
   uploadGambarItem,
   deleteGambarItem,
 };

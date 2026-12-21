@@ -1027,7 +1027,8 @@ const getDetail = async (nomor) => {
     sjRows.forEach((r) => (sj[r.ref] = r));
   }
 
-  const isP02 = hdr.pjw_cab === "P02";
+  // P02 (spanduk) dan P05 (MMT) tidak memakai STBJ: realisasi = SJ periode
+  const isP02 = ["P02", "P05"].includes(hdr.pjw_cab);
   for (const r of rows) {
     if (r.Realisasi === null) {
       const s = stbj[r.EffRef];

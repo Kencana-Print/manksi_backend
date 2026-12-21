@@ -7,6 +7,7 @@ const {
 } = require("../../middleware/authMiddleware");
 
 const MENU_ID = "60";
+const uploadMiddleware = require("../../middleware/uploadMiddleware");
 
 // Validate SPK
 router.get("/validate-spk/:spk", verifyToken, controller.validateSpk);
@@ -25,6 +26,22 @@ router.get(
   verifyToken,
   checkPermission(MENU_ID, "view"),
   controller.getBarangByKode,
+);
+
+// Gambar barang (opsional). Hak "insert" sama dengan Save, karena Save
+// dipakai untuk buat baru maupun ubah.
+router.post(
+  "/gambar/:nomor/:kode",
+  verifyToken,
+  checkPermission(MENU_ID, "insert"),
+  uploadMiddleware.single("gambar"),
+  controller.uploadGambar,
+);
+router.delete(
+  "/gambar/:nomor/:kode",
+  verifyToken,
+  checkPermission(MENU_ID, "insert"),
+  controller.hapusGambar,
 );
 
 // Get Detail untuk Edit Form

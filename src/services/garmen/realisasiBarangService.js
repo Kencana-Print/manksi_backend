@@ -1,6 +1,7 @@
 const db = require("../../config/database");
 const tutupBukuService = require("../tutupBukuService");
 const { CABANG_LIHAT_SEMUA } = require("../master/garmenBrgService");
+const { BAGIAN_REALISASI_ASET } = require("./realisasiBarangFormService");
 
 /**
  * Mengambil Data Browse (Master dan Detail Realisasi)
@@ -233,6 +234,14 @@ const deleteData = async (nomor, userCabang) => {
       minCloseStatus = 0; // Open (Belum ada realisasi)
     }
 
+    if (minCloseStatus === 0) {
+      const [pembelian] = await conn.query(
+        `SELECT 1 FROM tgarmenmintabeli_hdr WHERE mb_minta_nomor = ? LIMIT 1`,
+        [data.re_minta],
+      );
+      if (pembelian.length > 0) minCloseStatus = 2;
+    }
+
     // 3. Update status Permintaan
     await conn.query(
       `UPDATE tgarmenminta_hdr SET min_close = ? WHERE min_nomor = ?`,
@@ -335,12 +344,17 @@ const hitungBelumRealisasi = async (cabang, user) => {
     filterBagian = "AND (min_jenis <> 'SPAREPART' OR min_bagian = ?)";
     params.push(user.bagian);
   }
+  const filterAset = BAGIAN_REALISASI_ASET.includes(
+    String(user?.bagian || "").toUpperCase(),
+  )
+    ? ""
+    : "AND min_jenis <> 'ASET'";
 
   const [[r]] = await db.query(
     `SELECT COUNT(*) AS n FROM tgarmenminta_hdr
      WHERE min_close IN (0, 2)
        AND min_tanggal >= DATE_SUB(CURDATE(), INTERVAL (WEEKDAY(CURDATE()) + 7 * (? - 1)) DAY)
-       ${filterCabang} ${filterBagian}`,
+       ${filterCabang} ${filterBagian} ${filterAset}`,
     params,
   );
   return Number(r.n);

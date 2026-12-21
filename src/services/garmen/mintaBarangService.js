@@ -38,6 +38,9 @@ const getBrowseData = async (startDate, endDate, cabang, jenis, user) => {
         h.min_bagian AS Bagian, h.user_create AS Usr,
         IF(h.min_close=0, "OPEN", IF(h.min_close=1, "CLOSE", IF(h.min_close=9, "DICLOSE", "PROSES"))) AS Status,
         h.min_alasanclose AS AlasanClose,
+        IFNULL((SELECT GROUP_CONCAT(b.mb_nomor ORDER BY b.mb_nomor SEPARATOR ", ")
+                FROM tgarmenmintabeli_hdr b
+                WHERE b.mb_minta_nomor = h.min_nomor), "") AS PermintaanBeli,
         IFNULL((SELECT COUNT(*) FROM tgarmenrealisasi_hdr q WHERE q.re_minta=h.min_nomor),0) AS totr,
         IFNULL((SELECT COUNT(*) FROM tgarmenrealisasi_hdr q WHERE q.re_minta=h.min_nomor AND q.re_apv IS NOT NULL),0) AS tota,
         IFNULL((
@@ -153,8 +156,14 @@ const deleteData = async (nomor, userCabang) => {
       throw new Error("Bukan cabang Anda.");
     }
 
-    if (data.sts !== "OPEN") {
-      throw new Error(`Sudah ${data.sts}. Tidak bisa dihapus.`);
+    const [dipakaiBeli] = await conn.query(
+      `SELECT mb_nomor FROM tgarmenmintabeli_hdr WHERE mb_minta_nomor = ? LIMIT 1`,
+      [nomor],
+    );
+    if (dipakaiBeli.length > 0) {
+      throw new Error(
+        `Sudah dipakai di Permintaan Pembelian ${dipakaiBeli[0].mb_nomor}. Tidak bisa dihapus.`,
+      );
     }
 
     const tglTrs = new Date(data.min_tanggal);

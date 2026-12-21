@@ -1,6 +1,8 @@
 const db = require("../../config/database");
 const tutupBukuService = require("../tutupBukuService");
 
+const WORKSHOP_VALID = ["P01", "P02", "P04", "P05"];
+
 const getDivisiFilter = async (cabKaos, userCab) => {
   let query = "";
   if (cabKaos && cabKaos !== "KDC") {
@@ -16,11 +18,18 @@ const getDivisiFilter = async (cabKaos, userCab) => {
   return rows;
 };
 
-const getBrowseData = async (startDate, endDate, divisiKode, userInfo) => {
+const getBrowseData = async (
+  startDate,
+  endDate,
+  divisiKode,
+  userInfo,
+  workshop,
+) => {
   let query = `
     SELECT
       h.pro_nomor AS Nomor,
       v.Divisi AS Divisi,
+      h.pro_workshop AS Workshop,
       DATE_FORMAT(h.pro_tanggal, '%Y-%m-%d') AS Tanggal,
       h.pro_cus_nama AS Customer,
       s.sal_nama AS Sales,
@@ -91,6 +100,14 @@ const getBrowseData = async (startDate, endDate, divisiKode, userInfo) => {
   if (divisiKode && divisiKode !== "0") {
     query += ` AND h.pro_divisi = ?`;
     params.push(divisiKode);
+  }
+
+  const ws = String(workshop || "")
+    .trim()
+    .toUpperCase();
+  if (WORKSHOP_VALID.includes(ws)) {
+    query += ` AND UPPER(TRIM(h.pro_workshop)) = ?`;
+    params.push(ws);
   }
 
   const isManagerOrAdmin =
