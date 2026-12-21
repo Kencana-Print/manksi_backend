@@ -438,6 +438,7 @@ const hitungBelumRealisasi = async () => {
 };
 
 module.exports = {
+  hitungStatusBahanSpk,
   getBrowse,
   getDetail,
   getBrowseDetail,

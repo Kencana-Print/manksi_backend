@@ -1,4 +1,5 @@
 const db = require("../../config/database");
+const { getStatusBahanByRef } = require("./statusBahanMkbHelper");
 
 // ── Komitmen Kirim Kaosan (P04, divisi 3) ──
 const KAOSAN_CAB = "P04";
@@ -868,7 +869,7 @@ const getBrowse = async (startDate, endDate, cabang = "", divisi = "") => {
 const getDetail = async (nomor) => {
   const [[hdr]] = await db.query(
     `SELECT DATE_FORMAT(pjw_tgl1,'%Y-%m-%d') AS t1,
-            DATE_FORMAT(pjw_tgl2,'%Y-%m-%d') AS t2, pjw_cab
+            DATE_FORMAT(pjw_tgl2,'%Y-%m-%d') AS t2, pjw_cab, pjw_divisi
      FROM tpenjadwalan_ppic_hdr WHERE pjw_nomor = ?`,
     [nomor],
   );
@@ -1051,6 +1052,24 @@ const getDetail = async (nomor) => {
 
   const breakdown = await getKesepakatanBreakdown(rows.map((r) => r.PjwdId));
   for (const r of rows) r.KesepakatanBd = breakdown[r.PjwdId] || [];
+
+  // Status Bahan: hanya workshop Garmen (P01/P04), bukan header Kaosan.
+  // Baris tanpa SO/MAP (Pra Order, Permintaan Harga, Penawaran, Manual) kosong.
+  if (
+    ["P01", "P04"].includes(hdr.pjw_cab) &&
+    !isHeaderKaosan(hdr.pjw_cab, hdr.pjw_divisi)
+  ) {
+    try {
+      const sb = await getStatusBahanByRef(
+        rows.map((r) => r.Nomor || r.NomorMap),
+      );
+      for (const r of rows) {
+        r.StatusBahan = sb[r.Nomor || r.NomorMap]?.StatusBahan || "";
+      }
+    } catch (e) {
+      console.error(`Status Bahan Komitmen Kirim ${nomor} gagal:`, e.message);
+    }
+  }
 
   return rows;
 };
