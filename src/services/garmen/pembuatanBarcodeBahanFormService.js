@@ -55,24 +55,44 @@ const siapkanOpname = async (conn, payload, cabang) => {
 // setelah dibuat, jadi dibaca dari header, bukan dari payload.
 const perbaruiHeader = async (conn, nomor, tanggal, payload, userKode) => {
   const [[lama]] = await conn.query(
-    `SELECT bar_cab, bar_opname FROM tbahan_barcode_hdr WHERE bar_nomor = ?`,
+    `SELECT bar_cab, bar_bpb FROM tbahan_barcode_hdr WHERE bar_nomor = ?`,
     [nomor],
   );
   if (!lama) throw new Error("Data tidak ditemukan.");
-  const opn =
-    lama.bar_opname === "Y"
-      ? await siapkanOpname(
-          conn,
-          { ...payload, opname: true, bpbNomor: "" },
-          lama.bar_cab,
-        )
-      : OPNAME_KOSONG;
+
+  // Klien lama (bundle belum di-refresh) tidak mengirim field `opname`:
+  // jangan sentuh mode/supplier/PO/tgl datang supaya tidak terhapus diam-diam.
+  if (payload.opname === undefined) {
+    await conn.query(
+      `UPDATE tbahan_barcode_hdr
+          SET bar_tanggal = ?, user_modified = ?, date_modified = NOW()
+        WHERE bar_nomor = ?`,
+      [tanggal, userKode, nomor],
+    );
+    return;
+  }
+
+  // Mode opname boleh dinyalakan/dimatikan saat Ubah. Syarat (cabang P02, tanpa
+  // BPB/Retur) dicek dari header tersimpan, bukan dari payload.
+  const opn = await siapkanOpname(
+    conn,
+    { ...payload, bpbNomor: lama.bar_bpb },
+    lama.bar_cab,
+  );
   await conn.query(
     `UPDATE tbahan_barcode_hdr
-        SET bar_tanggal = ?, bar_sup_kode = ?, bar_po_manual = ?, bar_tgl_datang = ?,
-            user_modified = ?, date_modified = NOW()
+        SET bar_tanggal = ?, bar_opname = ?, bar_sup_kode = ?, bar_po_manual = ?,
+            bar_tgl_datang = ?, user_modified = ?, date_modified = NOW()
       WHERE bar_nomor = ?`,
-    [tanggal, opn.supKode, opn.poManual, opn.tglDatang, userKode, nomor],
+    [
+      tanggal,
+      opn.opname,
+      opn.supKode,
+      opn.poManual,
+      opn.tglDatang,
+      userKode,
+      nomor,
+    ],
   );
 };
 
