@@ -6,6 +6,7 @@ const {
   bolehLihatSemua,
 } = require("./master/garmenBrgService");
 const { bolehLihatRekening } = require("./master/supplierService");
+const { divisiJenisOrder } = require("./master/jenisOrderService");
 
 const searchSpk = async (
   keyword,
@@ -1108,27 +1109,18 @@ const searchJenisOrder = async (divisi) => {
   let whereClause = "";
   let params = [];
 
-  // Replikasi logika Delphi berdasarkan awalan kode Divisi
   if (divisi) {
-    const divStr = String(divisi).charAt(0);
-    if (divStr === "3") {
-      whereClause = "WHERE jo_divisi IN (3, 4, 6)";
-    } else if (divStr === "4" || divStr === "6") {
-      whereClause = "WHERE jo_divisi = 4";
-    } else {
-      whereClause = "WHERE jo_divisi = ?";
-      params.push(divStr);
-    }
+    whereClause = "WHERE jo_divisi IN (?)";
+    params.push(divisiJenisOrder(divisi));
   }
 
-  const query = `
-    SELECT jo_kode, jo_nama 
-    FROM tjenisorder 
-    ${whereClause} 
-    ORDER BY jo_kode ASC
-  `;
-
-  const [rows] = await db.query(query, params);
+  const [rows] = await db.query(
+    `SELECT jo_kode, jo_nama
+     FROM tjenisorder
+     ${whereClause}
+     ORDER BY jo_kode ASC`,
+    params,
+  );
 
   // Format dikembalikan dalam objek items agar seragam dengan standar modal
   return { items: rows };

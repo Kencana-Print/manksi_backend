@@ -3,6 +3,7 @@ const sharp = require("sharp");
 const fs = require("fs");
 const path = require("path");
 const tutupBukuService = require("../tutupBukuService");
+const { divisiJenisOrder } = require("../master/jenisOrderService");
 
 // --- GENERATE NOMOR PERMINTAAN HARGA ---
 const generateNomor = async (tanggal) => {
@@ -529,8 +530,8 @@ const siapkanJenisOrder = async (conn, data) => {
   const joKode = String(data.JoKode ?? "").trim();
   if (!joKode) return null;
   const [[ada]] = await conn.query(
-    `SELECT 1 AS ok FROM tjenisorder WHERE jo_kode = ? AND jo_divisi = ?`,
-    [joKode, Number(data.Divisi)],
+    `SELECT 1 AS ok FROM tjenisorder WHERE jo_kode = ? AND jo_divisi IN (?)`,
+    [joKode, divisiJenisOrder(data.Divisi)],
   );
   if (!ada) throw new Error("Jenis Order tidak valid untuk divisi ini.");
   return joKode;
