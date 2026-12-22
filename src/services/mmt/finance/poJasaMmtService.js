@@ -764,7 +764,14 @@ const getPoJasaById = async (nomorPo, user) => {
       headerRows[0].poe_tanggal,
       PIN_TRS,
     );
-    return { header: headerRows[0], kerja, komponen, rekening, isClose };
+    return {
+      header: headerRows[0],
+      kerja,
+      komponen,
+      rekening,
+      rekeningTerkunci: !bolehLihatRekening(user),
+      isClose,
+    };
   } catch (error) {
     console.error("Database Error (getPoJasaById):", error);
     throw error;

@@ -1,5 +1,6 @@
 const pool = require("../../../config/database");
 const { format } = require("date-fns");
+const { catatKoreksiApproval, adaTabelLog } = require("./lhkKoreksiService");
 
 const NOMERATOR = "MMT-LHK-C";
 
@@ -38,8 +39,15 @@ const getAllHeaders = async (startDate, endDate, mesin) => {
     }
   }
 
+  // Koreksi dari operator (LHK Mesin berubah) yang belum ditindaklanjuti admin
+  const kolomKoreksi = (await adaTabelLog(pool))
+    ? `(SELECT COUNT(*) FROM tlhk_koreksi_log k
+         WHERE k.lkl_lhk_approval = h.lch_nomor AND k.lkl_sisi = 'MESIN' AND k.lkl_status = 'BELUM')`
+    : "0";
+
   const sql = `
         SELECT 
+            ${kolomKoreksi} AS Koreksi_Belum,
             h.lch_nomor AS Nomor, 
             DATE_FORMAT(h.lch_tanggal, '%Y-%m-%d') AS Tanggal, 
             h.lch_gdg_prod AS Gudang, 
@@ -157,7 +165,7 @@ const generateNewNomor = async (date) => {
 // 3. FUNGSI SIMPAN (SAVE/UPDATE)
 // =========================================================================
 
-const saveLhk = async (headerData, detailsData, inkData, existingNomor) => {
+const saveLhk = async (headerData, detailsData, inkData, existingNomor, userLogin = "") => {
   const conn = await pool.getConnection();
 
   // Tentukan apakah ini mode Edit atau Baru
@@ -181,7 +189,7 @@ const saveLhk = async (headerData, detailsData, inkData, existingNomor) => {
     }
 
     const formattedDate = format(dateToUse, "yyyy-MM-dd");
-    const currentUser = headerData.luser_modified || "SYSTEM";
+    const currentUser = userLogin || headerData.luser_modified || "SYSTEM";
 
     const detailOperators = [
       ...new Set(
@@ -198,6 +206,7 @@ const saveLhk = async (headerData, detailsData, inkData, existingNomor) => {
         : headerData.lch_operator || "";
 
     // 2. SIMPAN / UPDATE HEADER (tlhk_cetakmmt_hdr)
+    const oldMap = {};
     if (isEditMode) {
       await conn.query(
         `
@@ -219,6 +228,14 @@ const saveLhk = async (headerData, detailsData, inkData, existingNomor) => {
           finalNomor,
         ],
       );
+
+      // Qty approval sebelum diedit, untuk mendeteksi baris yang benar-benar diubah admin
+      const [qtyLama] = await conn.query(
+        `SELECT lcd_lnomor AS lhk, TRIM(lcd_spk_nomor) AS spk, SUM(IFNULL(lcd_qty_cetak, 0)) AS qty
+         FROM tlhk_cetakmmt_dtl WHERE lcd_lch_nomor = ? GROUP BY lcd_lnomor, TRIM(lcd_spk_nomor)`,
+        [finalNomor],
+      );
+      for (const r of qtyLama) oldMap[`${String(r.lhk || "").trim()}|${r.spk}`] = Number(r.qty) || 0;
 
       // Hapus detail lama sebelum insert yang baru (Re-insert strategy)
       await conn.query(
@@ -247,6 +264,15 @@ const saveLhk = async (headerData, detailsData, inkData, existingNomor) => {
         ],
       );
     }
+
+    // Qty approval beda dari LHK Mesin: wajib beralasan dan dicatat agar operator tahu
+    await catatKoreksiApproval(conn, {
+      nomorApproval: finalNomor,
+      details: detailsData,
+      oldMap,
+      alasan: headerData.alasan_koreksi,
+      user: currentUser,
+    });
 
     // 3. SIMPAN DETAIL PENGERJAAN SPK (tlhk_cetakmmt_dtl)
     for (let i = 0; i < detailsData.length; i++) {

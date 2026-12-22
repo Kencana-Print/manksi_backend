@@ -1,6 +1,7 @@
 const pool = require("../../../config/database"); // Pastikan path ini benar
 const { format } = require("date-fns");
 const { rekonRantai } = require("./lhkRantai");
+const { catatKoreksiMesin, adaTabelLog } = require("./lhkKoreksiService");
 
 // --- KONSTANTA ---
 const NOMERATOR = "MMT-LHK-M";
@@ -29,8 +30,15 @@ const getAllHeaders = async (startDate, endDate, search = "") => {
 
   const params = [tglMulai, tglSelesai];
 
+  // LHK yang diubah setelah masuk approval dan belum ditarik ulang admin
+  const kolomKoreksi = (await adaTabelLog(pool))
+    ? `(SELECT COUNT(*) FROM tlhk_koreksi_log k
+         WHERE k.lkl_lhk_mesin = t1.lnomor AND k.lkl_sisi = 'MESIN' AND k.lkl_status = 'BELUM')`
+    : "0";
+
   let sql = `
         SELECT 
+            ${kolomKoreksi} AS Koreksi_Belum,
             t1.lnomor AS Nomor, 
             t1.lshift AS Shift, 
             t1.ltanggal AS Tanggal, 
@@ -546,6 +554,14 @@ const saveLhk = async (
     let barcodeLama = null;
     let tglBuatLama = null;
     if (isEditMode) {
+      // LHK yang sudah dipakai LHK Approval: perubahan qty wajib beralasan dan dicatat untuk admin.
+      await catatKoreksiMesin(conn, {
+        nomor: finalNomor,
+        aksi: "EDIT",
+        detailsBaru: detailsData,
+        alasan: headerData.alasan_koreksi,
+        user: userAction,
+      });
       // ==================== PROSES LOGGING DATA LAMA ====================
       const [oldHeader] = await conn.query(
         `SELECT * FROM tlhk_mesin_hdr WHERE lnomor = ?`,
@@ -866,6 +882,7 @@ const saveLhk = async (
   } catch (err) {
     if (conn) await conn.rollback();
     console.error("Error Save LHK:", err);
+    if (err.code === "ALASAN_KOREKSI") throw err;
     throw new Error(err.message || "Gagal Simpan LHK");
   } finally {
     if (conn) conn.release();
@@ -876,10 +893,11 @@ const saveLhk = async (
  * Menghapus LHK Header dan Detail
  * @param {string} nomor - Nomor LHK
  */
-const deleteLhk = async (nomor, userAction = "SYSTEM") => {
+const deleteLhk = async (nomor, userAction = "SYSTEM", alasan = "") => {
   const conn = await pool.getConnection();
   try {
     await conn.beginTransaction();
+    await catatKoreksiMesin(conn, { nomor, aksi: "HAPUS", alasan, user: userAction });
     const [[lama]] = await conn.query(
       "SELECT lbarcode_roll, ldate_create FROM tlhk_mesin_hdr WHERE lnomor = ?",
       [nomor],
@@ -896,6 +914,7 @@ const deleteLhk = async (nomor, userAction = "SYSTEM") => {
     return { success: true, message: "Berhasil dihapus." };
   } catch (error) {
     await conn.rollback();
+    if (error.code === "ALASAN_KOREKSI") throw error;
     console.error("Gagal Hapus LHK:", error);
     throw new Error("Gagal Hapus.");
   } finally {

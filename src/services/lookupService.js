@@ -2441,7 +2441,8 @@ const searchSupplier = async (
   }
 
   return {
-    items: rows,
+    // Penanda untuk form: rekening dikosongkan karena user tidak berwenang, bukan karena supplier tak punya rekening
+    items: rows.map((r) => ({ ...r, RekeningTerkunci: !lihatRek })),
     total: countResult[0].total,
     page: Number(page),
     limit: limitNum,

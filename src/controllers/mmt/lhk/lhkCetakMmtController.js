@@ -49,7 +49,7 @@ const saveLhk = async (req, res) => {
 
         // 2. Kirim 'inkData' ke service sebagai parameter ke-3
         // Urutannya harus sesuai dengan definisi di Service: (header, details, inkData, nomorLhk)
-        const result = await lhkCetakService.saveLhk(header, details, inkData, nomorLhk);
+        const result = await lhkCetakService.saveLhk(header, details, inkData, nomorLhk, req.user?.kode);
         
         res.status(200).json({
             data: { 
@@ -59,6 +59,9 @@ const saveLhk = async (req, res) => {
             message: nomorLhk ? "Data berhasil diperbarui" : "Data berhasil disimpan"
         });
     } catch (error) {
+        if (error.code === "ALASAN_KOREKSI") {
+            return res.status(409).json({ code: error.code, message: error.message, perubahan: error.perubahan });
+        }
         console.error("Controller Save Error:", error);
         res.status(500).json({ message: "Gagal menyimpan data", error: error.message });
     }
