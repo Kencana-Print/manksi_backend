@@ -393,6 +393,26 @@ const getFormData = async (nomor) => {
   return { header, grid1, grid2 };
 };
 
+// Barcode di grid dibuat saat form dibuka. Kalau sudah keburu dipakai
+// dokumen lain, hentikan dengan pesan jelas (bukan error mentah MySQL).
+const cekBarcodeBentrok = async (conn, grid2) => {
+  const daftar = [
+    ...new Set((grid2 || []).filter((r) => r.nama).map((r) => r.barcode)),
+  ];
+  if (daftar.length === 0) return;
+  const [rows] = await conn.query(
+    `SELECT bard_barcode, bard_nomor
+     FROM tbahan_barcode_dtl WHERE bard_barcode IN (?) LIMIT 1`,
+    [daftar],
+  );
+  if (rows.length > 0) {
+    throw new Error(
+      `Nomor barcode ${rows[0].bard_barcode} sudah dipakai dokumen ${rows[0].bard_nomor}. ` +
+        `Tutup form ini lalu buka form baru supaya nomor barcode dihitung ulang.`,
+    );
+  }
+};
+
 // ─────────────────────────────────────────────────────────
 // CREATE (simpan penuh, F10) — replikasi simpandata cabang INSERT
 // ─────────────────────────────────────────────────────────
@@ -405,6 +425,7 @@ const create = async (payload, userKode) => {
 
     const opn = await siapkanOpname(conn, payload, cabang);
     const tanggalDok = await tanggalDokumen(conn, opn, tanggal);
+    await cekBarcodeBentrok(conn, grid2);
     const nomor = await generateNomor(conn, tanggalDok);
 
     await conn.query(
@@ -575,6 +596,7 @@ const saveRowQty = async (payload, userKode) => {
     if (isFirstSave) {
       const opn = await siapkanOpname(conn, payload, cabang);
       const tanggalDok = await tanggalDokumen(conn, opn, tanggal);
+      await cekBarcodeBentrok(conn, grid2);
       finalNomor = await generateNomor(conn, tanggalDok);
       await conn.query(
         `INSERT INTO tbahan_barcode_hdr
