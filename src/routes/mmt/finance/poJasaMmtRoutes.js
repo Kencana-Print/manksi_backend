@@ -8,17 +8,18 @@ const {
 const {
   batasCabangBody,
   batasCabangNomor,
+  cabScopeMmt,
 } = require("../../../middleware/cabangScope");
 const poCtrl = require("../../../controllers/mmt/finance/poJasaMmtController");
 
 // Batas cabang: user non-HQ hanya boleh data cabangnya sendiri (daftar & hapus
 // sudah dibatasi di controller/service).
 const cabNomor = (ambil) =>
-  batasCabangNomor("tpojasa_mmt_hdr", "poe_nomor", "poe_cab", ambil);
+  batasCabangNomor("tpojasa_mmt_hdr", "poe_nomor", "poe_cab", ambil, cabScopeMmt);
 const nomorParam = cabNomor((r) => r.params?.nomor);
 // Simpan: cabang PO (mengikuti SPK) dan, bila ubah, cabang dokumen lama.
 const cabSimpan = [
-  batasCabangBody((r) => r.body?.poe_cab),
+  batasCabangBody((r) => r.body?.poe_cab, cabScopeMmt),
   cabNomor((r) => r.body?.poe_nomor),
 ];
 
@@ -44,6 +45,7 @@ router.get("/", can("view"), poCtrl.browse);
 router.post("/save", canSave, ...cabSimpan, poCtrl.save);
 router.post("/submit-pin", can("edit"), cabNomor((r) => r.body?.pin_nomor), poCtrl.submitPin);
 router.post("/pengajuan-hapus", can("delete"), cabNomor((r) => r.body?.nomor), poCtrl.pengajuanHapus);
+router.get("/mitra", can("view"), poCtrl.searchMitra);
 router.get("/export-detail", can("view"), poCtrl.exportDetail);
 router.get("/print/:nomor", can("view"), nomorParam, poCtrl.printData);
 router.get("/check-pin/:nomor", can("view"), nomorParam, poCtrl.checkPin);

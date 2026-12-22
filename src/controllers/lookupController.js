@@ -1,4 +1,4 @@
-const { cabScope } = require("../middleware/cabangScope");
+const { cabScopeMmt } = require("../middleware/cabangScope");
 const { get } = require("../routes/authRoute");
 const lookupService = require("../services/lookupService");
 
@@ -927,7 +927,8 @@ const searchPoJasa = async (req, res) => {
   try {
     const { q = "", cab = "ALL", page = 1, limit = 20 } = req.query;
     // Batasi ke cabang yang boleh diakses user (HQ/FINANCE bebas)
-    const scope = cabScope(req.user);
+    // Lookup ini memuat PO Jasa MMT juga: grup MMT (P05/P02/MT1) saling melihat
+    const scope = cabScopeMmt(req.user);
     let c = String(cab || "ALL")
       .trim()
       .toUpperCase();
