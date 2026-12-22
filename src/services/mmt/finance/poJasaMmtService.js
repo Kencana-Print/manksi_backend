@@ -3,6 +3,13 @@ const pool = require("../../../config/database");
 const tutupBukuService = require("../../tutupBukuService");
 const { bolehLihatRekening } = require("../../master/supplierService");
 
+// Rekening / atas nama di laporan & cetak PO Jasa MMT: bagian yang sudah berwenang ditambah
+// ADMIN, FINANCE, EDP. Hanya berlaku di PO Jasa MMT; Master Supplier dan lookup tidak berubah.
+const BAGIAN_REKENING_PO_JASA = ["ADMIN", "FINANCE", "EDP"];
+const bolehRekeningPoJasa = (user) =>
+  bolehLihatRekening(user) ||
+  BAGIAN_REKENING_PO_JASA.includes(String(user?.bagian || "").toUpperCase());
+
 const PIN_TRS = "PO JASA MMT";
 
 /**
@@ -197,8 +204,8 @@ const getExportDetail = async (startDate, endDate, userCab) => {
 // Rekening per mitra untuk laporan tarif; kosong bila bagian user tidak berwenang
 const getRekeningMitra = async (kodeList, user) => {
   const rekening = {};
-  if (!bolehLihatRekening(user) || kodeList.length === 0) {
-    return { rekening, rekeningTerkunci: !bolehLihatRekening(user) };
+  if (!bolehRekeningPoJasa(user) || kodeList.length === 0) {
+    return { rekening, rekeningTerkunci: !bolehRekeningPoJasa(user) };
   }
   const [rows] = await pool.query(
     `SELECT supd_kode AS Kode, supd_rekening AS Rekening, supd_atasnama AS AtasNama
@@ -770,7 +777,7 @@ const getPoJasaById = async (nomorPo, user) => {
 
     // Rekening mitra dari master (tsupplieritem), hanya untuk bagian yang berhak.
     let rekening = [];
-    if (bolehLihatRekening(user)) {
+    if (bolehRekeningPoJasa(user)) {
       const [rek] = await pool.query(
         `SELECT supd_bank AS Bank, supd_rekening AS Rekening, supd_atasnama AS AtasNama
          FROM tsupplieritem WHERE supd_kode = ? ORDER BY supd_rekening`,
@@ -789,7 +796,7 @@ const getPoJasaById = async (nomorPo, user) => {
       kerja,
       komponen,
       rekening,
-      rekeningTerkunci: !bolehLihatRekening(user),
+      rekeningTerkunci: !bolehRekeningPoJasa(user),
       isClose,
     };
   } catch (error) {

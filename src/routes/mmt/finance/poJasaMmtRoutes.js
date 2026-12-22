@@ -8,17 +8,18 @@ const {
 const {
   batasCabangBody,
   batasCabangNomor,
+  cabScopeMmt,
 } = require("../../../middleware/cabangScope");
 const poCtrl = require("../../../controllers/mmt/finance/poJasaMmtController");
 
 // Batas cabang: user non-HQ hanya boleh data cabangnya sendiri (daftar & hapus
 // sudah dibatasi di controller/service).
 const cabNomor = (ambil) =>
-  batasCabangNomor("tpojasa_mmt_hdr", "poe_nomor", "poe_cab", ambil);
+  batasCabangNomor("tpojasa_mmt_hdr", "poe_nomor", "poe_cab", ambil, cabScopeMmt);
 const nomorParam = cabNomor((r) => r.params?.nomor);
 // Simpan: cabang PO (mengikuti SPK) dan, bila ubah, cabang dokumen lama.
 const cabSimpan = [
-  batasCabangBody((r) => r.body?.poe_cab),
+  batasCabangBody((r) => r.body?.poe_cab, cabScopeMmt),
   cabNomor((r) => r.body?.poe_nomor),
 ];
 

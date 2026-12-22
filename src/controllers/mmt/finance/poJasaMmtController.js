@@ -3,7 +3,7 @@ const lookupService = require("../../../services/lookupService");
 const poService = require("../../../services/mmt/finance/poJasaMmtService");
 const tutupBukuService = require("../../../services/tutupBukuService");
 
-const { cabScope: scopeDari } = require("../../../middleware/cabangScope");
+const { cabScopeMmt: scopeDari } = require("../../../middleware/cabangScope");
 const cabScope = (req) => scopeDari(req.user);
 
 const browse = async (req, res) => {
