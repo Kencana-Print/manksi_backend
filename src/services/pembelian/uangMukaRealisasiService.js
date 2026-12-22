@@ -178,6 +178,10 @@ const laciFinanceCabang = (cabang) =>
 // Tolak realisasi bila saldo laci Finance kurang. Matikan (false) bila saldo
 // awal cut-off bermasalah dan memblokir operasional.
 const CEK_SALDO_LACI_SUMBER = true;
+// Sementara: bank sumber bagian ATM boleh minus (BBK/BBM tetap terbit). Hanya
+// melonggarkan bank untuk ATM; cek saldo laci tidak berubah. Kembalikan ke
+// false setelah saldo awal bank beres.
+const BOLEH_SALDO_BANK_MINUS = true;
 // Batas saldo laci Purchasing untuk Petty Cash yang diajukan dan direalisasi sendiri
 const BATAS_SALDO_LACI_MANDIRI = 20000000;
 
@@ -295,9 +299,10 @@ const buatTransferLaci = async (
     tipeKeluar = "BKK",
     tipeMasuk = "BKM",
     jenisUraian = "KAS",
+    cekSaldo = true,
   },
 ) => {
-  if (CEK_SALDO_LACI_SUMBER) {
+  if (CEK_SALDO_LACI_SUMBER && cekSaldo) {
     const saldo = await hitungSaldoAkun(asal, conn);
     if (saldo + 0.005 < total)
       throw new Error(
@@ -1120,7 +1125,7 @@ const saveRealisasiPettyCash = async (pumNomor, payload, user) => {
             `Saldo account sumber (${laci}) tidak cukup: tersedia ${fmtRupiah(saldoLaci)}, dibutuhkan ${fmtRupiah(dariLaci)}.`,
           );
       }
-      if (viaBank) {
+      if (viaBank && !BOLEH_SALDO_BANK_MINUS) {
         const saldoBank = await hitungSaldoAkun(bankAtm, conn);
         if (saldoBank + 0.005 < atm)
           throw new Error(
@@ -1171,6 +1176,7 @@ const saveRealisasiPettyCash = async (pumNomor, payload, user) => {
         tipeKeluar: "BBK",
         tipeMasuk: "BBM",
         jenisUraian: "ATM",
+        cekSaldo: !(viaBank && BOLEH_SALDO_BANK_MINUS),
       });
     }
 
