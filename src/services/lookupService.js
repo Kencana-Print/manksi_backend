@@ -2340,6 +2340,7 @@ const searchSupplier = async (
   const pakaiRiwayat = withRiwayat && !!(keyword && keyword.trim() !== "");
   const offset = (Number(page) - 1) * limitNum;
   const lihatRek = bolehLihatRekening(user);
+  const lihatSup = Number(user?.flags?.lihatSup) === 1;
   let params = [];
 
   let whereClause = `WHERE sup_aktif = "Y"`;
@@ -2349,9 +2350,17 @@ const searchSupplier = async (
   else if (jenis === "ATK/RTK") whereClause += ` AND sup_atk = "Y"`;
 
   if (keyword && keyword.trim() !== "") {
-    whereClause += ` AND (sup_kode LIKE ? OR sup_nama LIKE ?)`;
+    // Tanpa hak lihat supplier: cari lewat kode/kota saja, supaya nama
+    // tidak bisa ditebak lewat hasil pencarian.
+    const kolomCari = lihatSup ? "sup_nama" : "sup_kota";
+    whereClause += ` AND (sup_kode LIKE ? OR ${kolomCari} LIKE ?)`;
     params.push(`%${keyword}%`, `%${keyword}%`);
   }
+
+  const urutDalam = lihatSup ? "sup_nama ASC, sup_kode ASC" : "sup_kode ASC";
+  const urutLuar = lihatSup
+    ? "s.sup_nama ASC, s.sup_kode ASC"
+    : "s.sup_kode ASC";
 
   const [countResult] = await db.query(
     `SELECT COUNT(*) AS total FROM tsupplier ${whereClause}`,
@@ -2380,11 +2389,11 @@ const searchSupplier = async (
         SELECT sup_kode, sup_nama, sup_alamat, sup_kota
           FROM tsupplier
           ${whereClause}
-         ORDER BY sup_nama ASC, sup_kode ASC
+         ORDER BY ${urutDalam}
          LIMIT ? OFFSET ?
       ) s
       ${joinRek}
-     ORDER BY s.sup_nama ASC, s.sup_kode ASC ${urutRek}
+     ORDER BY ${urutLuar} ${urutRek}
   `;
   params.push(limitNum, offset);
 
@@ -2393,6 +2402,12 @@ const searchSupplier = async (
   if (pakaiRiwayat && rows.length) {
     const kodeList = [...new Set(rows.map((r) => r.Kode))];
     rows = terapkanRiwayat(rows, await ambilRiwayat(SUMBER_SUPPLIER, kodeList));
+  }
+
+  // Tanpa hak lihat supplier: nama dan alamat dikosongkan (key tetap ada
+  // supaya bentuk payload ke form pemanggil tidak berubah).
+  if (!lihatSup) {
+    rows = rows.map((r) => ({ ...r, Nama: "", Alamat: "" }));
   }
 
   return {
