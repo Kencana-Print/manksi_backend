@@ -1,6 +1,7 @@
 const db = require("../../config/database");
 const tutupBukuService = require("../tutupBukuService");
 const { BAGIAN_PO_ASET_LIHAT } = require("./poNonBahanFormService");
+const { refreshTahapDariPr } = require("./tahapMintaService");
 
 // --- GET BROWSE MASTER DETAIL ---
 const getBrowse = async (startDate, endDate, jenis, cabang, user) => {
@@ -192,6 +193,10 @@ const deleteData = async (nomor) => {
         [r.pod_mb_nomor, r.pod_mb_nomor],
       );
     }
+    await refreshTahapDariPr(
+      conn,
+      mbs.map((r) => r.pod_mb_nomor),
+    );
     await conn.commit();
     return true;
   } catch (error) {

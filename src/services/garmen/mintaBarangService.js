@@ -1,5 +1,6 @@
 const db = require("../../config/database");
 const tutupBukuService = require("../../services/tutupBukuService");
+const { refreshTahapMinta } = require("./tahapMintaService");
 
 /**
  * Mengambil Data Browse (Master, Detail Barang, Detail Realisasi)
@@ -38,6 +39,9 @@ const getBrowseData = async (startDate, endDate, cabang, jenis, user) => {
         h.min_bagian AS Bagian, h.user_create AS Usr,
         IF(h.min_close=0, "OPEN", IF(h.min_close=1, "CLOSE", IF(h.min_close=9, "DICLOSE", "PROSES"))) AS Status,
         h.min_alasanclose AS AlasanClose,
+        IF(h.min_tahap = "",
+           IF(h.min_close=0, "OPEN", IF(h.min_close=1, "CLOSE", IF(h.min_close=9, "DICLOSE", "PROSES"))),
+           h.min_tahap) AS Tahap,
         IFNULL((SELECT GROUP_CONCAT(b.mb_nomor ORDER BY b.mb_nomor SEPARATOR ", ")
                 FROM tgarmenmintabeli_hdr b
                 WHERE b.mb_minta_nomor = h.min_nomor), "") AS PermintaanBeli,
@@ -218,6 +222,7 @@ const closeData = async (payload, user) => {
     `UPDATE tgarmenminta_hdr SET min_close=9, min_alasanclose=? WHERE min_nomor=?`,
     [alasan, nomor],
   );
+  await refreshTahapMinta(db, nomor);
   return true;
 };
 

@@ -3,6 +3,7 @@ const tutupBukuService = require("../tutupBukuService");
 const fs = require("fs");
 const path = require("path");
 const { kondisiSpanduk } = require("../master/garmenBrgService");
+const { refreshTahapMinta } = require("./tahapMintaService");
 
 // Jenis tak dikenal tetap jatuh ke MBK (perilaku lama); ASET = MBI
 const PREFIX_JENIS = {
@@ -172,6 +173,7 @@ const tandaiMintaProses = async (conn, mintaNomor) => {
     `UPDATE tgarmenminta_hdr SET min_close = 2 WHERE min_nomor = ? AND min_close = 0`,
     [mintaNomor],
   );
+  await refreshTahapMinta(conn, mintaNomor);
 };
 
 // Kembali ke OPEN hanya jika tidak ada realisasi dan tidak ada Permintaan
@@ -186,6 +188,7 @@ const lepasMintaProses = async (conn, mintaNomor, kecualiNomor) => {
                          WHERE mb_minta_nomor = ? AND mb_nomor <> ?)`,
     [mintaNomor, mintaNomor, mintaNomor, kecualiNomor || ""],
   );
+  await refreshTahapMinta(conn, mintaNomor);
 };
 
 // Ceklis buffer + tautan ke Permintaan Barang (header). Buffer = tanpa tautan.

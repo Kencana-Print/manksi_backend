@@ -7,6 +7,7 @@ const {
   SQL_SISA_INSENTIF,
   SQL_PUM_PEGANG_ITEM,
 } = require("./pengajuanUangMukaService");
+const { refreshTahapDariPum } = require("../garmen/tahapMintaService");
 
 // Qty permintaan yang sudah dipenuhi lewat PO (PO bisa memuat beberapa permintaan: pod_mb_nomor):
 // PO belum CLOSE = qty PO, PO CLOSE = qty BPB yang dialokasikan FIFO ke baris-baris kode yang sama
@@ -801,6 +802,8 @@ const deleteHistory = async (nomor) => {
     await conn.query(`DELETE FROM finance.tkasbon WHERE bon_nomor = ?`, [
       nomor,
     ]);
+    // Hitung ulang SETELAH kasbonitem terhapus, kalau tidak label tetap PC
+    for (const p of pumRows) await refreshTahapDariPum(conn, p.pum_nomor);
     await conn.commit();
   } catch (e) {
     await conn.rollback();

@@ -195,12 +195,17 @@ const isGudangBahanViewer = (user) => {
   return GUDANG_BAGIAN.includes(bagian) || isOpsViewer(user);
 };
 
-// Dashboard Pembelian (Outstanding Beli): tim Gudang/Pembelian/PPIC + FINANCE dan super viewer.
+// PO Bahan mendekati komitmen kirim: tim Gudang/Pembelian/PPIC + FINANCE dan super viewer.
 const isPembelianViewer = (user) =>
   isGudangBahanViewer(user) ||
   ["FINANCE", "EDP", "IT", "DIREKSI", "AUDIT"].includes(
     (user.bagian || "").toUpperCase().trim(),
   );
+
+// Outstanding Beli bisa dilihat semua user login. Data otomatis dibatasi ke cabang
+// user lewat resolveCabangBeli. Input (catatan, estimasi, status, progress) tetap
+// dijaga canEditCatatanBeli dan canKelolaStatusBeli.
+const isOutstandingBeliViewer = (user) => !!user;
 
 // ──────────────────────────────────────────────
 // 1. SPK Urgent (sudah ada di login, tapi bisa di-refresh)
@@ -6830,19 +6835,53 @@ const OUTSTANDING_BELI_JENIS = {
   OBAT: ["OBAT"],
   SPAREPART: ["SPAREPART"],
   ACCESORIS: ["ACCESORIES"],
+  ASET: ["ASET"],
 };
 const OUTSTANDING_BELI_TABS = [
   ...Object.keys(OUTSTANDING_BELI_JENIS),
   "PENGAJUAN_DANA",
 ];
 
+// User tertentu (di luar daftar bagian) yang boleh melihat seluruh Outstanding Beli:
+// semua tab (termasuk Aset) dan semua cabang. Hanya baca; input tetap mengikuti bagian.
+const KODE_OB_SEMUA = ["ANTA"];
+const lihatSemuaOb = (user) =>
+  KODE_OB_SEMUA.includes(
+    String(user?.kode || "")
+      .toUpperCase()
+      .trim(),
+  );
+
 // Super viewer & P01 lihat semua; cabang lain hanya miliknya sendiri
 const resolveCabangBeli = (user) => {
-  if (isSuperViewer(user)) return null;
+  if (isSuperViewer(user) || lihatSemuaOb(user)) return null;
   const cab = (user.cabang || "").toUpperCase().trim();
   if (!cab || cab === "P01") return null;
   return cab;
 };
+
+// Tab Aset: hanya bagian ini, dan melihat semua cabang (tidak dibatasi cabang user).
+const BAGIAN_OB_ASET = [
+  "PEMBELIAN",
+  "FINANCE",
+  "GA",
+  "EDP",
+  "IT",
+  "TEKNISI",
+  "AUDIT",
+  "DIREKSI",
+];
+const bolehObAset = (user) =>
+  lihatSemuaOb(user) ||
+  BAGIAN_OB_ASET.includes(
+    String(user?.bagian || "")
+      .toUpperCase()
+      .trim(),
+  );
+
+// Pembatas cabang baris Outstanding Beli: Aset tidak dibatasi cabang.
+const cabangObUntuk = (user, key) =>
+  key === "ASET" ? null : resolveCabangBeli(user);
 
 const buildCabangBeli = (kolom, cabang) => {
   if (!cabang) return { sql: "", params: [] };
@@ -7238,7 +7277,7 @@ const setEstimasiOutstandingBeli = async (
   }
 
   // Baris harus ada dan berada di cabang yang boleh dilihat user ini
-  const cabang = resolveCabangBeli(user);
+  const cabang = cabangObUntuk(user, key);
   if (key === "PENGAJUAN_DANA") {
     const c = buildCabangBeli("a.pjh_ke", cabang);
     const [[ada]] = await db.query(
@@ -7318,7 +7357,7 @@ const parseBarisBeli = ({ tab, nomor, nourut }) => {
 
 // Baris harus masih ada di Outstanding dan di cabang yang boleh dilihat user
 const cariBarisBeli = async (user, key, no, urut) => {
-  const all = await loadOutstandingBeliAll(resolveCabangBeli(user));
+  const all = await loadOutstandingBeliAll(cabangObUntuk(user, key));
   return (
     (all[key] || []).find(
       (r) => String(r.Nomor) === no && Number(r.Nourut) === urut,
@@ -7580,10 +7619,17 @@ const setProgressOutstandingBeli = async (payload, user) => {
 };
 
 const getOutstandingBeliSummary = async (user) => {
-  if (!isPembelianViewer(user)) return null;
+  if (!isOutstandingBeliViewer(user)) return null;
   const all = await loadOutstandingBeliAll(resolveCabangBeli(user));
   const hasil = {};
-  for (const tab of OUTSTANDING_BELI_TABS) hasil[tab] = all[tab].length;
+  for (const tab of OUTSTANDING_BELI_TABS) {
+    if (tab === "ASET") continue;
+    hasil[tab] = all[tab].length;
+  }
+  if (bolehObAset(user)) {
+    const semuaCabang = await loadOutstandingBeliAll(null);
+    hasil.ASET = semuaCabang.ASET.length;
+  }
   return hasil;
 };
 
@@ -7593,12 +7639,17 @@ const getOutstandingBeliList = async (
   limit = 20,
   offset = 0,
 ) => {
-  if (!isPembelianViewer(user)) return null;
+  if (!isOutstandingBeliViewer(user)) return null;
   const key = String(tab).toUpperCase();
   if (!OUTSTANDING_BELI_TABS.includes(key)) {
     throw new Error("Tab tidak dikenali.");
   }
-  const all = await loadOutstandingBeliAll(resolveCabangBeli(user));
+  if (key === "ASET" && !bolehObAset(user)) {
+    throw new Error(
+      `Tab Aset hanya untuk bagian ${BAGIAN_OB_ASET.join(", ")}.`,
+    );
+  }
+  const all = await loadOutstandingBeliAll(cabangObUntuk(user, key));
   const rows = all[key];
   const page = rows.slice(Number(offset), Number(offset) + Number(limit));
   const [catatan, estimasi, asumsi, tindak] = await Promise.all([
@@ -8485,7 +8536,7 @@ const scopeUser = (u) => {
     u.divisi ?? "",
     u.cabang ?? "",
     u.cabangGarmen ?? "",
-    kode === "ADMIN" ? kode : "",
+    kode === "ADMIN" || KODE_OB_SEMUA.includes(kode) ? kode : "",
   ].join("|");
 };
 

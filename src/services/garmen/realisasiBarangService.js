@@ -2,6 +2,7 @@ const db = require("../../config/database");
 const tutupBukuService = require("../tutupBukuService");
 const { CABANG_LIHAT_SEMUA } = require("../master/garmenBrgService");
 const { BAGIAN_REALISASI_ASET } = require("./realisasiBarangFormService");
+const { refreshTahapMinta } = require("./tahapMintaService");
 
 /**
  * Mengambil Data Browse (Master dan Detail Realisasi)
@@ -257,6 +258,9 @@ const deleteData = async (nomor, userCabang) => {
     await conn.query(`DELETE FROM tgarmenrealisasi_hdr WHERE re_nomor = ?`, [
       nomor,
     ]);
+
+    // Hitung setelah realisasi terhapus, supaya SEBAGIAN/OPEN akurat
+    await refreshTahapMinta(conn, data.re_minta);
 
     await conn.commit();
     return true;

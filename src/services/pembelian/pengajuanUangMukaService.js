@@ -10,6 +10,7 @@ const {
   getAtmOptions,
   getAtmMilikUser,
 } = require("./uangMukaRealisasiService");
+const { refreshTahapDariPum } = require("../garmen/tahapMintaService");
 
 // ── Konstanta & fragmen SQL bersama (dipakai uangMukaService, Realisasi, dst.) ──
 const BKK_P04_MULAI = "2026-09-28";
@@ -491,6 +492,7 @@ const createPengajuan = async (
       );
     }
 
+    await refreshTahapDariPum(conn, nomor);
     if (!eksternal) await conn.commit();
     return { nomor, totalNominal: totalDiajukan };
   } catch (e) {
@@ -1248,6 +1250,7 @@ const batalPenyerahan = async (pumNomor, alasan, user) => {
       [alasanBersih.slice(0, 255), user.kode, bonNomor, pumNomor],
     );
 
+    await refreshTahapDariPum(conn, pumNomor);
     await conn.commit();
     return { nomor: pumNomor, bonNomor };
   } catch (e) {

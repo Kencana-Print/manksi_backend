@@ -6,6 +6,7 @@ const {
   hitungSaldoAkun,
   TANGGAL_MULAI_BLOKIR_INDUK,
 } = require("../postingGuardService");
+const { refreshTahapDariPum } = require("../garmen/tahapMintaService");
 
 // Cabang yang memakai e-validasi (dipakai juga oleh pengajuanUangMukaValidasiService)
 const CABANG_VALIDASI = ["HO-", "P01", "P04"];
@@ -729,6 +730,7 @@ const saveRealisasi = async (pumNomor, payload, user, opsi = {}) => {
       );
     }
 
+    await refreshTahapDariPum(conn, pumNomor);
     if (!eksternal) await conn.commit();
     return {
       bonNomor,

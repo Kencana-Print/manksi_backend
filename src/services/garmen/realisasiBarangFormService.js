@@ -1,5 +1,6 @@
 const db = require("../../config/database");
 const tutupBukuService = require("../tutupBukuService");
+const { refreshTahapMinta } = require("./tahapMintaService");
 
 const JENIS_VALID = ["ACCESORIES", "OBAT", "SPAREPART", "ATK/RTK", "ASET"];
 
@@ -273,6 +274,7 @@ const recalcMinClose = async (conn, noMinta) => {
     `UPDATE tgarmenminta_hdr SET min_close=? WHERE min_nomor=?`,
     [minClose, noMinta],
   );
+  await refreshTahapMinta(conn, noMinta);
 };
 
 const saveData = async (payload, user) => {

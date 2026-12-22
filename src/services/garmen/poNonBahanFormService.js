@@ -1,5 +1,9 @@
 const db = require("../../config/database");
 const tutupBukuService = require("../tutupBukuService");
+const {
+  refreshTahapMinta,
+  refreshTahapDariPr,
+} = require("./tahapMintaService");
 
 const KECAB_PO_DEFAULT = { P02: "P04" };
 // Aset selalu masuk gudang P04, apa pun cabang peminta
@@ -274,6 +278,7 @@ const refreshStatusBpb = async (
       [st, mb],
     );
   }
+  await refreshTahapDariPr(conn, [...mbSet]);
 };
 
 // --- AMBIL DETAIL FORM UNTUK EDIT ---
@@ -884,6 +889,8 @@ const saveData = async (payload, user) => {
         [mbNomor, mbNomor],
       );
     }
+    // Tahap Permintaan Barang: PR yang masuk PO ini dan PR yang dilepas darinya
+    await refreshTahapDariPr(conn, [...mbList, ...mbLama]);
     if (isEdit && pinStatus === "ACC") {
       await conn.query(
         `UPDATE tspk_pin5 SET pin_dipakai="Y" WHERE pin_trs="PO GARMEN" AND pin_nomor=? AND pin_urut=?`,
