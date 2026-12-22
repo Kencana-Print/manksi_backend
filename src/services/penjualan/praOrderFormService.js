@@ -8,6 +8,22 @@ const mintaHargaFormService = require("./mintaHargaFormService");
 // Kebutuhan bahan Pra Order Spanduk (Divisi 1)
 const SQL_BAHAN_SPANDUK = `LEFT(Bhn_kode, 2) = 'SB' AND bhn_aktif = 0`;
 const isSpanduk = (divisi) => String(divisi) === "1";
+// Pra Order yang belum diproses PPIC (PENDING) boleh ditarik ke Permintaan
+// Harga supaya Marketing tidak menunggu. Masa berlaku dihitung sejak
+// date_create. Spanduk/MMT punya aturan sendiri (bukan lewat jalur ini).
+const MASA_BERLAKU_PENDING_HARI = 7;
+const BLOKIR_SETELAH_MASA_BERLAKU = false; // true = lewat masa tidak bisa ditarik
+const DIVISI_TANPA_JALUR_PENDING = "('SPANDUK', 'MMT')";
+
+const lewatMasaBerlaku = (dateCreate) => {
+  const batas = new Date(dateCreate);
+  batas.setDate(batas.getDate() + MASA_BERLAKU_PENDING_HARI);
+  return new Date() > batas;
+};
+
+const bolehDitarikSebelumPpic = (hdr) =>
+  hdr.pro_status_ppic === "PENDING" &&
+  !(BLOKIR_SETELAH_MASA_BERLAKU && lewatMasaBerlaku(hdr.date_create));
 
 // Validasi bahan Spanduk. `lama` = baris header lama (mode ubah).
 // Bahan yang tidak berubah tidak dicek ulang, supaya Pra Order lama tetap
@@ -648,8 +664,17 @@ const convertToMintaHarga = async (nomor, userKode) => {
     const isDivisiTanpaCekPpic = ["SPANDUK", "MMT"].includes(
       (hdr.DivisiNama || "").toUpperCase(),
     );
-    if (!isDivisiTanpaCekPpic && hdr.pro_status_ppic !== "SANGGUP")
-      throw new Error("PPIC belum menyatakan sanggup.");
+    if (
+      !isDivisiTanpaCekPpic &&
+      hdr.pro_status_ppic !== "SANGGUP" &&
+      !bolehDitarikSebelumPpic(hdr)
+    ) {
+      throw new Error(
+        hdr.pro_status_ppic === "PENDING"
+          ? `Pra Order sudah lewat masa berlaku ${MASA_BERLAKU_PENDING_HARI} hari dan PPIC belum menyatakan sanggup.`
+          : "PPIC belum menyatakan sanggup.",
+      );
+    }
 
     // Spanduk: kebutuhan bahan harus sudah dikonfirmasi READY
     const spanduk = isSpanduk(hdr.pro_divisi);
@@ -996,9 +1021,17 @@ const searchPraOrder = async (keyword = "", page = 1, limit = 20) => {
   // alur konfirmasi PPIC sama sekali (lihat isDivisiTanpaCekPpic di
   // convertToMintaHarga/PraOrderView.vue), jadi pro_status_ppic mereka
   // tetap PENDING selamanya dan harus tetap boleh muncul di sini.
+  const batasPending = BLOKIR_SETELAH_MASA_BERLAKU
+    ? `AND h.date_create >= DATE_SUB(NOW(), INTERVAL ${MASA_BERLAKU_PENDING_HARI} DAY)`
+    : "";
   let where = `
     WHERE (
       h.pro_status_ppic = "SANGGUP"
+      OR (
+        h.pro_status_ppic = "PENDING"
+        AND UPPER(IFNULL(v.Divisi, '')) NOT IN ${DIVISI_TANPA_JALUR_PENDING}
+        ${batasPending}
+      )
       OR UPPER(IFNULL(v.Divisi, '')) = 'MMT'
       OR (UPPER(IFNULL(v.Divisi, '')) = 'SPANDUK' AND h.pro_bahan_status = 'READY')
     )
@@ -1023,7 +1056,14 @@ const searchPraOrder = async (keyword = "", page = 1, limit = 20) => {
        h.pro_nama_pekerjaan AS NamaPekerjaan,
        h.pro_cus_nama AS Customer,
        DATE_FORMAT(h.pro_tanggal, '%Y-%m-%d') AS Tanggal,
-       h.pro_status AS Status
+       h.pro_status AS Status,
+       IF(UPPER(IFNULL(v.Divisi, '')) IN ${DIVISI_TANPA_JALUR_PENDING}, '',
+         IF(h.pro_status_ppic = 'PENDING',
+           IF(NOW() <= DATE_ADD(h.date_create, INTERVAL ${MASA_BERLAKU_PENDING_HARI} DAY),
+             CONCAT('Belum diproses, s/d ',
+               DATE_FORMAT(DATE_ADD(h.date_create, INTERVAL ${MASA_BERLAKU_PENDING_HARI} DAY), '%d-%m-%Y')),
+             'Belum diproses, lewat masa'),
+           IFNULL(h.pro_status_ppic, ''))) AS KetPpic
      FROM tpraorder_hdr h
      LEFT JOIN tdivisi v ON v.kode = h.pro_divisi
      ${where}
