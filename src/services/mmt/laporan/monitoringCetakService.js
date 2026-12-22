@@ -19,10 +19,21 @@ const lapMonCetak = async (startDate, endDate) => {
         (spk.spk_jumlah * spk.spk_panjang * spk.spk_lebar) AS ORDER_SPK_METER,
 
         GREATEST(0, spk.spk_jumlah - 
-            (IFNULL(zz.Jml_Cetak, 0) + IFNULL(zz.cetak_luarx, 0))
+            (IFNULL(zz.Jml_Cetak, 0) + IFNULL(po.qty_luar, 0))
         ) AS KURANG_VARIANT,
 
-        IFNULL(zz.cetak_luarx, 0) AS CETAK_LUAR,
+        GREATEST(0,
+            (IFNULL(zz.Jml_Cetak, 0) + IFNULL(po.qty_luar, 0)) - spk.spk_jumlah
+        ) AS LEBIH_VARIANT,
+
+        -- Kirim dari Surat Jalan yang sudah di-approve (bukan counter spk_jumlah_kirim)
+        IFNULL(sj.qty_kirim, 0) AS KIRIM_SJ,
+        IF(IFNULL(sj.qty_kirim, 0) >= spk.spk_jumlah, 'Closed', 'Open') AS STATUS_SPK,
+        IF(IFNULL(sj.qty_kirim, 0) >= spk.spk_jumlah
+           AND (IFNULL(zz.Jml_Cetak, 0) + IFNULL(po.qty_luar, 0)) <> spk.spk_jumlah,
+           'Ya', '-') AS PERLU_KOREKSI,
+
+        IFNULL(po.qty_luar, 0) AS CETAK_LUAR,
 
         -- PCS
         IFNULL(zz.mt01, 0) AS PCS_MT01,
@@ -60,9 +71,7 @@ const lapMonCetak = async (startDate, endDate) => {
             SUM(IF(res.lmesin='MT02', res.ld_luas_m2, 0)) AS jmt02,
             SUM(IF(res.lmesin='MT03', res.ld_luas_m2, 0)) AS jmt03,
             SUM(IF(res.lmesin='MT04', res.ld_luas_m2, 0)) AS jmt04,
-            SUM(IF(res.lmesin='MT05', res.ld_luas_m2, 0)) AS jmt05,
-            
-            IFNULL(h.cetak_luarx, 0) AS cetak_luarx
+            SUM(IF(res.lmesin='MT05', res.ld_luas_m2, 0)) AS jmt05
 
         FROM (
             SELECT 
@@ -75,15 +84,25 @@ const lapMonCetak = async (startDate, endDate) => {
             INNER JOIN tlhk_mesin_hdr h ON h.lnomor = d.ld_lnomor
             WHERE h.lstatus = 'POSTED' -- Hanya yang sudah ACC
         ) res
-        LEFT JOIN (
-            SELECT poe_spk_nomor, 
-                   SUM(IFNULL(poe_jumlah,0)) AS cetak_luarx
-            FROM tpoexternal_hdr
-            WHERE poe_cab='P05'
-            GROUP BY poe_spk_nomor
-        ) h ON h.poe_spk_nomor = res.ld_spk_nomor
         GROUP BY res.ld_spk_nomor
     ) zz ON zz.Nomor_SPK = spk.spk_nomor
+    -- Cetak luar = qty yang SUDAH DITERIMA (Penerimaan PO External), per SPK.
+    -- Dipisah dari subquery LHK supaya SPK tanpa LHK Mesin tetap terhitung.
+    LEFT JOIN (
+        SELECT COALESCE(NULLIF(TRIM(b.bpe_spk_nomor), ''), p.poe_spk_nomor) AS spk_nomor,
+               SUM(IFNULL(b.bpe_jumlah, 0)) AS qty_luar
+        FROM tbpbpoexternal_hdr b
+        INNER JOIN tpoexternal_hdr p ON p.poe_nomor = b.bpe_po
+        WHERE p.poe_cab = 'P05'
+        GROUP BY COALESCE(NULLIF(TRIM(b.bpe_spk_nomor), ''), p.poe_spk_nomor)
+    ) po ON po.spk_nomor = spk.spk_nomor
+    LEFT JOIN (
+        SELECT d.sjd_spk_nomor AS spk_nomor, SUM(d.sjd_jumlah) AS qty_kirim
+        FROM tsj_dtl d
+        INNER JOIN tsj_hdr h ON h.sj_nomor = d.sjd_sj_nomor
+        WHERE h.sj_status_otomatis = 0 AND h.sj_approve = 1
+        GROUP BY d.sjd_spk_nomor
+    ) sj ON sj.spk_nomor = spk.spk_nomor
 
     WHERE spk.spk_aktif='Y'
       AND spk.spk_divisi=5
