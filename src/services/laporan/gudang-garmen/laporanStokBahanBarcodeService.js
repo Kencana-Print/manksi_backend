@@ -137,7 +137,9 @@ const ambilBarcodeDetail = async (kodeList, query) => {
       IF(x.stk < 3, 'REGULER', 'ECER') AS Kategori,
       
       IFNULL((
-        SELECT IF(p.bpb_po_Nomor <> "", p.bpb_po_Nomor, DATE_FORMAT(p.bpb_tanggal, "%d-%m-%Y")) 
+        SELECT IF(p.bpb_po_Nomor <> "", p.bpb_po_Nomor,
+                  IF(h.bar_po_manual <> "", h.bar_po_manual,
+                     DATE_FORMAT(COALESCE(h.bar_tgl_datang, p.bpb_tanggal), "%d-%m-%Y")))
         FROM tbahan_barcode_dtl d
         LEFT JOIN tbahan_barcode_hdr h ON h.bar_nomor = d.bard_nomor
         LEFT JOIN tbpb_hdr p ON p.bpb_Nomor = h.bar_bpb

@@ -1,5 +1,81 @@
 const db = require("../../config/database");
 
+// Mode Stok Opname: hanya cabang ini, tanpa BPB/Retur. Supplier dan Tgl Kedatangan wajib, PO bebas.
+const CABANG_OPNAME = ["P02"];
+
+const hariIniLokal = () => {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+};
+
+const OPNAME_KOSONG = {
+  opname: "",
+  supKode: "",
+  poManual: "",
+  tglDatang: null,
+};
+
+const siapkanOpname = async (conn, payload, cabang) => {
+  if (!payload.opname) return OPNAME_KOSONG;
+  if (!CABANG_OPNAME.includes(String(cabang || "").toUpperCase()))
+    throw new Error(
+      `Mode stok opname hanya untuk cabang ${CABANG_OPNAME.join("/")}.`,
+    );
+  if (String(payload.bpbNomor || "").trim())
+    throw new Error("Mode stok opname tidak memakai No. BPB/Retur.");
+
+  const supKode = String(payload.supKode || "").trim();
+  if (!supKode) throw new Error("Supplier wajib diisi pada mode stok opname.");
+  const [[sup]] = await conn.query(
+    `SELECT sup_kode FROM tsupplier WHERE sup_kode = ?`,
+    [supKode],
+  );
+  if (!sup) throw new Error("Supplier tidak ditemukan.");
+
+  const tglDatang = String(payload.tglDatang || "").trim();
+  if (
+    !/^\d{4}-\d{2}-\d{2}$/.test(tglDatang) ||
+    isNaN(new Date(tglDatang).getTime())
+  )
+    throw new Error("Tanggal kedatangan wajib diisi.");
+  if (tglDatang > hariIniLokal())
+    throw new Error("Tanggal kedatangan tidak boleh melebihi hari ini.");
+
+  return {
+    opname: "Y",
+    supKode,
+    poManual: String(payload.poManual || "")
+      .trim()
+      .slice(0, 30),
+    tglDatang,
+  };
+};
+
+// Dipakai update dan saveRowQty (bukan simpan pertama): mode dokumen tidak bisa diubah
+// setelah dibuat, jadi dibaca dari header, bukan dari payload.
+const perbaruiHeader = async (conn, nomor, tanggal, payload, userKode) => {
+  const [[lama]] = await conn.query(
+    `SELECT bar_cab, bar_opname FROM tbahan_barcode_hdr WHERE bar_nomor = ?`,
+    [nomor],
+  );
+  if (!lama) throw new Error("Data tidak ditemukan.");
+  const opn =
+    lama.bar_opname === "Y"
+      ? await siapkanOpname(
+          conn,
+          { ...payload, opname: true, bpbNomor: "" },
+          lama.bar_cab,
+        )
+      : OPNAME_KOSONG;
+  await conn.query(
+    `UPDATE tbahan_barcode_hdr
+        SET bar_tanggal = ?, bar_sup_kode = ?, bar_po_manual = ?, bar_tgl_datang = ?,
+            user_modified = ?, date_modified = NOW()
+      WHERE bar_nomor = ?`,
+    [tanggal, opn.supKode, opn.poManual, opn.tglDatang, userKode, nomor],
+  );
+};
+
 // ─────────────────────────────────────────────────────────
 // DEFAULT FORM (mode Baru) — replikasi refreshdata + FormCreate
 // ⚠️ List cabang combo (cbcab) gak ketemu sumbernya di source ini
@@ -12,6 +88,7 @@ const getDefaultForm = async (userCabang) => ({
   // HQ), cabang di-lock ke situ; kalau kosong/HO-, user pilih manual.
   cabang: userCabang && userCabang !== "HO-" ? userCabang : "",
   cabangLocked: !!(userCabang && userCabang !== "HO-"),
+  cabangOpname: CABANG_OPNAME,
 });
 
 // ─────────────────────────────────────────────────────────
@@ -184,9 +261,13 @@ const getBpbOrRetur = async (inputNomor, tanggal) => {
 const getFormData = async (nomor) => {
   const [[header]] = await db.query(
     `SELECT h.bar_nomor AS nomor, h.bar_tanggal AS tanggal, h.bar_bpb AS bpbNomor,
-            h.bar_cab AS cabang, j.bpb_tanggal AS bpbTanggal, j.bpb_po_nomor AS poNomor
+            h.bar_cab AS cabang, j.bpb_tanggal AS bpbTanggal, j.bpb_po_nomor AS poNomor,
+            h.bar_opname AS opname, h.bar_sup_kode AS supKode,
+            IFNULL(s.sup_nama, '') AS supNama, h.bar_po_manual AS poManual,
+            DATE_FORMAT(h.bar_tgl_datang, '%Y-%m-%d') AS tglDatang
      FROM tbahan_barcode_hdr h
      LEFT JOIN tbpb_hdr j ON j.bpb_nomor = h.bar_bpb
+     LEFT JOIN tsupplier s ON s.sup_kode = h.bar_sup_kode
      WHERE h.bar_nomor = ?`,
     [nomor],
   );
@@ -291,13 +372,25 @@ const create = async (payload, userKode) => {
   try {
     await conn.beginTransaction();
 
+    const opn = await siapkanOpname(conn, payload, cabang);
     const nomor = await generateNomor(conn, tanggal);
 
     await conn.query(
       `INSERT INTO tbahan_barcode_hdr
-        (bar_nomor, bar_tanggal, bar_bpb, bar_cab, user_create, date_create)
-       VALUES (?, ?, ?, ?, ?, NOW())`,
-      [nomor, tanggal, bpbNomor || "", cabang, userKode],
+        (bar_nomor, bar_tanggal, bar_bpb, bar_cab, bar_opname, bar_sup_kode,
+         bar_po_manual, bar_tgl_datang, user_create, date_create)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
+      [
+        nomor,
+        tanggal,
+        bpbNomor || "",
+        cabang,
+        opn.opname,
+        opn.supKode,
+        opn.poManual,
+        opn.tglDatang,
+        userKode,
+      ],
     );
 
     // ✅ replikasi filter insert grid1: nama<>'' AND roll>0
@@ -345,12 +438,7 @@ const update = async (nomor, payload, userKode) => {
   try {
     await conn.beginTransaction();
 
-    await conn.query(
-      `UPDATE tbahan_barcode_hdr
-       SET bar_tanggal = ?, user_modified = ?, date_modified = NOW()
-       WHERE bar_nomor = ?`,
-      [tanggal, userKode, nomor],
-    );
+    await perbaruiHeader(conn, nomor, tanggal, payload, userKode);
 
     // Grid1 (tbahan_barcode_det) — tetap delete+insert, tabel ini
     // gak disentuh trigger stok jadi aman.
@@ -453,20 +541,27 @@ const saveRowQty = async (payload, userKode) => {
 
     let finalNomor = nomor;
     if (isFirstSave) {
+      const opn = await siapkanOpname(conn, payload, cabang);
       finalNomor = await generateNomor(conn, tanggal);
       await conn.query(
         `INSERT INTO tbahan_barcode_hdr
-          (bar_nomor, bar_tanggal, bar_bpb, bar_cab, user_create, date_create)
-         VALUES (?, ?, ?, ?, ?, NOW())`,
-        [finalNomor, tanggal, bpbNomor || "", cabang, userKode],
+          (bar_nomor, bar_tanggal, bar_bpb, bar_cab, bar_opname, bar_sup_kode,
+           bar_po_manual, bar_tgl_datang, user_create, date_create)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
+        [
+          finalNomor,
+          tanggal,
+          bpbNomor || "",
+          cabang,
+          opn.opname,
+          opn.supKode,
+          opn.poManual,
+          opn.tglDatang,
+          userKode,
+        ],
       );
     } else {
-      await conn.query(
-        `UPDATE tbahan_barcode_hdr
-         SET bar_tanggal = ?, user_modified = ?, date_modified = NOW()
-         WHERE bar_nomor = ?`,
-        [tanggal, userKode, finalNomor],
-      );
+      await perbaruiHeader(conn, finalNomor, tanggal, payload, userKode);
     }
 
     // Grid1 selalu di-replace total tiap panggilan (replikasi persis)
@@ -519,9 +614,13 @@ const saveRowQty = async (payload, userKode) => {
 // ─────────────────────────────────────────────────────────
 const getSingleBarcodeCetak = async (nomor, barcode) => {
   const [[header]] = await db.query(
-    `SELECT h.bar_nomor AS nomor, h.bar_bpb AS bpbNomor, j.bpb_po_nomor AS poNomor
+    `SELECT h.bar_nomor AS nomor, h.bar_bpb AS bpbNomor, j.bpb_po_nomor AS poNomor,
+            h.bar_opname AS opname, h.bar_po_manual AS poManual,
+            IFNULL(s.sup_nama, '') AS supNama,
+            DATE_FORMAT(h.bar_tgl_datang, '%Y-%m-%d') AS tglDatang
      FROM tbahan_barcode_hdr h
      LEFT JOIN tbpb_hdr j ON j.bpb_nomor = h.bar_bpb
+     LEFT JOIN tsupplier s ON s.sup_kode = h.bar_sup_kode
      WHERE h.bar_nomor = ?`,
     [nomor],
   );
@@ -537,9 +636,12 @@ const getSingleBarcodeCetak = async (nomor, barcode) => {
   );
   if (!detail) throw new Error("Barcode tidak ditemukan.");
 
+  const opname = header.opname === "Y";
   return {
     nomor: header.nomor,
-    po: header.poNomor || "",
+    po: opname ? header.poManual || "" : header.poNomor || "",
+    supplier: opname ? header.supNama : "",
+    tglDatang: opname ? header.tglDatang : "",
     ...detail,
   };
 };

@@ -22,6 +22,8 @@ const getBrowseList = async (query, userCabang) => {
       h.bar_nomor AS nomor,
       DATE_FORMAT(h.bar_tanggal, '%Y-%m-%d') AS tanggal,
       h.bar_cab AS cab,
+      h.bar_opname AS opname,
+      DATE_FORMAT(h.bar_tgl_datang, '%Y-%m-%d') AS tglDatang,
       h.bar_bpb AS noBpb,
       u.user_nama AS usr
     FROM tbahan_barcode_hdr h

@@ -4952,7 +4952,7 @@ const getStokSlowDeadStockBahan = async (user) => {
           x.Kode,
           x.Barcode,
           x.Stok,
-          DATEDIFF(CURDATE(), h.bar_tanggal) AS Umur
+          DATEDIFF(CURDATE(), COALESCE(h.bar_tgl_datang, h.bar_tanggal)) AS Umur
         FROM (
           SELECT
             c.mst_brg_kode AS Barcode,

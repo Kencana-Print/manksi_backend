@@ -184,14 +184,14 @@ const getBarcodeInfo = async (barcode) => {
       IFNULL(st.bs_nama, '') AS setting,
       IFNULL((SELECT SUM(m.mst_stok_in - m.mst_stok_out) FROM tmasterstok_barcode m WHERE m.mst_aktif="Y" AND m.mst_brg_kode=a.bard_barcode), 0) AS stok,
       -- LOGIKA GETSUPPLIER: Melacak Supplier dari BPB
-      IFNULL(bpb.bpb_sup_kode, "") AS kode_supplier,
+      IFNULL(COALESCE(NULLIF(bpb.bpb_sup_kode, ''), NULLIF(h.bar_sup_kode, '')), "") AS kode_supplier,
       IFNULL(sup.sup_nama, "") AS nama_supplier
     FROM tbahan_barcode_dtl a
     INNER JOIN tbahan b ON b.Bhn_kode = a.bard_kode
     LEFT JOIN tbahan_setting st ON st.bs_kode = SUBSTRING(a.bard_kode, 8, 2) AND LEFT(a.bard_kode, 2) <> 'SB'
     LEFT JOIN tbahan_barcode_hdr h ON h.bar_nomor = a.bard_nomor
     LEFT JOIN tbpb_hdr bpb ON bpb.bpb_Nomor = h.bar_bpb
-    LEFT JOIN tsupplier sup ON sup.sup_kode = bpb.bpb_sup_kode
+    LEFT JOIN tsupplier sup ON sup.sup_kode = COALESCE(NULLIF(bpb.bpb_sup_kode, ''), NULLIF(h.bar_sup_kode, ''))
     WHERE a.bard_barcode = ?
   `;
   const [rows] = await db.query(query, [barcode]);

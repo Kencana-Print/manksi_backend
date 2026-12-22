@@ -34,13 +34,13 @@ const getBrowse = async (tanggal, kodeBahan = "") => {
       b.Bhn_satuan AS Satuan,
       x.Barcode,
       x.Stok,
-      DATE_FORMAT(h.bar_tanggal, '%Y-%m-%d') AS TanggalCetak,
-      IF(h.bar_tanggal IS NULL, NULL, DATEDIFF(?, h.bar_tanggal)) AS Umur,
+      DATE_FORMAT(COALESCE(h.bar_tgl_datang, h.bar_tanggal), '%Y-%m-%d') AS TanggalCetak,
+      IF(h.bar_tanggal IS NULL, NULL, DATEDIFF(?, COALESCE(h.bar_tgl_datang, h.bar_tanggal))) AS Umur,
       CASE
         WHEN h.bar_tanggal IS NULL THEN ''
-        WHEN DATEDIFF(?, h.bar_tanggal) > 720 THEN 'Dead Stock'
-        WHEN DATEDIFF(?, h.bar_tanggal) > 360 THEN 'Slowmoving'
-        WHEN DATEDIFF(?, h.bar_tanggal) >= 180 THEN 'Perhatian'
+        WHEN DATEDIFF(?, COALESCE(h.bar_tgl_datang, h.bar_tanggal)) > 720 THEN 'Dead Stock'
+        WHEN DATEDIFF(?, COALESCE(h.bar_tgl_datang, h.bar_tanggal)) > 360 THEN 'Slowmoving'
+        WHEN DATEDIFF(?, COALESCE(h.bar_tgl_datang, h.bar_tanggal)) >= 180 THEN 'Perhatian'
         ELSE ''
       END AS Status
     FROM (
