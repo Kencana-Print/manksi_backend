@@ -457,7 +457,7 @@ const generateKoliStbj = async (
 // ─────────────────────────────────────────────
 const GUDANG_FG = "GFG01";
 // Go-live fase 2. SPK dengan STBJ sebelum tanggal ini = SPK legacy (T32).
-const FG_MULAI = "2026-12-21";
+const FG_MULAI = "2099-01-01"; // diundur: Gudang FG belum siap. Isi tanggal go-live nyata saat siap (= hari jalur SJ lama ditutup)
 
 // SPK baru = punya STBJ >= FG_MULAI di gudang cakupan FG dan tidak punya STBJ
 // sebelum FG_MULAI. Return Set nomor SPK (huruf besar).
