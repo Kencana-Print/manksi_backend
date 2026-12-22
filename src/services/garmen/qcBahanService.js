@@ -36,6 +36,7 @@ const getBrowse = async (
     `
     SELECT
       h.qc_nomor AS Nomor,
+      h.qc_cab AS Cab,
       DATE_FORMAT(h.qc_tgl_datang, "%Y-%m-%d") AS TglDatang,
       h.qc_po_nomor AS Nomor_PO,
       h.qc_vendor_greige AS VendorGreige,

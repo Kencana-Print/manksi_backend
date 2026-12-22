@@ -13,6 +13,7 @@ const searchSpk = async (req, res) => {
       perushKode = "",
       divisi = "",
       cab = "",
+      bahan = "",
     } = req.query;
 
     const data = await lookupService.searchSpk(q, page, limit, filterMode, {
@@ -20,6 +21,7 @@ const searchSpk = async (req, res) => {
       perushKode,
       divisi,
       cab,
+      bahan,
     });
     res.status(200).json({ success: true, data });
   } catch (error) {
@@ -926,7 +928,9 @@ const searchPoJasa = async (req, res) => {
     const { q = "", cab = "ALL", page = 1, limit = 20 } = req.query;
     // Batasi ke cabang yang boleh diakses user (HQ/FINANCE bebas)
     const scope = cabScope(req.user);
-    let c = String(cab || "ALL").trim().toUpperCase();
+    let c = String(cab || "ALL")
+      .trim()
+      .toUpperCase();
     // Cabang kantor pusat (HO-, HO1, dst) bukan cabang PO: artinya semua cabang
     if (c.startsWith("HO")) c = "ALL";
     let cabFilter = c;

@@ -396,8 +396,69 @@ const getFormData = async (nomor) => {
 // ─────────────────────────────────────────────────────────
 // CREATE (simpan penuh, F10) — replikasi simpandata cabang INSERT
 // ─────────────────────────────────────────────────────────
+// Barcode di grid dihitung saat form dibuka, jadi bisa keburu dipakai dokumen lain.
+const barcodeTerpakai = async (conn, grid2) => {
+  const daftar = [
+    ...new Set((grid2 || []).filter((r) => r.nama).map((r) => r.barcode)),
+  ];
+  if (daftar.length === 0) return false;
+  const [rows] = await conn.query(
+    `SELECT 1 FROM tbahan_barcode_dtl WHERE bard_barcode IN (?) LIMIT 1`,
+    [daftar],
+  );
+  return rows.length > 0;
+};
+
+// Buat ulang barcode per kode bahan dari MAX terbaru. Urutan baris dan
+// jumlah per roll tetap, hanya nomor barcodenya yang diganti.
+const nomorUlangBarcode = async (grid2) => {
+  const hasil = [];
+  const urutPerKode = {};
+  for (const r of grid2) {
+    if (!r.nama) {
+      hasil.push(r);
+      continue;
+    }
+    const tahun2 = String(r.barcode).slice(-7, -5);
+    const kunci = `${r.kode}${tahun2}`;
+    urutPerKode[kunci] = (urutPerKode[kunci] || 0) + 1;
+    const barcode = await generateNextBarcode(
+      r.kode,
+      tahun2,
+      urutPerKode[kunci],
+    );
+    hasil.push({ ...r, barcode });
+  }
+  return hasil;
+};
+
+// Serialisasi simpan penuh: nomor dokumen dan nomor barcode tidak bisa
+// diserobot simpanan lain. Kunci dipegang koneksi terpisah dan dilepas
+// setelah commit/rollback selesai.
+const KUNCI_BARCODE_BAHAN = "pembuatan_barcode_bahan";
 const create = async (payload, userKode) => {
-  const { tanggal, bpbNomor, cabang, grid1, grid2 } = payload;
+  const kunci = await db.getConnection();
+  try {
+    const [[l]] = await kunci.query(`SELECT GET_LOCK(?, 15) AS ok`, [
+      KUNCI_BARCODE_BAHAN,
+    ]);
+    if (Number(l.ok) !== 1) {
+      throw new Error(
+        "Sedang ada proses simpan barcode lain. Coba simpan lagi sebentar lagi.",
+      );
+    }
+    return await createTanpaKunci(payload, userKode);
+  } finally {
+    await kunci
+      .query(`DO RELEASE_LOCK(?)`, [KUNCI_BARCODE_BAHAN])
+      .catch(() => {});
+    kunci.release();
+  }
+};
+
+const createTanpaKunci = async (payload, userKode) => {
+  const { tanggal, bpbNomor, cabang, grid1 } = payload;
+  let { grid2 } = payload;
 
   const conn = await db.getConnection();
   try {
@@ -405,6 +466,9 @@ const create = async (payload, userKode) => {
 
     const opn = await siapkanOpname(conn, payload, cabang);
     const tanggalDok = await tanggalDokumen(conn, opn, tanggal);
+    if (await barcodeTerpakai(conn, grid2)) {
+      grid2 = await nomorUlangBarcode(grid2);
+    }
     const nomor = await generateNomor(conn, tanggalDok);
 
     await conn.query(
@@ -509,6 +573,14 @@ const update = async (nomor, payload, userKode) => {
     const g2Filled = (grid2 || []).filter((r) => r.nama);
     const newBarcodes = new Set(g2Filled.map((r) => r.barcode));
 
+    // Baris baru di mode Ubah: nomornya dihitung saat form dibuka, bisa keburu dipakai dokumen lain
+    const barisBaru = g2Filled.filter((r) => !oldMap.has(r.barcode));
+    if (await barcodeTerpakai(conn, barisBaru)) {
+      throw new Error(
+        "Nomor barcode pada baris baru sudah dipakai dokumen lain. Tutup form lalu buka lagi supaya nomor dihitung ulang.",
+      );
+    }
+
     // Hapus baris yg sudah gak ada di grid2 baru
     for (const old of oldRows) {
       if (!newBarcodes.has(old.bard_barcode)) {
@@ -575,6 +647,11 @@ const saveRowQty = async (payload, userKode) => {
     if (isFirstSave) {
       const opn = await siapkanOpname(conn, payload, cabang);
       const tanggalDok = await tanggalDokumen(conn, opn, tanggal);
+      if (await barcodeTerpakai(conn, grid2)) {
+        throw new Error(
+          "Nomor barcode di form ini sudah dipakai dokumen lain. Tutup form lalu buka form baru supaya nomor dihitung ulang.",
+        );
+      }
       finalNomor = await generateNomor(conn, tanggalDok);
       await conn.query(
         `INSERT INTO tbahan_barcode_hdr

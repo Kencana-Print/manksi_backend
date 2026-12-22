@@ -534,7 +534,7 @@ const getDetail = async (nomor) => {
       qc_po_nomor, qc_bhn_kode, qc_pod_nourut,
       qc_vendor_greige, qc_jenis_kain, qc_vendor_celup,
       qc_qty_datang, qc_jml_lot, qc_jenis_cek, qc_persen_cek,
-      qc_status, qc_keterangan, user_create, date_create
+      qc_status, qc_keterangan, qc_cab, user_create, date_create
     FROM tqc_bahan_hdr
     WHERE qc_nomor = ?
     `,
@@ -783,8 +783,21 @@ const deleteLampiran = async (nomor, jenis) => {
   }
 };
 
+// Cabang dokumen QC. Spanduk (PO jenis 5) selalu P02, sama dengan lingkup di
+// qcAkses. Selain itu ikut cabang user pembuat; bila pembuatnya dari HO-
+// atau tanpa cabang, jatuh ke cabang garmen.
+const CAB_SPANDUK_QC = "P02";
+const CAB_GARMEN_QC = "P04";
+const tentukanCabangQc = (cabUser, spanduk) => {
+  if (spanduk) return CAB_SPANDUK_QC;
+  const c = String(cabUser || "")
+    .trim()
+    .toUpperCase();
+  return c && c !== "HO-" ? c : CAB_GARMEN_QC;
+};
+
 // --- SIMPAN (buat / ubah), opsional langsung submit ---
-const saveData = async (payload, userKode) => {
+const saveData = async (payload, userKode, cabUser = "") => {
   const conn = await db.getConnection();
   let locked = false;
   try {
@@ -1075,8 +1088,8 @@ const saveData = async (payload, userKode) => {
           qc_nomor, qc_tgl_datang, qc_po_nomor, qc_bhn_kode, qc_pod_nourut,
           qc_vendor_greige, qc_jenis_kain, qc_vendor_celup,
           qc_qty_datang, qc_jml_lot, qc_jenis_cek, qc_persen_cek,
-          qc_status, qc_keterangan, qc_versi_nilai, user_create, date_create
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 2, ?, NOW())
+          qc_status, qc_keterangan, qc_cab, qc_versi_nilai, user_create, date_create
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 2, ?, NOW())
         `,
         [
           nomor,
@@ -1093,6 +1106,7 @@ const saveData = async (payload, userKode) => {
           persenCek,
           newStatus,
           payload.qc_keterangan || "",
+          tentukanCabangQc(cabUser, spanduk),
           userKode,
         ],
       );

@@ -14,11 +14,14 @@ const getBrowse = async (req, res) => {
     const userCabang = req.user.cabang;
     const isAccKor = req.user.isAccKor === 1 || req.user.isAccKor === true; // Sesuaikan dengan properti token JWT kamu
 
+    const lihatSemuaCabang =
+      isAccKor || (await bapProduksiService.adalahManagerHrd(req.user.kode));
+
     const data = await bapProduksiService.getBrowse(
       startDate,
       endDate,
       userCabang,
-      isAccKor,
+      lihatSemuaCabang,
     );
     res.status(200).json({ success: true, data: data });
   } catch (error) {

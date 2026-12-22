@@ -1,12 +1,33 @@
 const db = require("../../config/database");
 
-const getBrowse = async (startDate, endDate, userCabang, isAccKor) => {
+// Jabatan HRD (hrd2.tkaryawan.kar_jab_kode) yang boleh melihat BAP semua cabang
+const JABATAN_LIHAT_SEMUA_CABANG = ["MGR"];
+
+const adalahManagerHrd = async (userKode) => {
+  const [[u]] = await db.query(
+    `SELECT user_nik FROM tuser WHERE user_kode = ?`,
+    [userKode ?? ""],
+  );
+  const nik = String(u?.user_nik ?? "").trim();
+  if (!nik) return false;
+  const [[k]] = await db.query(
+    `SELECT kar_jab_kode FROM hrd2.tkaryawan
+      WHERE kar_Nik = ? AND kar_status_aktif = 1 LIMIT 1`,
+    [nik],
+  );
+  const jab = String(k?.kar_jab_kode ?? "")
+    .trim()
+    .toUpperCase();
+  return JABATAN_LIHAT_SEMUA_CABANG.includes(jab);
+};
+
+const getBrowse = async (startDate, endDate, userCabang, lihatSemuaCabang) => {
   let params = [];
   let whereClause = `WHERE h.bap_tanggal >= ? AND h.bap_tanggal <= ?`;
   params.push(startDate, endDate);
-  // HO- dan user AccKor bisa lihat semua cabang.
+  // HO-, user AccKor, dan jabatan Manager (HRD) bisa lihat semua cabang.
   // Selain itu (cabang biasa), dibatasi hanya BAP milik cabangnya sendiri.
-  if (userCabang && userCabang !== "HO-" && !isAccKor) {
+  if (userCabang && userCabang !== "HO-" && !lihatSemuaCabang) {
     whereClause += ` AND h.bap_cab = ?`;
     params.push(userCabang);
   }
@@ -176,6 +197,7 @@ const markReviewDibaca = async (nomorList, userKode) => {
 };
 
 module.exports = {
+  adalahManagerHrd,
   getBrowse,
   getById,
   remove,

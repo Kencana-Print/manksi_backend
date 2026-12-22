@@ -140,6 +140,34 @@ const searchSpk = async (
       whereSearch = ` AND (Nomor LIKE ? OR Nama LIKE ?)`;
       params.push(`%${keyword}%`, `%${keyword}%`);
     }
+  } else if (filterMode === "spk-bahan") {
+    // Permintaan Bahan Spanduk: SPK divisi 1 yang memakai bahan terpilih
+    // (tspk.spk_bhn_kode), ditambah MAP divisi 1. MAP tidak punya bahan,
+    // jadi tidak bisa difilter dan tetap tampil (qty MAP diisi manual).
+    baseQuery = `
+      FROM (
+        SELECT spk_nomor AS Nomor, spk_nama AS Nama, spk_nama2 AS Nama2,
+               DATE_FORMAT(spk_tanggal, '%Y-%m-%d') AS Tanggal,
+               spk_jumlah AS Jumlah, spk_ukuran AS Ukuran,
+               'SPK' AS Jenis
+        FROM tspk
+        WHERE spk_aktif = 'Y' AND spk_cmo <> '' AND spk_divisi = 1
+          AND spk_bhn_kode = ?
+        UNION ALL
+        SELECT mspk_nomor, mspk_nama, mspk_nama2,
+               DATE_FORMAT(mspk_tanggal, '%Y-%m-%d'),
+               mspk_jumlah, mspk_ukuran,
+               'MAP'
+        FROM tmemospk
+        WHERE mspk_aktif = 'Y' AND mspk_cmo <> '' AND mspk_divisi = 1
+      ) a
+      WHERE 1=1
+    `;
+    params.push(String(options?.bahan || "").trim());
+    if (keyword) {
+      whereSearch = ` AND (Nomor LIKE ? OR Nama LIKE ? OR Nama2 LIKE ?)`;
+      params.push(`%${keyword}%`, `%${keyword}%`, `%${keyword}%`);
+    }
   } else if (filterMode === "stbj-spanduk") {
     // STBJ Spanduk P02: hanya SPK (bukan MAP/memo), divisi 1, aktif,
     // dan sudah ber-CMO (selaras dengan syarat getSpkDetail di stbjFormService)
@@ -2340,6 +2368,7 @@ const searchSupplier = async (
   const pakaiRiwayat = withRiwayat && !!(keyword && keyword.trim() !== "");
   const offset = (Number(page) - 1) * limitNum;
   const lihatRek = bolehLihatRekening(user);
+  const lihatSup = Number(user?.flags?.lihatSup) === 1;
   let params = [];
 
   let whereClause = `WHERE sup_aktif = "Y"`;
@@ -2349,9 +2378,17 @@ const searchSupplier = async (
   else if (jenis === "ATK/RTK") whereClause += ` AND sup_atk = "Y"`;
 
   if (keyword && keyword.trim() !== "") {
-    whereClause += ` AND (sup_kode LIKE ? OR sup_nama LIKE ?)`;
+    // Tanpa hak lihat supplier: cari lewat kode/kota saja, supaya nama
+    // tidak bisa ditebak lewat hasil pencarian.
+    const kolomCari = lihatSup ? "sup_nama" : "sup_kota";
+    whereClause += ` AND (sup_kode LIKE ? OR ${kolomCari} LIKE ?)`;
     params.push(`%${keyword}%`, `%${keyword}%`);
   }
+
+  const urutDalam = lihatSup ? "sup_nama ASC, sup_kode ASC" : "sup_kode ASC";
+  const urutLuar = lihatSup
+    ? "s.sup_nama ASC, s.sup_kode ASC"
+    : "s.sup_kode ASC";
 
   const [countResult] = await db.query(
     `SELECT COUNT(*) AS total FROM tsupplier ${whereClause}`,
@@ -2380,11 +2417,11 @@ const searchSupplier = async (
         SELECT sup_kode, sup_nama, sup_alamat, sup_kota
           FROM tsupplier
           ${whereClause}
-         ORDER BY sup_nama ASC, sup_kode ASC
+         ORDER BY ${urutDalam}
          LIMIT ? OFFSET ?
       ) s
       ${joinRek}
-     ORDER BY s.sup_nama ASC, s.sup_kode ASC ${urutRek}
+     ORDER BY ${urutLuar} ${urutRek}
   `;
   params.push(limitNum, offset);
 
@@ -2393,6 +2430,12 @@ const searchSupplier = async (
   if (pakaiRiwayat && rows.length) {
     const kodeList = [...new Set(rows.map((r) => r.Kode))];
     rows = terapkanRiwayat(rows, await ambilRiwayat(SUMBER_SUPPLIER, kodeList));
+  }
+
+  // Tanpa hak lihat supplier: nama dan alamat dikosongkan (key tetap ada
+  // supaya bentuk payload ke form pemanggil tidak berubah).
+  if (!lihatSup) {
+    rows = rows.map((r) => ({ ...r, Nama: "", Alamat: "" }));
   }
 
   return {

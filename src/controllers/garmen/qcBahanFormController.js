@@ -91,7 +91,11 @@ const saveData = async (req, res) => {
     if (!bolehGudang(req.user)) return tolakHak(res);
 
     const userKode = req.user?.kode || "SYSTEM";
-    const result = await qcBahanFormService.saveData(req.body, userKode);
+    const result = await qcBahanFormService.saveData(
+      req.body,
+      userKode,
+      req.user?.cabang,
+    );
     res.status(200).json({
       success: true,
       message: result.warnings.length
