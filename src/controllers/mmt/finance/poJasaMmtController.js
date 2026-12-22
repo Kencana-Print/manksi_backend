@@ -56,7 +56,9 @@ const exportDetail = async (req, res) => {
   try {
     const { startDate, endDate } = req.query;
     const data = await poService.getExportDetail(startDate, endDate, cabScope(req));
-    res.json({ success: true, data });
+    const kode = [...new Set(data.map((r) => r.KdSup))];
+    const rek = await poService.getRekeningMitra(kode, req.user);
+    res.json({ success: true, data, ...rek });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
   }

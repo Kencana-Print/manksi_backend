@@ -171,23 +171,43 @@ const pengajuanHapus = async (nomor, tanggal, keterangan, alasan, userKode) => {
 const getExportDetail = async (startDate, endDate, userCab) => {
   const params = [startDate, endDate];
   const [rows] = await pool.query(
-    `SELECT h.poe_nomor AS Nomor, h.poe_cab AS Cab, h.poe_tanggal AS Tanggal,
-            IFNULL(u.Sup_nama, h.poe_sup) AS Supplier,
-            h.poe_spk_nomor AS SPK, s.spk_nama AS NamaSPK,
+    `SELECT h.poe_nomor AS Nomor, h.poe_cab AS Cab,
+            DATE_FORMAT(h.poe_tanggal, '%Y-%m-%d') AS Tanggal,
+            h.poe_sup AS KdSup, IFNULL(u.Sup_nama, h.poe_sup) AS Supplier,
+            h.poe_spk_nomor AS SPK, COALESCE(s.spk_nama, m.mspk_nama) AS NamaSPK,
+            COALESCE(s.spk_panjang, m.mspk_panjang, 0) AS Panjang,
+            COALESCE(s.spk_lebar, m.mspk_lebar, 0) AS Lebar,
             d.poeb_nama AS Item, d.poeb_satuan AS Satuan,
             d.poeb_est_pakai AS Basis, d.poeb_harga AS Tarif,
             d.poeb_qty_keluar AS Output, d.poeb_potongan AS Upah
      FROM tpojasa_mmt_hdr h
      JOIN tpojasa_mmt_dtl_bahan d ON d.poeb_nomor = h.poe_nomor AND d.poeb_ket = 'KERJA'
      LEFT JOIN tspk s ON s.spk_nomor = h.poe_spk_nomor
+     LEFT JOIN tmemospk m ON m.mspk_nomor = h.poe_spk_nomor
      LEFT JOIN tsupplier u ON u.Sup_kode = h.poe_sup
      WHERE h.poe_tanggal >= ? AND h.poe_tanggal <= ?
        AND h.poe_cab IN ('P02', 'P04', 'P05', 'MT1')
        ${userCab ? "AND h.poe_cab IN (?)" : ""}
-     ORDER BY h.poe_nomor DESC, d.poeb_nourut`,
+     ORDER BY h.poe_nomor, d.poeb_nourut`,
     userCab ? [...params, userCab] : params,
   );
   return rows;
+};
+
+// Rekening per mitra untuk laporan tarif; kosong bila bagian user tidak berwenang
+const getRekeningMitra = async (kodeList, user) => {
+  const rekening = {};
+  if (!bolehLihatRekening(user) || kodeList.length === 0) {
+    return { rekening, rekeningTerkunci: !bolehLihatRekening(user) };
+  }
+  const [rows] = await pool.query(
+    `SELECT supd_kode AS Kode, supd_rekening AS Rekening, supd_atasnama AS AtasNama
+     FROM tsupplieritem WHERE supd_kode IN (?) AND supd_rekening <> ''
+     ORDER BY supd_kode, supd_rekening`,
+    [kodeList],
+  );
+  for (const r of rows) rekening[r.Kode] ??= r;
+  return { rekening, rekeningTerkunci: false };
 };
 
 /**
@@ -1027,6 +1047,7 @@ module.exports = {
   deletePoJasa,
   pengajuanHapus,
   getExportDetail,
+  getRekeningMitra,
   ajukanPerubahan,
   getLookupPoForBpb,
   getPoDetailForBpb,
