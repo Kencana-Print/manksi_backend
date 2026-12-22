@@ -614,7 +614,91 @@ const getLacakSpk = async (spkNomor, jenisRaw) => {
     };
 };
 
+// Cetak luar untuk Monitoring Cetak: qty yang sudah DITERIMA (Penerimaan PO External).
+const bpeCetakLuar = async (spk) => {
+    const [rows] = await pool.query(
+        `SELECT b.bpe_nomor AS Nomor, DATE_FORMAT(b.bpe_tanggal,'%Y-%m-%d') AS Tanggal,
+            '' AS Shift, IFNULL(s.sup_nama, b.bpe_sup) AS Operator,
+            CONCAT('Terima PO ', b.bpe_po) AS Mesin, b.bpe_jumlah AS Qty, '' AS Status
+         FROM tbpbpoexternal_hdr b
+         INNER JOIN tpoexternal_hdr p ON p.poe_nomor = b.bpe_po
+         LEFT JOIN tsupplier s ON s.sup_kode = b.bpe_sup
+         WHERE p.poe_cab = 'P05'
+           AND COALESCE(NULLIF(TRIM(b.bpe_spk_nomor), ''), p.poe_spk_nomor) = ?
+         ORDER BY b.bpe_tanggal, b.bpe_nomor`,
+        [spk],
+    );
+    return rows.map(baris);
+};
+
+/**
+ * Lacak untuk Monitoring Cetak MMT: sumbernya LHK Cetak (Mesin), sama dengan laporan itu.
+ * Hanya LHK berstatus POSTED yang dihitung; LHK lain tetap ditampilkan dengan penanda
+ * supaya terlihat kenapa angka monitoring berbeda. Kolom Approval = sudah dipakai
+ * LHK Approval Cetak atau belum.
+ */
+const getLacakCetakMesin = async (spkNomor) => {
+    const spk = String(spkNomor || "").trim();
+    if (!spk) throw new Error("spkNomor wajib diisi");
+    const info = await getSpkInfo(spk);
+    const order = Number(info?.spk_jumlah || 0);
+
+    const [lhk] = await pool.query(
+        `SELECT h.lnomor AS Nomor, DATE_FORMAT(h.ltanggal,'%Y-%m-%d') AS Tanggal,
+            h.lshift AS Shift, h.loperator AS Operator, h.lmesin AS Mesin,
+            d.ld_total_qtycetak AS Qty, IFNULL(NULLIF(h.lstatus,''),'DRAFT') AS StatusLhk,
+            h.lstatus AS StatusRaw,
+            (SELECT MAX(c.lcd_lch_nomor) FROM tlhk_cetakmmt_dtl c WHERE c.lcd_lnomor = h.lnomor) AS Approval
+         FROM tlhk_mesin_dtl d INNER JOIN tlhk_mesin_hdr h ON h.lnomor = d.ld_lnomor
+         WHERE TRIM(d.ld_spk_nomor) = ?
+         ORDER BY h.ltanggal, h.lnomor, d.ld_urut`,
+        [spk],
+    );
+    const luar = await bpeCetakLuar(spk);
+    const totalLuar = luar.reduce((t, r) => t + r.Qty, 0);
+
+    let sisa = Math.max(0, order - totalLuar);
+    const rows = lhk.map((r) => {
+        const dihitung = r.StatusRaw === "POSTED";
+        const qty = Number(r.Qty) || 0;
+        if (dihitung) sisa -= qty;
+        return {
+            Nomor: r.Nomor,
+            Tanggal: r.Tanggal,
+            Shift: r.Shift ?? "",
+            Operator: r.Operator || "",
+            Mesin: r.Mesin || "",
+            Qty: qty,
+            Status: dihitung
+                ? r.StatusLhk
+                : `${r.StatusLhk} (tidak dihitung)`,
+            Dihitung: dihitung,
+            Approval: r.Approval || "",
+            Sisa: Math.round(Math.max(0, sisa) * 100) / 100,
+        };
+    });
+    const dalam = rows.filter((r) => r.Dihitung).reduce((t, r) => t + r.Qty, 0);
+    const tdkDihitung = rows.filter((r) => !r.Dihitung).reduce((t, r) => t + r.Qty, 0);
+    const selisih = Math.round((order - dalam - totalLuar) * 100) / 100;
+
+    return {
+        spk,
+        nama: info?.spk_nama || "",
+        order,
+        dalam,
+        luar: totalLuar,
+        kurang: Math.max(0, selisih),
+        lebih: Math.max(0, -selisih),
+        tidakDihitung: tdkDihitung,
+        belumApproval: rows.filter((r) => r.Dihitung && !r.Approval).reduce((t, r) => t + r.Qty, 0),
+        status: selisih > 0 ? "KURANG" : selisih < 0 ? "LEBIH" : "LENGKAP",
+        rows,
+        luarRows: luar,
+    };
+};
+
 module.exports = {
     getLhkBySpk,
     getLacakSpk,
+    getLacakCetakMesin,
 };
