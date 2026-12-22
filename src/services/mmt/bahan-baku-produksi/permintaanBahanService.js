@@ -279,13 +279,27 @@ exports.getPermintaanBahanByNomor = async (nomor) => {
         mb_acc_req_user AS Req_ACC_User, 
         mb_to_user AS Kepada, 
         mb_to_cab AS Cabang,
-        mb_acc AS ACC, 
-        mb_acc_user AS Acc_User
+        mb_acc AS ACC,
+        mb_acc_user AS Acc_User,
+        CASE
+          WHEN a.Total_Baris_Detail IS NULL OR a.Total_Baris_Detail = 0 THEN 'OPEN'
+          WHEN mb_acc = 'Y' AND IFNULL(a.Jml_Item_Acc, 0) = 0 THEN 'CLOSED'
+          WHEN a.Jml_Item_Acc > 0 AND a.Total_DiPO >= a.Total_Diminta THEN 'CLOSED'
+          WHEN a.Total_DiPO > 0 THEN 'ONPROSES' ELSE 'OPEN'
+        END AS Status_PO
       FROM tmintabahan_mmt_hdr
       LEFT JOIN tgudang ON tgudang.gdg_kode = mb_gdg_kode
+      LEFT JOIN (
+        SELECT mbd_mb_nomor,
+          SUM(CASE WHEN mbd_acc = 'Y' THEN mbd_qty ELSE 0 END) AS Total_Diminta,
+          SUM(CASE WHEN mbd_acc = 'Y' THEN mbd_qty_po ELSE 0 END) AS Total_DiPO,
+          COUNT(CASE WHEN mbd_acc = 'Y' THEN 1 END) AS Jml_Item_Acc,
+          COUNT(*) AS Total_Baris_Detail
+        FROM tmintabahan_mmt_dtl WHERE mbd_mb_nomor = ? GROUP BY mbd_mb_nomor
+      ) a ON a.mbd_mb_nomor = mb_nomor
       WHERE mb_nomor = ?;
     `;
-    const [headerResults] = await pool.query(sqlHeader, [nomor]);
+    const [headerResults] = await pool.query(sqlHeader, [nomor, nomor]);
 
     if (headerResults.length === 0) {
       throw new Error(
@@ -538,14 +552,35 @@ exports.savePermintaanBahan = async (data, nomorToEdit, userLogin) => {
     let accStatus = "N";
     let accUser = null;
     const accItemLama = new Map(); // SKU -> mbd_acc sebelum diubah
+    let docSudahAcc = false; // dokumen sudah di-ACC Manager (hanya boleh diubah saat PO ONPROSES)
+    let progresPo = new Map(); // SKU -> { mbd_qty_po, mbd_qty_terima } sebelum detail ditulis ulang
 
     if (isUpdating && !isWH20) {
       const [lama] = await connection.query(
         "SELECT mb_acc, mb_acc_req, mb_acc_req_user FROM tmintabahan_mmt_hdr WHERE mb_nomor = ? FOR UPDATE",
         [currentNomor],
       );
-      if (lama[0]?.mb_acc === "Y")
-        throw new Error("Sudah di-ACC Manager, tidak dapat diubah.");
+      docSudahAcc = lama[0]?.mb_acc === "Y";
+      if (docSudahAcc) {
+        // Boleh diubah selama PO belum penuh (ONPROSES): sudah ada PO, tetapi belum semua bahan di-PO.
+        const [[agg]] = await connection.query(
+          `SELECT COUNT(*) AS baris,
+                  COUNT(CASE WHEN mbd_acc = 'Y' THEN 1 END) AS jml_acc,
+                  IFNULL(SUM(CASE WHEN mbd_acc = 'Y' THEN mbd_qty ELSE 0 END), 0) AS diminta,
+                  IFNULL(SUM(CASE WHEN mbd_acc = 'Y' THEN mbd_qty_po ELSE 0 END), 0) AS dipo
+           FROM tmintabahan_mmt_dtl WHERE mbd_mb_nomor = ?`,
+          [currentNomor],
+        );
+        const onProses =
+          Number(agg.baris) > 0 &&
+          Number(agg.jml_acc) > 0 &&
+          Number(agg.dipo) > 0 &&
+          Number(agg.dipo) < Number(agg.diminta);
+        if (!onProses)
+          throw new Error(
+            "Sudah di-ACC Manager, tidak dapat diubah. Dokumen hanya bisa diubah selama status PO ONPROSES.",
+          );
+      }
       if (lama[0]?.mb_acc_req === "Y") {
         accStatus = "Y";
         accUser = lama[0].mb_acc_req_user;
@@ -678,6 +713,27 @@ exports.savePermintaanBahan = async (data, nomorToEdit, userLogin) => {
           ],
         );
 
+        // Detail dihapus lalu disisipkan ulang: simpan progres PO/penerimaan per bahan agar tidak hilang.
+        const [oldDtl] = await connection.query(
+          "SELECT mbd_brg_kode, mbd_qty_po, mbd_qty_terima FROM tmintabahan_mmt_dtl WHERE mbd_mb_nomor = ? FOR UPDATE",
+          [currentNomor],
+        );
+        for (const o of oldDtl) {
+          if (!(Number(o.mbd_qty_po) > 0)) continue;
+          const baru = (data.Detail || []).find(
+            (d) => (d.sku || d.SKU) === o.mbd_brg_kode,
+          );
+          const qtyBaru = baru
+            ? parseFloat(baru.qty || baru.QTY || baru.Jumlah)
+            : 0;
+          if (!(qtyBaru >= Number(o.mbd_qty_po))) {
+            throw new Error(
+              `Bahan ${o.mbd_brg_kode} sudah di-PO ${o.mbd_qty_po}, tidak boleh dihapus atau dikurangi di bawah jumlah PO.`,
+            );
+          }
+        }
+        progresPo = new Map(oldDtl.map((o) => [o.mbd_brg_kode, o]));
+
         await connection.query(
           "DELETE FROM tmintabahan_mmt_dtl WHERE mbd_mb_nomor = ?",
           [currentNomor],
@@ -685,8 +741,8 @@ exports.savePermintaanBahan = async (data, nomorToEdit, userLogin) => {
       } else {
         await connection.query(
           `
-                    INSERT INTO tmintabahan_mmt_hdr 
-                    (mb_nomor, mb_tanggal, mb_gdg_kode, mb_to_user, mb_to_cab, mb_priority, 
+                    INSERT INTO tmintabahan_mmt_hdr
+                    (mb_nomor, mb_tanggal, mb_gdg_kode, mb_to_user, mb_to_cab, mb_priority,
                      mb_keterangan, mb_pp_nomor, date_create, user_create, mb_acc_req, mb_acc_req_user, mb_jenis) 
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 `,
@@ -720,18 +776,23 @@ exports.savePermintaanBahan = async (data, nomorToEdit, userLogin) => {
           parseFloat(d.qty || d.QTY || d.Jumlah),
           d.keterangan || d.KeteranganItem || null,
           index + 1,
-          // 🚀 Solusi Detail: Jika NoPengajuan kosong, percayakan status IsAcc tiap baris item dari frontend payload
-          data.NoPengajuan
-            ? accStatus
-            : accItemLama.get(d.sku || d.SKU) ||
-              (d.IsAcc === "Y" ? "Y" : "N"),
+          // Dokumen sudah di-ACC Manager dan diubah saat PO ONPROSES (mis. ganti bahan): baris baru
+          // mewarisi ACC dokumen, tanpa ACC ulang. Selain itu percayakan IsAcc dari frontend payload.
+          docSudahAcc && !progresPo.has(d.sku || d.SKU)
+            ? "Y"
+            : data.NoPengajuan
+              ? accStatus
+              : accItemLama.get(d.sku || d.SKU) ||
+                (d.IsAcc === "Y" ? "Y" : "N"),
+          progresPo.get(d.sku || d.SKU)?.mbd_qty_po ?? 0,
+          progresPo.get(d.sku || d.SKU)?.mbd_qty_terima ?? 0,
         ]);
 
         if (detailValues.length > 0) {
           await connection.query(
             `
-                        INSERT INTO tmintabahan_mmt_dtl 
-                        (mbd_mb_nomor, mbd_spk_nomor, mbd_brg_kode, mbd_brg_satuan, mbd_qty, mbd_keterangan, mbd_nourut, mbd_acc) 
+                        INSERT INTO tmintabahan_mmt_dtl
+                        (mbd_mb_nomor, mbd_spk_nomor, mbd_brg_kode, mbd_brg_satuan, mbd_qty, mbd_keterangan, mbd_nourut, mbd_acc, mbd_qty_po, mbd_qty_terima)
                         VALUES ?
                     `,
             [detailValues],

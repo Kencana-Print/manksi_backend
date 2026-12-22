@@ -33,5 +33,6 @@ router.get("/by-spk", laporanLhkBySpkController.getLhkBySpk);
 // 7. Lacak SPK per tahapan (cocok dengan kolom K-... di Monitoring LMKP)
 // Endpoint: GET /api/mmt/laporan-lhk/lacak-spk?spkNomor=...&jenis=0
 router.get("/lacak-spk", laporanLhkBySpkController.getLacakSpk);
+router.get("/lacak-cetak-mesin", laporanLhkBySpkController.getLacakCetakMesin);
 
 module.exports = router;

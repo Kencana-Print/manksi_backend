@@ -391,11 +391,39 @@ const getPOById = async (nomor) => {
   };
 };
 
+// Hitung ulang jumlah yang sudah di-PO (mbd_qty_po) dan penanda PO penuh (mb_close_po)
+// pada permintaan bahan dari isi tpo_mmt_dtl. Wajib dipanggil setelah PO dibuat, diubah, atau dihapus.
+const syncPermintaanDariPo = async (connection, mbNomors) => {
+  for (const mbNomor of mbNomors) {
+    const [statusRows] = await connection.query(
+      `SELECT req.mbd_brg_kode AS Kode, req.mbd_qty AS Required_Qty, COALESCE(SUM(pod.pod_qty), 0) AS Committed_PO_Qty
+       FROM tmintabahan_mmt_dtl req
+       LEFT JOIN tpo_mmt_dtl pod ON pod.pod_mb_nomor = req.mbd_mb_nomor AND pod.pod_brg_kode = req.mbd_brg_kode
+       WHERE req.mbd_mb_nomor = ? GROUP BY req.mbd_brg_kode`,
+      [mbNomor],
+    );
+    let isAllFullyPoed = true;
+    for (const sItem of statusRows) {
+      await connection.query(
+        `UPDATE tmintabahan_mmt_dtl SET mbd_qty_po = ? WHERE mbd_mb_nomor = ? AND mbd_brg_kode = ?`,
+        [Number(sItem.Committed_PO_Qty), mbNomor, sItem.Kode],
+      );
+      if (Number(sItem.Committed_PO_Qty) < Number(sItem.Required_Qty))
+        isAllFullyPoed = false;
+    }
+    await connection.query(
+      `UPDATE tmintabahan_mmt_hdr SET mb_close_po = ? WHERE mb_nomor = ?`,
+      [isAllFullyPoed ? 1 : 0, mbNomor],
+    );
+  }
+};
+
 const savePoMmt = async (data, nomorToEdit, currentUser) => {
   const connection = await pool.getConnection();
   try {
     await connection.beginTransaction();
     let poNomor;
+    let mbNomorsLama = []; // permintaan yang dimuat PO ini sebelum diedit
 
     // VALIDASI AGAR STRING "AUTO" ATAU PENGIRIMAN KOSONG TIDAK DIANGGAP SEBAGAI UPDATE
     const isUpdating =
@@ -504,6 +532,11 @@ const savePoMmt = async (data, nomorToEdit, currentUser) => {
           poNomor, // 👈 Nilai untuk WHERE po_nomor = ?
         ],
       );
+      const [lama] = await connection.query(
+        "SELECT DISTINCT pod_mb_nomor FROM tpo_mmt_dtl WHERE pod_po_nomor = ? AND pod_mb_nomor IS NOT NULL",
+        [poNomor],
+      );
+      mbNomorsLama = lama.map((r) => r.pod_mb_nomor);
       await connection.query("DELETE FROM tpo_mmt_dtl WHERE pod_po_nomor = ?", [
         poNomor,
       ]);
@@ -568,32 +601,14 @@ const savePoMmt = async (data, nomorToEdit, currentUser) => {
       );
     }
 
-    // Update Permintaan Bahan status
+    // Update Permintaan Bahan status (termasuk permintaan yang baru saja dilepas dari PO ini)
     const uniqueMbNomors = [
-      ...new Set(validItems.map((d) => d.mb_nomor).filter(Boolean)),
+      ...new Set([
+        ...mbNomorsLama,
+        ...validItems.map((d) => d.mb_nomor).filter(Boolean),
+      ]),
     ];
-    for (const mbNomor of uniqueMbNomors) {
-      const [statusRows] = await connection.query(
-        `SELECT req.mbd_brg_kode AS Kode, req.mbd_qty AS Required_Qty, COALESCE(SUM(pod.pod_qty), 0) AS Committed_PO_Qty
-         FROM tmintabahan_mmt_dtl req
-         LEFT JOIN tpo_mmt_dtl pod ON pod.pod_mb_nomor = req.mbd_mb_nomor AND pod.pod_brg_kode = req.mbd_brg_kode
-         WHERE req.mbd_mb_nomor = ? GROUP BY req.mbd_brg_kode`,
-        [mbNomor],
-      );
-      let isAllFullyPoed = true;
-      for (const sItem of statusRows) {
-        await connection.query(
-          `UPDATE tmintabahan_mmt_dtl SET mbd_qty_po = ? WHERE mbd_mb_nomor = ? AND mbd_brg_kode = ?`,
-          [Number(sItem.Committed_PO_Qty), mbNomor, sItem.Kode],
-        );
-        if (Number(sItem.Committed_PO_Qty) < Number(sItem.Required_Qty))
-          isAllFullyPoed = false;
-      }
-      await connection.query(
-        `UPDATE tmintabahan_mmt_hdr SET mb_close_po = ? WHERE mb_nomor = ?`,
-        [isAllFullyPoed ? 1 : 0, mbNomor],
-      );
-    }
+    await syncPermintaanDariPo(connection, uniqueMbNomors);
 
     await connection.commit();
     return { Nomor: poNomor };
@@ -616,12 +631,21 @@ const deletePoMmt = async (nomor) => {
     if (rows.length === 0) return false;
     if (rows[0].po_isclosed === 1)
       throw new Error("PO sudah di-CLOSE dan tidak dapat dihapus.");
+    const [mbRows] = await connection.query(
+      "SELECT DISTINCT pod_mb_nomor FROM tpo_mmt_dtl WHERE pod_po_nomor = ? AND pod_mb_nomor IS NOT NULL",
+      [nomor],
+    );
     await connection.query("DELETE FROM tpo_mmt_dtl WHERE pod_po_nomor = ?", [
       nomor,
     ]);
     const [result] = await connection.query(
       "DELETE FROM tpo_mmt_hdr WHERE po_nomor = ?",
       [nomor],
+    );
+    // Permintaan bahan yang dimuat PO ini harus kembali terbuka (qty PO dan penanda PO penuh dihitung ulang).
+    await syncPermintaanDariPo(
+      connection,
+      mbRows.map((r) => r.pod_mb_nomor),
     );
     await connection.commit();
     return result.affectedRows > 0;
