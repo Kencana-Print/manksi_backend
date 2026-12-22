@@ -173,6 +173,29 @@ const buatNomor = async (conn, tanggal) => {
   return awal + String(urut).padStart(5, "0");
 };
 
+// Stok barcode per kode bahan (semua gudang), definisi sama dengan kolom Stok
+// di lookup bahan: barcode = kode bahan + 7 karakter, jadi dicocokkan dengan
+// pola 'KODE_______' agar kode bahan yang berawalan sama tidak tercampur.
+const getStokBahan = async (kodeList) => {
+  const kode = [
+    ...new Set(kodeList.map((k) => String(k || "").trim()).filter(Boolean)),
+  ];
+  if (kode.length === 0) return new Map();
+
+  const [rows] = await db.query(
+    `SELECT LEFT(c.mst_brg_kode, CHAR_LENGTH(c.mst_brg_kode) - 7) AS kode,
+            SUM(c.mst_stok_in - c.mst_stok_out) AS stok
+       FROM tmasterstok_barcode c
+      WHERE c.mst_aktif = 'Y'
+        AND (${kode.map(() => "c.mst_brg_kode LIKE ?").join(" OR ")})
+      GROUP BY kode`,
+    kode.map((k) => `${k}_______`),
+  );
+  return new Map(
+    rows.map((r) => [String(r.kode).toUpperCase(), Number(r.stok) || 0]),
+  );
+};
+
 const getForEdit = async (nomor, user) => {
   const [hdr] = await db.query(
     `SELECT mbb_nomor AS Nomor, DATE_FORMAT(mbb_tanggal, "%Y-%m-%d") AS Tanggal,
@@ -185,7 +208,14 @@ const getForEdit = async (nomor, user) => {
   assertCabang(user, hdr[0].Cab);
 
   const detail = await browseService.getBrowseDetail(nomor);
-  return { header: hdr[0], detail };
+  const stok = await getStokBahan(detail.map((d) => d.Kode));
+  return {
+    header: hdr[0],
+    detail: detail.map((d) => ({
+      ...d,
+      Stok: stok.get(String(d.Kode).toUpperCase()) ?? 0,
+    })),
+  };
 };
 
 const create = async (payload, user) => {
