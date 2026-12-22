@@ -160,8 +160,25 @@ const deleteData = async (nomor) => {
       );
     }
 
-    // Execute Delete
-    await conn.query("DELETE FROM tmintaharga WHERE mh_nomor = ?", [nomor]);
+    // Hapus MH + buka kembali Pra Order asalnya (hasil Konversi) dalam satu
+    // transaksi. Hanya dibuka bila tidak ada MH lain yang merujuk Pra Order itu.
+    await conn.beginTransaction();
+    try {
+      await conn.query("DELETE FROM tmintaharga WHERE mh_nomor = ?", [nomor]);
+      await conn.query(
+        `UPDATE tpraorder_hdr
+            SET pro_status = DEFAULT, pro_mh_nomor = DEFAULT
+          WHERE pro_mh_nomor = ?
+            AND pro_status = 'CLOSE'
+            AND NOT EXISTS (SELECT 1 FROM tmintaharga m
+                             WHERE m.mh_pro_nomor = tpraorder_hdr.pro_nomor)`,
+        [nomor],
+      );
+      await conn.commit();
+    } catch (e) {
+      await conn.rollback();
+      throw e;
+    }
     return true;
   } finally {
     conn.release();
