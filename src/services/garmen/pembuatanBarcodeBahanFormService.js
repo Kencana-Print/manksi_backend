@@ -8,6 +8,16 @@ const hariIniLokal = () => {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 };
 
+// Mode opname: tanggal dokumen = hari pembuatan (CURDATE DB, sama dengan
+// NOW() pada date_create), bukan tanggal kedatangan dan bukan kiriman form.
+const tanggalDokumen = async (conn, opn, tanggalPayload) => {
+  if (opn.opname !== "Y") return tanggalPayload;
+  const [[r]] = await conn.query(
+    `SELECT DATE_FORMAT(CURDATE(), '%Y-%m-%d') AS t`,
+  );
+  return r.t;
+};
+
 const OPNAME_KOSONG = {
   opname: "",
   supKode: "",
@@ -393,7 +403,8 @@ const create = async (payload, userKode) => {
     await conn.beginTransaction();
 
     const opn = await siapkanOpname(conn, payload, cabang);
-    const nomor = await generateNomor(conn, tanggal);
+    const tanggalDok = await tanggalDokumen(conn, opn, tanggal);
+    const nomor = await generateNomor(conn, tanggalDok);
 
     await conn.query(
       `INSERT INTO tbahan_barcode_hdr
@@ -402,7 +413,7 @@ const create = async (payload, userKode) => {
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
       [
         nomor,
-        tanggal,
+        tanggalDok,
         bpbNomor || "",
         cabang,
         opn.opname,
@@ -562,7 +573,8 @@ const saveRowQty = async (payload, userKode) => {
     let finalNomor = nomor;
     if (isFirstSave) {
       const opn = await siapkanOpname(conn, payload, cabang);
-      finalNomor = await generateNomor(conn, tanggal);
+      const tanggalDok = await tanggalDokumen(conn, opn, tanggal);
+      finalNomor = await generateNomor(conn, tanggalDok);
       await conn.query(
         `INSERT INTO tbahan_barcode_hdr
           (bar_nomor, bar_tanggal, bar_bpb, bar_cab, bar_opname, bar_sup_kode,
@@ -570,7 +582,7 @@ const saveRowQty = async (payload, userKode) => {
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
         [
           finalNomor,
-          tanggal,
+          tanggalDok,
           bpbNomor || "",
           cabang,
           opn.opname,
