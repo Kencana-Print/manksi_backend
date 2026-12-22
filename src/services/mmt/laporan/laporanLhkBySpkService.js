@@ -1,4 +1,5 @@
 const pool = require("../../../config/database");
+const { getRiwayatSpk } = require("../lhk/lhkKoreksiService");
 const { format } = require("date-fns");
 
 /**
@@ -648,12 +649,15 @@ const getLacakCetakMesin = async (spkNomor) => {
             h.lshift AS Shift, h.loperator AS Operator, h.lmesin AS Mesin,
             d.ld_total_qtycetak AS Qty, IFNULL(NULLIF(h.lstatus,''),'DRAFT') AS StatusLhk,
             h.lstatus AS StatusRaw,
-            (SELECT MAX(c.lcd_lch_nomor) FROM tlhk_cetakmmt_dtl c WHERE c.lcd_lnomor = h.lnomor) AS Approval
+            (SELECT MAX(c.lcd_lch_nomor) FROM tlhk_cetakmmt_dtl c WHERE c.lcd_lnomor = h.lnomor) AS Approval,
+            (SELECT SUM(c.lcd_qty_cetak) FROM tlhk_cetakmmt_dtl c
+              WHERE c.lcd_lnomor = h.lnomor AND TRIM(c.lcd_spk_nomor) = ?) AS QtyApproval
          FROM tlhk_mesin_dtl d INNER JOIN tlhk_mesin_hdr h ON h.lnomor = d.ld_lnomor
          WHERE TRIM(d.ld_spk_nomor) = ?
          ORDER BY h.ltanggal, h.lnomor, d.ld_urut`,
-        [spk],
+        [spk, spk],
     );
+    const riwayat = await getRiwayatSpk(spk);
     const luar = await bpeCetakLuar(spk);
     const totalLuar = luar.reduce((t, r) => t + r.Qty, 0);
 
@@ -674,9 +678,14 @@ const getLacakCetakMesin = async (spkNomor) => {
                 : `${r.StatusLhk} (tidak dihitung)`,
             Dihitung: dihitung,
             Approval: r.Approval || "",
+            QtyApproval: r.QtyApproval == null ? null : Number(r.QtyApproval),
+            Koreksi: riwayat.filter((k) => k.lhkMesin === r.Nomor),
             Sisa: Math.round(Math.max(0, sisa) * 100) / 100,
         };
     });
+    // LHK Mesin yang sudah dihapus tapi masih punya jejak koreksi
+    const nomorAda = new Set(rows.map((r) => r.Nomor));
+    const koreksiYatim = riwayat.filter((k) => !nomorAda.has(k.lhkMesin));
     const dalam = rows.filter((r) => r.Dihitung).reduce((t, r) => t + r.Qty, 0);
     const tdkDihitung = rows.filter((r) => !r.Dihitung).reduce((t, r) => t + r.Qty, 0);
     const selisih = Math.round((order - dalam - totalLuar) * 100) / 100;
@@ -694,6 +703,7 @@ const getLacakCetakMesin = async (spkNomor) => {
         status: selisih > 0 ? "KURANG" : selisih < 0 ? "LEBIH" : "LENGKAP",
         rows,
         luarRows: luar,
+        koreksiYatim,
     };
 };
 

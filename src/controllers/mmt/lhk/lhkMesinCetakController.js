@@ -92,9 +92,12 @@ exports.getDetailForLookup = async (req, res) => {
 exports.deleteHeader = async (req, res) => {
   try {
     const { nomor } = req.params; // Ambil 'nomor' dari URL
-    const result = await lhkCetakService.deleteLhk(nomor, req.user?.kode);
+    const result = await lhkCetakService.deleteLhk(nomor, req.user?.kode, req.query.alasan);
     res.json(result);
   } catch (error) {
+    if (error.code === "ALASAN_KOREKSI") {
+      return res.status(409).json({ code: error.code, message: error.message, perubahan: error.perubahan });
+    }
     res.status(500).json({ message: error.message });
   }
 };
@@ -148,6 +151,9 @@ exports.saveLhk = async (req, res) => {
     });
 
   } catch (error) {
+    if (error.code === 'ALASAN_KOREKSI') {
+      return res.status(409).json({ success: false, code: error.code, message: error.message, perubahan: error.perubahan });
+    }
     console.error('Error di saveLhk controller:', error);
 
     return res.status(500).json({
