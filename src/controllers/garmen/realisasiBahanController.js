@@ -2,13 +2,13 @@ const service = require("../../services/garmen/realisasiBahanService");
 
 const getBrowse = async (req, res) => {
   try {
-    const { startDate, endDate } = req.query;
+    const { startDate, endDate, cabang } = req.query;
     if (!startDate || !endDate) {
       return res
         .status(400)
         .json({ success: false, message: "Filter tanggal diperlukan." });
     }
-    const data = await service.getBrowse(startDate, endDate);
+    const data = await service.getBrowse(startDate, endDate, cabang);
     res.status(200).json({ success: true, data });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
@@ -19,6 +19,16 @@ const getDetail = async (req, res) => {
   try {
     const { nomor } = req.params;
     const data = await service.getDetail(nomor);
+    res.status(200).json({ success: true, data });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+const getDetailSpk = async (req, res) => {
+  try {
+    const { nomor } = req.params;
+    const data = await service.getDetailSpk(nomor);
     res.status(200).json({ success: true, data });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
@@ -70,6 +80,7 @@ const getJumlahBelumRealisasi = async (req, res) => {
 module.exports = {
   getBrowse,
   getDetail,
+  getDetailSpk,
   getExportDetail,
   deleteData,
   ajukanPerubahan,

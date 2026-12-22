@@ -15,7 +15,7 @@ const {
 // Sama dengan rumus Butuh Yard: meter = yard x 0.9
 const FAKTOR_MTR = 0.9;
 // Selisih pembulatan 2 desimal pada stok meter
-const TOLERANSI_MTR = 0.01;
+const TOLERANSI_YARD = 0.01;
 // Dokumen bertanggal SEBELUM ini boleh tanpa roll (masa transisi).
 // Mulai tanggal ini roll wajib. Majukan kalau roll sudah siap lebih awal.
 const TANGGAL_WAJIB_ROLL = "2026-12-21";
@@ -45,7 +45,7 @@ const ambilSpk = async (q, spkNomor, user) => {
  * nomorSendiri dikecualikan agar edit tidak menghitung dirinya sendiri.
  */
 const ambilRoll = async (q, spkNomor, nomorSendiri, barcodes = null) => {
-  const params = [nomorSendiri, spkNomor];
+  const params = [nomorSendiri, spkNomor, spkNomor];
   let filter = "";
   if (barcodes) {
     filter = "AND d2.promind2_barcode IN (?)";
@@ -56,33 +56,37 @@ const ambilRoll = async (q, spkNomor, nomorSendiri, barcodes = null) => {
             d2.promind2_bhn_kode AS bhn_kode,
             b.Bhn_Name AS nama_bahan,
             b.Bhn_satuan AS satuan,
-            SUM(d2.promind2_jumlah) AS diterima_mtr,
-            IFNULL(MAX(p.terpakai_mtr), 0) AS terpakai_mtr
+            SUM(d2.promind2_jumlah) AS diterima,
+            IFNULL(MAX(p.terpakai), 0) AS terpakai
      FROM tproduksiminta_dtl2 d2
      INNER JOIN tproduksiminta_hdr h
         ON h.promin_nomor = d2.promind2_promin_nomor AND h.promin_aktif = 'Y'
      LEFT JOIN tbahan b ON b.Bhn_kode = d2.promind2_bhn_kode
      LEFT JOIN (
-       SELECT pmbd_barcode, SUM(pmbd_pakai_mtr + pmbd_waste_mtr) AS terpakai_mtr
+       SELECT pmbd_barcode, SUM(pmbd_pakai + pmbd_waste) AS terpakai
        FROM tpemakaian_bahan_dtl
        WHERE pmbd_pmb_nomor <> ?
        GROUP BY pmbd_barcode
      ) p ON p.pmbd_barcode = d2.promind2_barcode
-     WHERE h.promin_spk_nomor = ? ${filter}
+     WHERE (h.promin_spk_nomor = ?
+            OR EXISTS (SELECT 1 FROM tproduksiminta_dtl3 a
+                       WHERE a.promind3_promin_nomor = h.promin_nomor
+                         AND a.promind3_spk_nomor = ?
+                         AND a.promind3_jumlah > 0)) ${filter}
      GROUP BY d2.promind2_barcode, d2.promind2_bhn_kode, b.Bhn_Name, b.Bhn_satuan
      ORDER BY d2.promind2_bhn_kode, d2.promind2_barcode`,
     params,
   );
   return rows.map((r) => {
-    const saldoMtr = round2(Number(r.diterima_mtr) - Number(r.terpakai_mtr));
+    // Barcode Realisasi dan Pemakaian sama-sama yard: tanpa konversi 0.9
+    const saldoYard = round2(Number(r.diterima) - Number(r.terpakai));
     return {
       barcode: r.barcode,
       bhn_kode: r.bhn_kode,
       nama_bahan: r.nama_bahan,
       satuan: r.satuan,
-      diterima_mtr: Number(r.diterima_mtr),
-      saldo_mtr: saldoMtr,
-      saldo_yard: round2(saldoMtr / FAKTOR_MTR),
+      diterima_yard: Number(r.diterima),
+      saldo_yard: saldoYard,
     };
   });
 };
@@ -109,8 +113,12 @@ const ambilBahanSpk = async (q, spkNomor) => {
      FROM tproduksiminta_dtl d
      INNER JOIN tproduksiminta_hdr h
         ON h.promin_nomor = d.promind_promin_nomor AND h.promin_aktif = 'Y'
-     WHERE h.promin_spk_nomor = ?`,
-    [spkNomor],
+     WHERE (h.promin_spk_nomor = ?
+            OR EXISTS (SELECT 1 FROM tproduksiminta_dtl3 a
+                       WHERE a.promind3_promin_nomor = h.promin_nomor
+                         AND a.promind3_spk_nomor = ?
+                         AND a.promind3_jumlah > 0))`,
+    [spkNomor, spkNomor],
   );
   const [[spk]] = await q.query(
     `SELECT spk_bhn_kode FROM tspk WHERE spk_nomor = ?`,
@@ -321,7 +329,7 @@ const saveData = async (payload, user, isEdit = false) => {
             `Roll ${b.barcode} tidak ada di Realisasi aktif SPK ini.`,
           );
         }
-        if (b.pakaiMtr + b.wasteMtr > r.saldo_mtr + TOLERANSI_MTR) {
+        if (b.pakai + b.waste > r.saldo_yard + TOLERANSI_YARD) {
           throw galat(
             `Roll ${b.barcode}: pakai + waste (${round2(b.pakai + b.waste)} yd) ` +
               `melebihi saldo roll (${r.saldo_yard} yd).`,

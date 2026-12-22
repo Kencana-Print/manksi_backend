@@ -163,12 +163,13 @@ const getBabaranSpk = async (daftarSpk) => {
 /**
  * Mendapatkan data utama Browse Realisasi Minta Bahan
  */
-const getBrowse = async (startDate, endDate) => {
+const getBrowse = async (startDate, endDate, cabang) => {
   const qMaster = `
     SELECT 
       h.promin_nomor AS Nomor, 
       DATE_FORMAT(h.promin_tanggal, '%Y-%m-%d') AS Tanggal, 
       DATE_FORMAT(h.date_create, '%H:%i:%s') AS Jam,
+      IFNULL(mh.min_cab, '') AS Cab,
       h.promin_minta AS NoMinta,
       g.gdg_nama AS Gudang, 
       gp.gdgp_cab AS GdgProduksi, 
@@ -178,6 +179,8 @@ const getBrowse = async (startDate, endDate) => {
       IFNULL(s.spk_nama, m.mspk_nama) AS NamaSPK, 
       h.promin_jumlah AS Jumlah, 
       IFNULL(s.spk_jumlah, m.mspk_jumlah) AS JmlOrder,
+      IFNULL(mh.min_close, 0) AS MintaClose,
+      IF(IFNULL(mh.min_bhn_kode, '') <> '', 1, 0) AS FormatBaru,
       h.promin_aktif AS Aktif,
       IFNULL((
         SELECT IFNULL(
@@ -202,6 +205,7 @@ const getBrowse = async (startDate, endDate) => {
     FROM tproduksiminta_hdr h
     LEFT JOIN tgudang g ON g.gdg_kode = h.promin_gdg_asal 
     LEFT JOIN tgudangproduksi gp ON gp.gdgp_kode = h.promin_gdgp_kode
+    LEFT JOIN tmintabahan_hdr mh ON mh.min_nomor = h.promin_minta
     LEFT JOIN tspk s ON s.spk_nomor = h.promin_spk_nomor
     LEFT JOIN tmemospk m ON m.mspk_nomor = h.promin_spk_nomor 
     WHERE h.promin_tanggal >= ? AND h.promin_tanggal <= ?
@@ -216,6 +220,7 @@ const getBrowse = async (startDate, endDate) => {
       h.min_nomor AS Nomor,
       DATE_FORMAT(h.min_tanggal, '%Y-%m-%d') AS Tanggal,
       DATE_FORMAT(h.date_create, '%H:%i:%s') AS Jam,
+      h.min_cab AS Cab,
       h.min_nomor AS NoMinta,
       '' AS Gudang,
       '' AS GdgProduksi,
@@ -225,6 +230,8 @@ const getBrowse = async (startDate, endDate) => {
       IFNULL(s.spk_nama, m.mspk_nama) AS NamaSPK,
       0 AS Jumlah,
       IFNULL(s.spk_jumlah, m.mspk_jumlah) AS JmlOrder,
+      h.min_close AS MintaClose,
+      IF(IFNULL(h.min_bhn_kode, '') <> '', 1, 0) AS FormatBaru,
       'Y' AS Aktif,
       '' AS Ngedit,
       '' AS StatusBeda,
@@ -236,25 +243,37 @@ const getBrowse = async (startDate, endDate) => {
     WHERE h.min_tanggal >= ? AND h.min_tanggal <= ? AND h.min_close = 0
   `;
 
-  const query = `SELECT * FROM (${qMaster} UNION ALL ${qOpenMinta}) z ORDER BY z.Nomor`;
-  const [rows] = await db.query(query, [
-    startDate,
-    endDate,
-    startDate,
-    endDate,
-  ]);
+  const params = [startDate, endDate, startDate, endDate];
+  let filterCab = "";
+  if (cabang && cabang !== "ALL") {
+    filterCab = " WHERE z.Cab = ?";
+    params.push(cabang);
+  }
+  const query = `SELECT * FROM (${qMaster} UNION ALL ${qOpenMinta}) z${filterCab} ORDER BY z.Nomor`;
+  const [rows] = await db.query(query, params);
   const daftarSpk = [...new Set(rows.map((r) => r.SPK).filter(Boolean))];
   const statusSpk = await hitungStatusBahanSpk(daftarSpk);
 
   const babaranMap = await getBabaranSpk(rows.map((r) => r.SPK));
 
+  // Format baru: status mengikuti Permintaan (close dihitung per baris SPK/MAP)
+  const STATUS_MINTA = { 0: "BELUM", 1: "CLOSE", 2: "PROSES", 9: "CLOSE" };
+  const INFO_MINTA = {
+    BELUM: "Belum ada SPK/MAP yang terpenuhi",
+    PROSES: "Sebagian SPK/MAP terpenuhi",
+    CLOSE: "Semua SPK/MAP terpenuhi",
+  };
+
   return rows.map((r) => {
-    const st = statusSpk.get(r.SPK);
+    const baru = Number(r.FormatBaru) === 1;
+    const st = baru ? null : statusSpk.get(r.SPK);
+    const stMinta = STATUS_MINTA[Number(r.MintaClose)] || "BELUM";
     return {
       ...r,
+      FormatBaru: baru,
       Aktif: r.Aktif ?? "Y",
-      StatusBahan: st?.status || "",
-      StatusBahanInfo: st?.info || "",
+      StatusBahan: baru ? stMinta : st?.status || "",
+      StatusBahanInfo: baru ? INFO_MINTA[stMinta] : st?.info || "",
       Babaran: babaranMap.get(r.SPK) || "",
     };
   });
@@ -288,6 +307,30 @@ const getDetail = async (nomor) => {
 /**
  * Mendapatkan SEMUA detail dalam range tanggal (Untuk Export Detail Excel)
  */
+/**
+ * Detail SPK/MAP satu Realisasi format baru (alokasi per SPK di dtl3)
+ */
+const getDetailSpk = async (nomor) => {
+  const query = `
+    SELECT
+      d3.promind3_spk_nomor AS SPK,
+      IFNULL(s.spk_nama, m.mspk_nama) AS NamaSPK,
+      IFNULL(s.spk_jumlah, m.mspk_jumlah) AS JmlOrder,
+      md.mind_jumlah AS Minta,
+      d3.promind3_jumlah AS Jumlah
+    FROM tproduksiminta_dtl3 d3
+    INNER JOIN tproduksiminta_hdr h ON h.promin_nomor = d3.promind3_promin_nomor
+    LEFT JOIN tmintabahan_dtl md
+           ON md.mind_nomor = h.promin_minta AND md.mind_spk_nomor = d3.promind3_spk_nomor
+    LEFT JOIN tspk s ON s.spk_nomor = d3.promind3_spk_nomor
+    LEFT JOIN tmemospk m ON m.mspk_nomor = d3.promind3_spk_nomor
+    WHERE d3.promind3_promin_nomor = ?
+    ORDER BY d3.promind3_spk_nomor
+  `;
+  const [rows] = await db.query(query, [nomor]);
+  return rows;
+};
+
 const getBrowseDetail = async (startDate, endDate) => {
   const query = `
     SELECT 
@@ -332,11 +375,42 @@ const adalahBarisSubstitusi = (ket) =>
  */
 const hitungStatusMinta = async (conn, noMinta, kecualiRealisasi = "") => {
   const [[hdr]] = await conn.query(
-    `SELECT min_spk_nomor AS spk, IFNULL(min_ket, '') AS ket
+    `SELECT min_spk_nomor AS spk, IFNULL(min_ket, '') AS ket,
+            IFNULL(min_bhn_kode, '') AS bhn
      FROM tmintabahan_hdr WHERE min_nomor = ?`,
     [noMinta],
   );
   if (!hdr) return 0;
+
+  // ── Spanduk format baru (header = bahan, detail = SPK/MAP): dihitung per
+  // baris SPK/MAP dari jatah di tproduksiminta_dtl3. CLOSE bila semua SPK/MAP
+  // sudah terpenuhi; ONPROSES bila sebagian; OPEN bila belum ada jatah sama sekali.
+  if (String(hdr.bhn).trim() !== "") {
+    const [perSpk] = await conn.query(
+      `SELECT d.mind_spk_nomor AS spk, SUM(d.mind_jumlah) AS minta,
+              IFNULL(MAX(x.jml), 0) AS terpenuhi
+       FROM tmintabahan_dtl d
+       LEFT JOIN (
+         SELECT a.promind3_spk_nomor AS spk, SUM(a.promind3_jumlah) AS jml
+         FROM tproduksiminta_dtl3 a
+         INNER JOIN tproduksiminta_hdr ph ON ph.promin_nomor = a.promind3_promin_nomor
+         WHERE ph.promin_minta = ? AND ph.promin_aktif = 'Y' AND ph.promin_nomor <> ?
+         GROUP BY a.promind3_spk_nomor
+       ) x ON x.spk = d.mind_spk_nomor
+       WHERE d.mind_nomor = ? AND IFNULL(d.mind_spk_nomor, '') <> ''
+       GROUP BY d.mind_spk_nomor`,
+      [noMinta, kecualiRealisasi, noMinta],
+    );
+    const totalTerpenuhi = perSpk.reduce(
+      (s, r) => s + (Number(r.terpenuhi) || 0),
+      0,
+    );
+    if (totalTerpenuhi <= 0) return 0;
+    const semuaPenuh =
+      perSpk.length > 0 &&
+      perSpk.every((r) => round2(r.terpenuhi) >= round2(r.minta));
+    return semuaPenuh ? 1 : 2;
+  }
   const isBaru = String(hdr.ket).toUpperCase().includes("BARU");
 
   const [mintaRows] = await conn.query(
@@ -513,6 +587,10 @@ const deleteData = async (nomor) => {
       `UPDATE tmintabahan_hdr SET min_close = ? WHERE min_nomor = ?`,
       [minCloseStatus, noMinta],
     );
+    await conn.query(
+      `DELETE FROM tproduksiminta_dtl3 WHERE promind3_promin_nomor = ?`,
+      [nomor],
+    );
     await conn.query(`DELETE FROM tproduksiminta_hdr WHERE promin_nomor = ?`, [
       nomor,
     ]);
@@ -579,6 +657,7 @@ module.exports = {
   hitungStatusBahanSpk,
   getBrowse,
   getDetail,
+  getDetailSpk,
   getBrowseDetail,
   deleteData,
   ajukanPerubahan,

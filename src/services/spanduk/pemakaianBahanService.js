@@ -13,6 +13,7 @@ const T = {
   bahan: "tbahan",
   realHdr: "tproduksiminta_hdr",
   realDtl: "tproduksiminta_dtl",
+  realAlok: "tproduksiminta_dtl3",
 };
 
 // Non-superadmin hanya melihat dokumen untuk SPK cabangnya (alias s = tspk)
@@ -39,7 +40,7 @@ const SQL_BARIS = `
          SUM(d.pmbd_waste) * 1e0 AS waste,
          SUM(d.pmbd_barcode <> '') AS jml_roll,
          GROUP_CONCAT(DISTINCT NULLIF(d.pmbd_keterangan, '') SEPARATOR '; ') AS ket,
-         IFNULL((
+         (IFNULL((
            SELECT SUM(rd.promind_Jumlah)
            FROM ${T.realHdr} rh
            JOIN ${T.realDtl} rd ON rd.promind_promin_Nomor = rh.promin_nomor
@@ -47,7 +48,17 @@ const SQL_BARIS = `
              AND rh.promin_aktif = 'Y'
              AND rh.promin_tanggal <= h.pmb_tanggal
              AND rd.promind_bhn_kode = d.pmbd_bhn_kode
-         ), 0) * 1e0 AS diterima,
+         ), 0)
+         + IFNULL((
+           SELECT SUM(ra.promind3_jumlah)
+           FROM ${T.realAlok} ra
+           JOIN ${T.realHdr} rh2 ON rh2.promin_nomor = ra.promind3_promin_nomor
+           JOIN ${T.realDtl} rd2 ON rd2.promind_promin_Nomor = rh2.promin_nomor
+           WHERE ra.promind3_spk_nomor = h.pmb_spk_nomor
+             AND rh2.promin_aktif = 'Y'
+             AND rh2.promin_tanggal <= h.pmb_tanggal
+             AND rd2.promind_bhn_kode = d.pmbd_bhn_kode
+         ), 0)) * 1e0 AS diterima,
          IFNULL((
            SELECT SUM(y.pmbd_pakai)
            FROM ${T.hdr} x
