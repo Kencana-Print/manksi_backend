@@ -12,9 +12,26 @@ const kirimError = (res, error, statusDefault) => {
     .json({ success: false, message: error.message });
 };
 
-const getSpk = async (req, res) => {
+// Data grid SPK x roll untuk satu LHK Cetak (form baru atau sinkron ulang).
+// Nomor LHK lewat query (?lhk=), bukan path, supaya karakter khusus aman.
+// ?pmb= = dokumen yang sedang diedit (pemakaiannya tidak dihitung dipakai).
+const getLhk = async (req, res) => {
   try {
-    const data = await service.getFormSpk(req.params.nomor, req.user);
+    const data = await service.getFormLhk(
+      req.query.lhk,
+      req.query.pmb,
+      req.user,
+    );
+    res.status(200).json({ success: true, data });
+  } catch (error) {
+    kirimError(res, error, 400);
+  }
+};
+
+const getLookupLhk = async (req, res) => {
+  try {
+    const { q, page, limit } = req.query;
+    const data = await service.getLookupLhk(q, page, limit, req.user);
     res.status(200).json({ success: true, data });
   } catch (error) {
     kirimError(res, error, 400);
@@ -72,4 +89,25 @@ const remove = async (req, res) => {
   }
 };
 
-module.exports = { getSpk, getById, create, update, remove };
+const createRetur = async (req, res) => {
+  try {
+    const data = await service.buatRetur(req.params.nomor, req.user);
+    res.status(201).json({
+      success: true,
+      message: `Retur ${data.nomor} berhasil dibuat`,
+      data,
+    });
+  } catch (error) {
+    kirimError(res, error, 400);
+  }
+};
+
+module.exports = {
+  getLhk,
+  getLookupLhk,
+  getById,
+  create,
+  update,
+  remove,
+  createRetur,
+};

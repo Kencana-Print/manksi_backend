@@ -1,4 +1,5 @@
 const db = require("../../config/database");
+const pemakaianForm = require("../spanduk/pemakaianBahanFormService");
 const tutupBukuService = require("../../services/tutupBukuService");
 
 /**
@@ -76,6 +77,11 @@ const getDetailApprove = async (nomor) => {
     let j = 0;
     let r = 0; // ID untuk maping detail atas dan bawah
 
+    // RETL dari Pemakaian Bahan: jumlah awal tiap barcode diisi dari sisa roll
+    const sisaRoll = header.proret_pmb
+      ? await pemakaianForm.petaSisaRollRetur(db, header.proret_pmb)
+      : new Map();
+
     for (const d of dtlRows) {
       r++;
       d.no = r;
@@ -89,6 +95,14 @@ const getDetailApprove = async (nomor) => {
         j = j + parseInt(d.roll);
       }
 
+      const awal = i;
+      const sisa = sisaRoll.get(`${d.kode}|${d.nominta || ""}`);
+      const pakaiSisa =
+        !!sisa &&
+        sisa.length === parseInt(d.roll) &&
+        Math.abs(sisa.reduce((a, b) => a + b, 0) - parseFloat(d.jumlah)) <=
+          0.01;
+
       while (i <= j) {
         barcodes.push({
           no: i,
@@ -96,7 +110,11 @@ const getDetailApprove = async (nomor) => {
           kode: d.kode,
           nama: d.nama,
           barcode: `${d.kode}-${yy}${String(10000 + i).slice(-4)}`,
-          jumlah: parseInt(d.roll) === 1 ? parseFloat(d.jumlah) : 0, // Jika >1 roll, jumlah diset 0 untuk diisi manual oleh user
+          jumlah: pakaiSisa
+            ? sisa[i - awal]
+            : parseInt(d.roll) === 1
+              ? parseFloat(d.jumlah)
+              : 0, // Jika >1 roll tanpa sisa roll, jumlah diset 0 untuk diisi manual
         });
         i++;
       }

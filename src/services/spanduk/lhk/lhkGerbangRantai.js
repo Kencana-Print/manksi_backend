@@ -38,9 +38,11 @@ const pastikanPemakaianBahan = async (q, daftarSpk) => {
     return;
   }
   const [pmb] = await q.query(
-    `SELECT pmb_spk_nomor AS spk, DATE_FORMAT(pmb_tanggal, '%Y-%m-%d') AS tgl
-     FROM tpemakaian_bahan_hdr
-     WHERE pmb_spk_nomor IN (?) AND pmb_tanggal >= ?`,
+    `SELECT DISTINCT c.lcd_spk_nomor AS spk,
+            DATE_FORMAT(p.pmb_tanggal, '%Y-%m-%d') AS tgl
+     FROM tpemakaian_bahan_hdr p
+     JOIN tlhk_cetak_dtl c ON c.lcd_lch_nomor = p.pmb_lhk_nomor
+     WHERE c.lcd_spk_nomor IN (?) AND p.pmb_tanggal >= ?`,
     [daftarSpk, TANGGAL_MULAI_GATE_PEMAKAIAN],
   );
   const sudah = new Set(pmb.map((r) => `${r.spk}|${r.tgl}`));

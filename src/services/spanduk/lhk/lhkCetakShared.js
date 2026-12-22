@@ -146,6 +146,11 @@ const TABEL_PEMAKAI_LHK = [
     kolom: "lnt_lch_nomor",
     label: "LHK Tinta/Cat",
   },
+  {
+    tabel: "tpemakaian_bahan_hdr",
+    kolom: "pmb_lhk_nomor",
+    label: "Pemakaian Bahan",
+  },
 ];
 
 const pembantu = buatPembantuLhk({

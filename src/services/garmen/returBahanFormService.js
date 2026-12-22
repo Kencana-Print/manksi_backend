@@ -334,6 +334,7 @@ const getPrintData = async (nomor) => {
 };
 
 module.exports = {
+  generateNomor,
   getGudangBahan,
   getGudangProduksi,
   getDetailRealisasi,

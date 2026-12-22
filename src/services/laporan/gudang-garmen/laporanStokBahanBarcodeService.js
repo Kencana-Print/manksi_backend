@@ -13,14 +13,17 @@ const sqlPermintaanKurang = (perKode = false) => `
   SELECT md.mind_bhn_kode AS Kode,
     mh.min_nomor AS NomorMinta,
     mh.min_tanggal AS Tanggal,
-    mh.min_spk_nomor AS Spk,
+    IF(IFNULL(mh.min_bhn_kode, '') <> '', IFNULL(md.mind_spk_nomor, ''),
+       mh.min_spk_nomor) AS Spk,
     md.mind_jumlah AS Minta,
-    IFNULL(r.Realisasi, 0) AS Realisasi,
+    IF(IFNULL(mh.min_bhn_kode, '') <> '', IFNULL(r3.Realisasi, 0),
+       IFNULL(r.Realisasi, 0)) AS Realisasi,
     IF(EXISTS (
       SELECT 1 FROM tmintabahan_dtl sub
       WHERE sub.mind_nomor = md.mind_nomor
         AND sub.mind_substitusi_untuk = md.mind_bhn_kode
-    ), 0, GREATEST(md.mind_jumlah - IFNULL(r.Realisasi, 0), 0)) AS Kurang
+    ), 0, GREATEST(md.mind_jumlah - IF(IFNULL(mh.min_bhn_kode, '') <> '',
+         IFNULL(r3.Realisasi, 0), IFNULL(r.Realisasi, 0)), 0)) AS Kurang
   FROM tmintabahan_dtl md
   INNER JOIN tmintabahan_hdr mh ON mh.min_nomor = md.mind_nomor
   LEFT JOIN (
@@ -30,9 +33,16 @@ const sqlPermintaanKurang = (perKode = false) => `
     INNER JOIN tproduksiminta_hdr ph ON ph.promin_nomor = pd.promind_promin_nomor
     GROUP BY ph.promin_minta, pd.promind_kodem
   ) r ON r.Minta = md.mind_nomor AND r.Kodem = md.mind_bhn_kode
+  LEFT JOIN (
+    SELECT ph3.promin_minta AS Minta, a3.promind3_spk_nomor AS Spk,
+           SUM(a3.promind3_jumlah) AS Realisasi
+    FROM tproduksiminta_dtl3 a3
+    INNER JOIN tproduksiminta_hdr ph3 ON ph3.promin_nomor = a3.promind3_promin_nomor
+    GROUP BY ph3.promin_minta, a3.promind3_spk_nomor
+  ) r3 ON r3.Minta = md.mind_nomor AND r3.Spk = md.mind_spk_nomor
   WHERE mh.min_tanggal >= ?
     AND IFNULL(mh.min_apv, '') <> 'TOLAK'
-    AND IFNULL(mh.min_close, 0) <> 1
+    AND IFNULL(mh.min_close, 0) NOT IN (1, 9)
     ${perKode ? "AND md.mind_bhn_kode IN (?)" : ""}
 `;
 

@@ -1,6 +1,10 @@
 const db = require("../../../config/database");
 
 const GUDANG_UTAMA = "WH006";
+// Gudang produksi tidak punya ledger di tmasterstok_bahan: stoknya dihitung
+// dari Realisasi (diterima) dikurangi Pemakaian Bahan (aktual + waste).
+const GUDANG_PRODUKSI = "GP036";
+const NAMA_GUDANG_PRODUKSI = "GUDANG PRODUKSI P02";
 
 const normalisasiTanggal = (tanggal) => {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(tanggal || "")) {
@@ -50,12 +54,63 @@ const getData = async ({ tanggal, sembunyiNol = false }) => {
     if (!supplierByKode.has(p.kode)) supplierByKode.set(p.kode, p);
   });
 
+  // Stok gudang produksi = Realisasi aktif ke gudang produksi - Pemakaian (aktual + waste)
+  const [diterimaProduksi] = await db.query(
+    `SELECT d.promind_bhn_kode AS kode, SUM(d.promind_Jumlah) AS jumlah
+     FROM tproduksiminta_dtl d
+     INNER JOIN tproduksiminta_hdr h ON h.promin_nomor = d.promind_promin_nomor
+     WHERE h.promin_aktif = 'Y' AND h.promin_gdgp_kode = ?
+       AND h.promin_tanggal <= ? AND d.promind_bhn_kode LIKE 'SB%'
+     GROUP BY d.promind_bhn_kode`,
+    [GUDANG_PRODUKSI, tgl],
+  );
+  const [dipakaiProduksi] = await db.query(
+    `SELECT d.pmbd_bhn_kode AS kode, SUM(d.pmbd_pakai + d.pmbd_waste) AS jumlah
+     FROM tpemakaian_bahan_dtl d
+     INNER JOIN tpemakaian_bahan_hdr h ON h.pmb_nomor = d.pmbd_pmb_nomor
+     WHERE h.pmb_tanggal <= ? AND d.pmbd_bhn_kode LIKE 'SB%'
+     GROUP BY d.pmbd_bhn_kode`,
+    [tgl],
+  );
+  const stokProduksi = new Map();
+  diterimaProduksi.forEach((r) =>
+    stokProduksi.set(r.kode, Number(r.jumlah) || 0),
+  );
+  dipakaiProduksi.forEach((r) =>
+    stokProduksi.set(
+      r.kode,
+      (stokProduksi.get(r.kode) || 0) - (Number(r.jumlah) || 0),
+    ),
+  );
+
+  // Retur sisa roll (RETL dari Pemakaian) sudah keluar dari produksi sejak RETL
+  // dibuat; stok gudang bahan baru bertambah saat RETP di-approve.
+  const [returProduksi] = await db.query(
+    `SELECT d.proretd_bhn_kode AS kode, SUM(d.proretd_jumlah) AS jumlah
+     FROM tproduksireturlog_dtl d
+     INNER JOIN tproduksireturlog_hdr h ON h.proret_nomor = d.proretd_proret_nomor
+     WHERE h.proret_pmb IS NOT NULL AND DATE(h.proret_tanggal) <= ?
+       AND d.proretd_bhn_kode LIKE 'SB%'
+     GROUP BY d.proretd_bhn_kode`,
+    [tgl],
+  );
+  returProduksi.forEach((r) =>
+    stokProduksi.set(
+      r.kode,
+      (stokProduksi.get(r.kode) || 0) - (Number(r.jumlah) || 0),
+    ),
+  );
+
   const stokByKode = new Map();
-  const kodeGudang = new Set([GUDANG_UTAMA]);
+  const kodeGudang = new Set([GUDANG_UTAMA, GUDANG_PRODUKSI]);
   stok.forEach((s) => {
     if (!stokByKode.has(s.kode)) stokByKode.set(s.kode, {});
     stokByKode.get(s.kode)[s.gdg] = bulat(s.stok);
     if (bulat(s.stok) !== 0) kodeGudang.add(s.gdg);
+  });
+  stokProduksi.forEach((v, kode) => {
+    if (!stokByKode.has(kode)) stokByKode.set(kode, {});
+    stokByKode.get(kode)[GUDANG_PRODUKSI] = bulat(v);
   });
 
   const kodeList = [...kodeGudang];
@@ -64,10 +119,11 @@ const getData = async ({ tanggal, sembunyiNol = false }) => {
     [kodeList],
   );
   const namaMap = new Map(namaGudang.map((g) => [g.kode, g.nama]));
+  namaMap.set(GUDANG_PRODUKSI, NAMA_GUDANG_PRODUKSI);
+  const urutanGudang = (k) =>
+    k === GUDANG_UTAMA ? 0 : k === GUDANG_PRODUKSI ? 1 : 2;
   const gudang = kodeList
-    .sort((a, b) =>
-      a === GUDANG_UTAMA ? -1 : b === GUDANG_UTAMA ? 1 : a.localeCompare(b),
-    )
+    .sort((a, b) => urutanGudang(a) - urutanGudang(b) || a.localeCompare(b))
     .map((kode) => ({ kode, nama: namaMap.get(kode) || kode }));
 
   const total = {

@@ -151,7 +151,7 @@ const queryCetak = async (awal, akhir, fmt) => {
 const queryPemakaian = async (awal, akhir, fmt) => {
   const [rows] = await db.query(
     `SELECT DATE_FORMAT(h.pmb_tanggal, '${fmt}') AS periode,
-            h.pmb_spk_nomor AS spk,
+            d.pmbd_spk_nomor AS spk,
             SUM(d.pmbd_pakai) AS pakai,
             SUM(d.pmbd_waste) AS waste,
             GROUP_CONCAT(DISTINCT d.pmbd_bhn_kode) AS kode_bahan

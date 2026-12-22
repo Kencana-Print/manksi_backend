@@ -10,16 +10,28 @@ const MENU_ID = 2001;
 
 // Route statis dulu, baru dinamis
 router.get(
-  "/spk/:nomor",
+  "/lhk",
   verifyToken,
   checkPermission(MENU_ID, "view"),
-  controller.getSpk,
+  controller.getLhk,
+);
+router.get(
+  "/lookups/lhk",
+  verifyToken,
+  checkPermission(MENU_ID, "view"),
+  controller.getLookupLhk,
 );
 router.post(
   "/",
   verifyToken,
   checkPermission(MENU_ID, "insert"),
   controller.create,
+);
+router.post(
+  "/:nomor/retur",
+  verifyToken,
+  checkPermission(MENU_ID, "edit"),
+  controller.createRetur,
 );
 router.get(
   "/:nomor",
