@@ -91,10 +91,11 @@ const perbaruiHeader = async (conn, nomor, tanggal, payload, userKode) => {
   );
   await conn.query(
     `UPDATE tbahan_barcode_hdr
-        SET bar_tanggal = ?, bar_opname = ?, bar_sup_kode = ?, bar_po_manual = ?,
-            bar_tgl_datang = ?, user_modified = ?, date_modified = NOW()
+        SET bar_tanggal = IF(? = 'Y', bar_tanggal, ?), bar_opname = ?, bar_sup_kode = ?,
+            bar_po_manual = ?, bar_tgl_datang = ?, user_modified = ?, date_modified = NOW()
       WHERE bar_nomor = ?`,
     [
+      opn.opname,
       tanggal,
       opn.opname,
       opn.supKode,
@@ -290,7 +291,7 @@ const getBpbOrRetur = async (inputNomor, tanggal) => {
 // ─────────────────────────────────────────────────────────
 const getFormData = async (nomor) => {
   const [[header]] = await db.query(
-    `SELECT h.bar_nomor AS nomor, h.bar_tanggal AS tanggal, h.bar_bpb AS bpbNomor,
+    `SELECT h.bar_nomor AS nomor, DATE_FORMAT(h.bar_tanggal, '%Y-%m-%d') AS tanggal, h.bar_bpb AS bpbNomor,
             h.bar_cab AS cabang, j.bpb_tanggal AS bpbTanggal, j.bpb_po_nomor AS poNomor,
             h.bar_opname AS opname, h.bar_sup_kode AS supKode,
             IFNULL(s.sup_nama, '') AS supNama, h.bar_po_manual AS poManual,
