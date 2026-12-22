@@ -46,6 +46,21 @@ const bulatkanQty = (v) => {
   return n > 0 && hasil === 0 ? 0.01 : hasil;
 };
 
+// Nomor permintaan BARU yang sudah memuat SPK ini
+// (format lama: di header, format baru Spanduk: di detail)
+const cariBaruSpk = async (conn, cabang, spk, nomorSendiri = "") => {
+  const [rows] = await conn.query(
+    `SELECT h.min_nomor
+       FROM tmintabahan_hdr h
+       LEFT JOIN tmintabahan_dtl d ON d.mind_nomor = h.min_nomor
+      WHERE h.min_cab = ? AND h.min_ket LIKE "%BARU%" AND h.min_nomor <> ?
+        AND (h.min_spk_nomor = ? OR d.mind_spk_nomor = ?)
+      LIMIT 1`,
+    [cabang, nomorSendiri, spk, spk],
+  );
+  return rows.length > 0 ? rows[0].min_nomor : null;
+};
+
 // --- HELPER: CEK STATUS PIN 5 ---
 const checkPinStatus = async (nomor, conn) => {
   const qPin = `SELECT pin_urut, pin_acc, pin_dipakai FROM tspk_pin5 WHERE pin_trs="MINTA BAHAN" AND pin_nomor=? ORDER BY pin_urut DESC LIMIT 1`;
@@ -236,13 +251,10 @@ const getSpkDetailsAndMkb = async (
 
   // 6. Validasi CEK BARU
   if (!isEdit && keterangan && keterangan.toUpperCase().includes("BARU")) {
-    const [cekBaru] = await db.query(
-      `SELECT min_nomor FROM tmintabahan_hdr WHERE min_cab = ? AND min_spk_nomor = ? AND min_ket LIKE "%BARU%"`,
-      [cabang, spkNomor],
-    );
-    if (cekBaru.length > 0) {
+    const nomorBaru = await cariBaruSpk(db, cabang, spkNomor);
+    if (nomorBaru) {
       throw new Error(
-        `SPK tsb sudah dibuatkan permintaan baru dengan nomor: ${cekBaru[0].min_nomor}\nAlihkan ke tambahan atau lainnya.`,
+        `SPK tsb sudah dibuatkan permintaan baru dengan nomor: ${nomorBaru}\nAlihkan ke tambahan atau lainnya.`,
       );
     }
   }
@@ -315,15 +327,38 @@ const getMintaBahan = async (nomor) => {
     SELECT 
       h.*, 
       IFNULL(k.mkb_nomor, "") AS mkb_nomor, DATE_FORMAT(k.mkb_tanggal, '%Y-%m-%d') AS mkb_tanggal,
-      IFNULL(s.spk_nama, m.Mspk_nama) AS namaspk, IFNULL(s.spk_jumlah, m.Mspk_jumlah) AS jumlahspk
+      IFNULL(s.spk_nama, m.Mspk_nama) AS namaspk, IFNULL(s.spk_jumlah, m.Mspk_jumlah) AS jumlahspk,
+      IFNULL(hb.Bhn_Name, '') AS bhn_nama, IFNULL(hb.Bhn_satuan, '') AS bhn_satuan,
+      IFNULL(hb.bhn_konstruksi, '') AS bhn_konstruksi, hb.bhn_panjang AS bhn_panjang, hb.bhn_lebar AS bhn_lebar
     FROM tmintabahan_hdr h
     LEFT JOIN tspk s ON s.spk_nomor = h.min_spk_nomor
     LEFT JOIN tmemospk m ON m.mspk_nomor = h.min_spk_nomor
-    LEFT JOIN tmkb_hdr k ON k.mkb_spk_nomor = h.min_spk_nomor
+    LEFT JOIN tmkb_hdr k ON k.mkb_spk_nomor = h.min_spk_nomor AND h.min_spk_nomor <> ''
+    LEFT JOIN tbahan hb ON hb.Bhn_kode = h.min_bhn_kode
     WHERE h.min_nomor = ?
   `;
   const [hdr] = await db.query(queryHdr, [nomor]);
   if (hdr.length === 0) throw new Error("Nomor tsb tidak ditemukan");
+
+  // Spanduk format baru: header = bahan, detail = SPK
+  if (String(hdr[0].min_bhn_kode || "").trim()) {
+    const [dtlSpk] = await db.query(
+      `SELECT d.mind_spk_nomor AS spk, IFNULL(s.spk_nama, m.Mspk_nama) AS namaSpk,
+              d.mind_pcs AS pcs, d.mind_babaran AS babaran,
+              d.mind_jumlah AS jumlah, d.mind_ket AS ket
+         FROM tmintabahan_dtl d
+         LEFT JOIN tspk s ON s.spk_nomor = d.mind_spk_nomor
+         LEFT JOIN tmemospk m ON m.mspk_nomor = d.mind_spk_nomor
+        WHERE d.mind_nomor = ?
+        ORDER BY d.mind_spk_nomor`,
+      [nomor],
+    );
+    const pinBaru = await checkPinStatus(nomor, db);
+    hdr[0].pin_status = pinBaru.status;
+    hdr[0].pin_acc = pinBaru.acc;
+    hdr[0].pin_dipakai = pinBaru.dipakai;
+    return { header: hdr[0], details: dtlSpk };
+  }
 
   const queryDtl = `
     SELECT 
@@ -451,19 +486,103 @@ const kunciDariPemakaianSpk = async (conn, payload, nomorSendiri) => {
   const baris = await ambilPemakaianSpk(conn, payload.spk);
   if (!baris) return false;
 
-  const [dup] = await conn.query(
-    `SELECT min_nomor FROM tmintabahan_hdr
-      WHERE min_cab = ? AND min_spk_nomor = ? AND min_ket LIKE "%BARU%" AND min_nomor <> ?`,
-    [payload.cabang, payload.spk, nomorSendiri || ""],
+  const nomorBaru = await cariBaruSpk(
+    conn,
+    payload.cabang,
+    payload.spk,
+    nomorSendiri,
   );
-  if (dup.length > 0) {
+  if (nomorBaru) {
     throw new Error(
-      `SPK tsb sudah dibuatkan permintaan baru dengan nomor: ${dup[0].min_nomor}\nAlihkan ke tambahan atau lainnya.`,
+      `SPK tsb sudah dibuatkan permintaan baru dengan nomor: ${nomorBaru}\nAlihkan ke tambahan atau lainnya.`,
     );
   }
 
   payload.details = [baris];
   return true;
+};
+
+/**
+ * Spanduk format baru: header = bahan, detail = SPK/MAP (satu bahan, banyak SPK).
+ * Semua dicek di server. Mengembalikan 1 bila ada baris yang qty-nya dikunci
+ * dari pemakaian bahan SPK (min_kunci_spk), selain itu 0.
+ */
+const siapkanFormatBaru = async (conn, payload, nomorSendiri) => {
+  const bahan = String(payload.bahan || "").trim();
+  if (!bahan) throw new Error("Bahan wajib dipilih.");
+  if (!bahan.toUpperCase().startsWith("SB")) {
+    throw new Error(`Bahan ${bahan} bukan bahan spanduk.`);
+  }
+  const [bhn] = await conn.query(
+    `SELECT Bhn_kode FROM tbahan WHERE Bhn_kode = ? LIMIT 1`,
+    [bahan],
+  );
+  if (bhn.length === 0) throw new Error(`Bahan ${bahan} tidak terdaftar.`);
+  payload.bahan = bhn[0].Bhn_kode;
+
+  const ketBaru =
+    String(payload.keterangan || "")
+      .trim()
+      .toUpperCase() === "BARU";
+  const baris = (payload.details || []).filter((d) =>
+    String(d?.spk || "").trim(),
+  );
+  if (baris.length === 0) throw new Error("Isi minimal satu SPK/MAP.");
+
+  const sudah = new Set();
+  let adaKunci = 0;
+  for (const d of baris) {
+    d.spk = String(d.spk).trim();
+    if (sudah.has(d.spk))
+      throw new Error(`SPK ${d.spk} dobel di permintaan ini.`);
+    sudah.add(d.spk);
+
+    // Validasi SPK (divisi 1, pending, CMO) dipakai ulang; isEdit=true karena
+    // cek BARU dobel dilakukan di bawah dengan mengecualikan nomor sendiri.
+    const info = await getSpkDetailsAndMkb(
+      d.spk,
+      payload.cabang,
+      payload.keterangan,
+      true,
+    );
+
+    if (info.terkunci) {
+      const p = info.mkbDetails[0];
+      if (p.kode !== payload.bahan) {
+        throw new Error(
+          `Bahan SPK ${d.spk} adalah ${p.kode}, bukan ${payload.bahan}.\nPermintaan ini khusus bahan ${payload.bahan}.`,
+        );
+      }
+      d.pcs = p.pcs;
+      d.babaran = p.babaran;
+      d.jumlah = p.jumlah;
+      adaKunci = 1;
+    } else {
+      d.pcs = Number(d.pcs) || Number(info.spkInfo.Jumlah) || 0;
+      d.babaran = Number(d.babaran) || 0;
+      d.jumlah = bulatkanQty(d.jumlah);
+      if (!(d.jumlah > 0)) {
+        throw new Error(`Qty SPK ${d.spk} harus lebih dari 0.`);
+      }
+    }
+
+    if (ketBaru) {
+      const nomorBaru = await cariBaruSpk(
+        conn,
+        payload.cabang,
+        d.spk,
+        nomorSendiri,
+      );
+      if (nomorBaru) {
+        throw new Error(
+          `SPK ${d.spk} sudah dibuatkan permintaan baru dengan nomor: ${nomorBaru}\nAlihkan ke tambahan atau lainnya.`,
+        );
+      }
+    }
+  }
+
+  payload.details = baris;
+  return adaKunci;
 };
 
 /**
@@ -492,6 +611,20 @@ const saveMintaBahan = async (payload, user, isEdit = false) => {
       );
     }
 
+    // --- FORMAT DOKUMEN SPANDUK: baru = header bahan + detail SPK ---
+    let formatBaru = false;
+    if (adalahSpanduk(payload.cabang)) {
+      if (isEdit) {
+        const [[fmt]] = await conn.query(
+          `SELECT min_bhn_kode FROM tmintabahan_hdr WHERE min_nomor = ?`,
+          [nomor],
+        );
+        formatBaru = String(fmt?.min_bhn_kode || "").trim() !== "";
+      } else {
+        formatBaru = true;
+      }
+    }
+
     // --- VALIDASI KHUSUS SPANDUK (dikunci di server, bukan hanya di UI) ---
     if (adalahSpanduk(payload.cabang)) {
       const divisi = String(payload.divisi || "")
@@ -502,22 +635,25 @@ const saveMintaBahan = async (payload, user, isEdit = false) => {
       }
       payload.divisi = divisi;
 
-      const [spkRows] = await conn.query(
-        `SELECT Divisi FROM (
-           SELECT spk_nomor AS Nomor, spk_divisi AS Divisi FROM tspk WHERE spk_aktif="Y"
-           UNION ALL
-           SELECT mspk_nomor AS Nomor, mspk_divisi AS Divisi FROM tmemospk
-         ) x WHERE Nomor = ? LIMIT 1`,
-        [payload.spk],
-      );
-      if (spkRows.length === 0 || Number(spkRows[0].Divisi) !== 1) {
-        throw new Error("SPK/MAP tsb bukan divisi Spanduk.");
-      }
-      const bukanSpanduk = (payload.details || []).find(
-        (d) => d.kode && !String(d.kode).toUpperCase().startsWith("SB"),
-      );
-      if (bukanSpanduk) {
-        throw new Error(`Bahan ${bukanSpanduk.kode} bukan bahan spanduk.`);
+      // Format lama saja; format baru dicek di siapkanFormatBaru
+      if (!formatBaru) {
+        const [spkRows] = await conn.query(
+          `SELECT Divisi FROM (
+             SELECT spk_nomor AS Nomor, spk_divisi AS Divisi FROM tspk WHERE spk_aktif="Y"
+             UNION ALL
+             SELECT mspk_nomor AS Nomor, mspk_divisi AS Divisi FROM tmemospk
+           ) x WHERE Nomor = ? LIMIT 1`,
+          [payload.spk],
+        );
+        if (spkRows.length === 0 || Number(spkRows[0].Divisi) !== 1) {
+          throw new Error("SPK/MAP tsb bukan divisi Spanduk.");
+        }
+        const bukanSpanduk = (payload.details || []).find(
+          (d) => d.kode && !String(d.kode).toUpperCase().startsWith("SB"),
+        );
+        if (bukanSpanduk) {
+          throw new Error(`Bahan ${bukanSpanduk.kode} bukan bahan spanduk.`);
+        }
       }
     }
 
@@ -535,7 +671,11 @@ const saveMintaBahan = async (payload, user, isEdit = false) => {
         .trim()
         .toUpperCase() === "BARU";
 
-    if (isEdit) {
+    if (formatBaru) {
+      kunciSpk = await siapkanFormatBaru(conn, payload, isEdit ? nomor : "");
+    }
+
+    if (isEdit && !formatBaru) {
       const [[kunciLama]] = await conn.query(
         `SELECT min_kunci_spk, min_ket, min_spk_nomor
            FROM tmintabahan_hdr WHERE min_nomor = ? FOR UPDATE`,
@@ -559,6 +699,7 @@ const saveMintaBahan = async (payload, user, isEdit = false) => {
     }
 
     if (
+      !formatBaru &&
       !bekukanDetail &&
       !dataLamaBaru &&
       ketBaru &&
@@ -583,16 +724,17 @@ const saveMintaBahan = async (payload, user, isEdit = false) => {
       const qUpdate = `
         UPDATE tmintabahan_hdr SET 
           min_tanggal = ?, min_cab = ?, min_spk_nomor = ?, min_ket = ?, min_divisi = ?,
-          min_kunci_spk = ?,
+          min_bhn_kode = IFNULL(?, min_bhn_kode), min_kunci_spk = ?,
           date_modified = NOW(), user_modified = ?
         WHERE min_nomor = ?
       `;
       await conn.query(qUpdate, [
         payload.tanggal,
         payload.cabang,
-        payload.spk,
+        formatBaru ? "" : payload.spk,
         payload.keterangan,
         payload.divisi,
+        formatBaru ? payload.bahan : null,
         kunciSpk,
         user.kode,
         nomor,
@@ -640,15 +782,16 @@ const saveMintaBahan = async (payload, user, isEdit = false) => {
 
       const qInsert = `
         INSERT INTO tmintabahan_hdr 
-        (min_nomor, min_tanggal, min_cab, min_divisi, min_spk_nomor, min_ket, min_apv, min_apvmgr, min_kunci_spk, date_create, user_create) 
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), ?)
+        (min_nomor, min_tanggal, min_cab, min_divisi, min_spk_nomor, min_bhn_kode, min_ket, min_apv, min_apvmgr, min_kunci_spk, date_create, user_create) 
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), ?)
       `;
       await conn.query(qInsert, [
         nomor,
         payload.tanggal,
         payload.cabang,
         payload.divisi,
-        payload.spk,
+        formatBaru ? "" : payload.spk,
+        formatBaru ? payload.bahan : null,
         payload.keterangan,
         min_apv,
         min_apvmgr,
@@ -658,21 +801,39 @@ const saveMintaBahan = async (payload, user, isEdit = false) => {
     }
 
     // Insert Detail Baru
-    for (const d of bekukanDetail ? [] : payload.details) {
-      if (d.kode && d.nama) {
-        const qDtl = `
-          INSERT INTO tmintabahan_dtl (mind_nomor, mind_bhn_kode, mind_jumlah, mind_pcs, mind_babaran, mind_komponen, mind_ket) 
-          VALUES (?, ?, ROUND(?, 2), ?, ?, ?, ?)
-        `;
-        await conn.query(qDtl, [
-          nomor,
-          d.kode,
-          d.jumlah || 0,
-          d.pcs || 0,
-          d.babaran || 0,
-          d.komponen || "",
-          d.ket || "",
-        ]);
+    if (formatBaru) {
+      for (const d of payload.details) {
+        await conn.query(
+          `INSERT INTO tmintabahan_dtl (mind_nomor, mind_bhn_kode, mind_spk_nomor, mind_jumlah, mind_pcs, mind_babaran, mind_komponen, mind_ket) 
+           VALUES (?, ?, ?, ROUND(?, 2), ?, ?, '', ?)`,
+          [
+            nomor,
+            payload.bahan,
+            d.spk,
+            d.jumlah || 0,
+            d.pcs || 0,
+            d.babaran || 0,
+            d.ket || "",
+          ],
+        );
+      }
+    } else {
+      for (const d of bekukanDetail ? [] : payload.details) {
+        if (d.kode && d.nama) {
+          const qDtl = `
+            INSERT INTO tmintabahan_dtl (mind_nomor, mind_bhn_kode, mind_jumlah, mind_pcs, mind_babaran, mind_komponen, mind_ket) 
+            VALUES (?, ?, ROUND(?, 2), ?, ?, ?, ?)
+          `;
+          await conn.query(qDtl, [
+            nomor,
+            d.kode,
+            d.jumlah || 0,
+            d.pcs || 0,
+            d.babaran || 0,
+            d.komponen || "",
+            d.ket || "",
+          ]);
+        }
       }
     }
 
@@ -695,6 +856,7 @@ const getPrintData = async (nomor) => {
       h.min_cab AS Cabang, 
       h.min_divisi AS Divisi, 
       h.min_spk_nomor AS SpkNomor, 
+      h.min_bhn_kode AS BahanKode,
       IFNULL(s.spk_nama, m.Mspk_nama) AS SpkNama
     FROM tmintabahan_hdr h
     LEFT JOIN tspk s ON s.spk_nomor = h.min_spk_nomor
@@ -703,6 +865,36 @@ const getPrintData = async (nomor) => {
   `;
   const [hdr] = await db.query(queryHdr, [nomor]);
   if (hdr.length === 0) throw new Error("Data tidak ditemukan");
+
+  if (String(hdr[0].BahanKode || "").trim()) {
+    const [[bhn]] = await db.query(
+      `SELECT Bhn_Name AS Nama, IFNULL(bhn_konstruksi, '') AS Konstruksi,
+              bhn_panjang AS Panjang, bhn_lebar AS Lebar, Bhn_satuan AS Satuan
+         FROM tbahan WHERE Bhn_kode = ?`,
+      [hdr[0].BahanKode],
+    );
+    const [dtlSpk] = await db.query(
+      `SELECT d.mind_spk_nomor AS SpkNomor, IFNULL(s.spk_nama, m.Mspk_nama) AS SpkNama,
+              d.mind_pcs AS Pcs, d.mind_jumlah AS Jumlah, d.mind_ket AS Keterangan
+         FROM tmintabahan_dtl d
+         LEFT JOIN tspk s ON s.spk_nomor = d.mind_spk_nomor
+         LEFT JOIN tmemospk m ON m.mspk_nomor = d.mind_spk_nomor
+        WHERE d.mind_nomor = ?
+        ORDER BY d.mind_spk_nomor`,
+      [nomor],
+    );
+    return {
+      header: {
+        ...hdr[0],
+        BahanNama: bhn?.Nama || "",
+        BahanKonstruksi: bhn?.Konstruksi || "",
+        BahanPanjang: bhn?.Panjang ?? null,
+        BahanLebar: bhn?.Lebar ?? null,
+        BahanSatuan: bhn?.Satuan || "",
+      },
+      details: dtlSpk,
+    };
+  }
 
   const queryDtl = `
     SELECT 

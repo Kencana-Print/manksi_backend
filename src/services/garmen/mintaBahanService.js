@@ -55,7 +55,7 @@ const getBrowse = async (startDate, endDate, cabang) => {
   let query = `
     SELECT 
       x.Nomor, x.Tanggal, x.Jam, x.Cab, x.Divisi, v.Divisi AS DivisiSpk, 
-      x.SPK, x.NamaSpk, x.JmlSpk, x.Keterangan, 
+      x.SPK, x.BahanKode, x.NamaSpk, x.JmlSpk, x.Keterangan,
       
       -- ⬅ FIX: Status transaksi asli TIDAK LAGI ditimpa oleh tutup buku.
       -- Realisasi/OPEN-CLOSE murni dari status transaksi sebenarnya.
@@ -84,7 +84,12 @@ const getBrowse = async (startDate, endDate, cabang) => {
       SELECT 
         h.min_nomor AS Nomor, h.min_tanggal AS Tanggal, h.min_divisi AS Divisi,
         DATE_FORMAT(h.date_create, "%H:%i:%s") AS Jam, h.user_create AS Usr, 
-        h.min_cab AS Cab, h.min_spk_nomor AS SPK, 
+        h.min_cab AS Cab,
+        IF(IFNULL(h.min_bhn_kode, '') <> '',
+           IFNULL((SELECT GROUP_CONCAT(d.mind_spk_nomor ORDER BY d.mind_spk_nomor SEPARATOR ', ')
+                     FROM tmintabahan_dtl d WHERE d.mind_nomor = h.min_nomor), ''),
+           h.min_spk_nomor) AS SPK,
+        IFNULL(h.min_bhn_kode, '') AS BahanKode,
         IFNULL(s.spk_divisi, m.mspk_divisi) AS kddiv,
         IFNULL(s.spk_nama, m.Mspk_nama) AS NamaSpk, 
         IFNULL(s.spk_jumlah, m.Mspk_jumlah) AS JmlSpk, 
