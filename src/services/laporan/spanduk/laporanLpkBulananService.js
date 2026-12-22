@@ -43,7 +43,7 @@ const ambilJika = async (daftar, jalankan) =>
 const queryPermintaan = async (awal, akhir, fmt) => {
   const [rows] = await db.query(
     `SELECT DATE_FORMAT(h.min_tanggal, '${fmt}') AS periode,
-            h.min_spk_nomor AS spk,
+            COALESCE(NULLIF(h.min_spk_nomor, ''), d.mind_spk_nomor) AS spk,
             SUM(d.mind_jumlah) AS ambil,
             GROUP_CONCAT(DISTINCT NULLIF(h.min_divisi, '')
                          ORDER BY h.min_divisi SEPARATOR ', ') AS lokasi
@@ -51,7 +51,7 @@ const queryPermintaan = async (awal, akhir, fmt) => {
      JOIN tmintabahan_dtl d ON d.mind_nomor = h.min_nomor
      WHERE h.min_cab = ?
        AND h.min_tanggal >= ? AND h.min_tanggal < DATE_ADD(?, INTERVAL 1 DAY)
-       AND h.min_spk_nomor <> ''
+       AND COALESCE(NULLIF(h.min_spk_nomor, ''), d.mind_spk_nomor, '') <> ''
        AND d.mind_bhn_kode LIKE ?
      GROUP BY periode, spk`,
     [CABANG_SPANDUK, awal, akhir, KODE_KAIN],
@@ -62,19 +62,44 @@ const queryPermintaan = async (awal, akhir, fmt) => {
 // Aktual = Realisasi Permintaan Bahan (tanggal realisasi)
 const queryRealisasi = async (awal, akhir, fmt) => {
   const [rows] = await db.query(
-    `SELECT DATE_FORMAT(h.promin_tanggal, '${fmt}') AS periode,
-            h.promin_spk_nomor AS spk,
-            SUM(d.promind_Jumlah) AS aktual,
-            GROUP_CONCAT(DISTINCT d.promind_bhn_kode) AS kode_bahan
-     FROM tproduksiminta_hdr h
-     JOIN tproduksiminta_dtl d ON d.promind_promin_Nomor = h.promin_nomor
-     WHERE h.promin_aktif = 'Y'
-       AND h.promin_gdg_asal = ?
-       AND h.promin_tanggal >= ? AND h.promin_tanggal < DATE_ADD(?, INTERVAL 1 DAY)
-       AND h.promin_spk_nomor <> ''
-       AND d.promind_bhn_kode LIKE ?
+    `SELECT periode, spk, SUM(jml) AS aktual,
+            GROUP_CONCAT(DISTINCT kode_bahan) AS kode_bahan
+     FROM (
+       SELECT DATE_FORMAT(h.promin_tanggal, '${fmt}') AS periode,
+              h.promin_spk_nomor AS spk,
+              d.promind_Jumlah AS jml,
+              d.promind_bhn_kode AS kode_bahan
+       FROM tproduksiminta_hdr h
+       JOIN tproduksiminta_dtl d ON d.promind_promin_Nomor = h.promin_nomor
+       WHERE h.promin_aktif = 'Y'
+         AND h.promin_gdg_asal = ?
+         AND h.promin_tanggal >= ? AND h.promin_tanggal < DATE_ADD(?, INTERVAL 1 DAY)
+         AND h.promin_spk_nomor <> ''
+         AND d.promind_bhn_kode LIKE ?
+       UNION ALL
+       SELECT DATE_FORMAT(h.promin_tanggal, '${fmt}') AS periode,
+              a.promind3_spk_nomor AS spk,
+              a.promind3_jumlah AS jml,
+              d.promind_bhn_kode AS kode_bahan
+       FROM tproduksiminta_hdr h
+       JOIN tproduksiminta_dtl3 a ON a.promind3_promin_nomor = h.promin_nomor
+       JOIN tproduksiminta_dtl d ON d.promind_promin_Nomor = h.promin_nomor
+       WHERE h.promin_aktif = 'Y'
+         AND h.promin_gdg_asal = ?
+         AND h.promin_tanggal >= ? AND h.promin_tanggal < DATE_ADD(?, INTERVAL 1 DAY)
+         AND d.promind_bhn_kode LIKE ?
+     ) z
      GROUP BY periode, spk`,
-    [GUDANG_BAHAN, awal, akhir, KODE_KAIN],
+    [
+      GUDANG_BAHAN,
+      awal,
+      akhir,
+      KODE_KAIN,
+      GUDANG_BAHAN,
+      awal,
+      akhir,
+      KODE_KAIN,
+    ],
   );
   return rows;
 };

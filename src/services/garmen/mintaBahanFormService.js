@@ -554,12 +554,10 @@ const siapkanFormatBaru = async (conn, payload, nomorSendiri) => {
         );
       }
       d.pcs = p.pcs;
-      d.babaran = p.babaran;
       d.jumlah = p.jumlah;
       adaKunci = 1;
     } else {
       d.pcs = Number(d.pcs) || Number(info.spkInfo.Jumlah) || 0;
-      d.babaran = Number(d.babaran) || 0;
       d.jumlah = bulatkanQty(d.jumlah);
       if (!(d.jumlah > 0)) {
         throw new Error(`Qty SPK ${d.spk} harus lebih dari 0.`);

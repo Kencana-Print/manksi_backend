@@ -144,6 +144,8 @@ const searchSpk = async (
     // Permintaan Bahan Spanduk: SPK divisi 1 yang memakai bahan terpilih
     // (tspk.spk_bhn_kode), ditambah MAP divisi 1. MAP tidak punya bahan,
     // jadi tidak bisa difilter dan tetap tampil (qty MAP diisi manual).
+    // Filter bahan hanya dikirim frontend saat Keterangan = BARU
+    const bahanFilter = String(options?.bahan || "").trim();
     baseQuery = `
       FROM (
         SELECT spk_nomor AS Nomor, spk_nama AS Nama, spk_nama2 AS Nama2,
@@ -152,7 +154,7 @@ const searchSpk = async (
                'SPK' AS Jenis
         FROM tspk
         WHERE spk_aktif = 'Y' AND spk_cmo <> '' AND spk_divisi = 1
-          AND spk_bhn_kode = ?
+          ${bahanFilter ? "AND spk_bhn_kode = ?" : ""}
         UNION ALL
         SELECT mspk_nomor, mspk_nama, mspk_nama2,
                DATE_FORMAT(mspk_tanggal, '%Y-%m-%d'),
@@ -163,7 +165,7 @@ const searchSpk = async (
       ) a
       WHERE 1=1
     `;
-    params.push(String(options?.bahan || "").trim());
+    if (bahanFilter) params.push(bahanFilter);
     if (keyword) {
       whereSearch = ` AND (Nomor LIKE ? OR Nama LIKE ? OR Nama2 LIKE ?)`;
       params.push(`%${keyword}%`, `%${keyword}%`, `%${keyword}%`);

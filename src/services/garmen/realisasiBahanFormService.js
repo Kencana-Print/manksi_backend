@@ -12,6 +12,277 @@ const adalahSpanduk = (cab) =>
       .toUpperCase(),
   );
 
+const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+
+/** Gudang produksi cabang spanduk (tgudangproduksi.gdgp_cab): harus tepat satu yang aktif. */
+const ambilGudangProduksiSpanduk = async (q, cab) => {
+  const [rows] = await q.query(
+    `SELECT gdgp_kode AS kode, gdgp_nama AS nama
+     FROM tgudangproduksi WHERE gdgp_cab = ? AND gdgp_aktif = 0`,
+    [
+      String(cab || "")
+        .trim()
+        .toUpperCase(),
+    ],
+  );
+  if (rows.length !== 1) {
+    throw new Error(
+      rows.length === 0
+        ? `Gudang produksi cabang ${cab} belum ada di master (tgudangproduksi).`
+        : `Gudang produksi aktif cabang ${cab} lebih dari satu, tidak bisa dipilih otomatis.`,
+    );
+  }
+  return rows[0];
+};
+
+/**
+ * Permintaan Spanduk FORMAT BARU: header = bahan (min_bhn_kode terisi),
+ * detail = SPK/MAP (mind_spk_nomor). Satu Realisasi melayani banyak SPK;
+ * jatah tiap SPK/MAP disimpan di tproduksiminta_dtl3.
+ * kecualiRealisasi: realisasi yang diabaikan dari "sudah" (saat edit).
+ * alokasiIni: Map spk -> jumlah milik realisasi yang sedang dibuka.
+ */
+const ambilPemenuhanBaru = async (
+  q,
+  nomorMinta,
+  kecualiRealisasi = "",
+  alokasiIni = new Map(),
+) => {
+  const [mintaRows] = await q.query(
+    `SELECT d.mind_spk_nomor AS spk,
+            SUM(d.mind_jumlah) AS minta,
+            MAX(IFNULL(s.spk_nama, m.mspk_nama)) AS nama,
+            MAX(IFNULL(s.spk_jumlah, m.mspk_jumlah)) AS jumlah_spk
+     FROM tmintabahan_dtl d
+     LEFT JOIN tspk s ON s.spk_nomor = d.mind_spk_nomor
+     LEFT JOIN tmemospk m ON m.mspk_nomor = d.mind_spk_nomor
+     WHERE d.mind_nomor = ? AND IFNULL(d.mind_spk_nomor, '') <> ''
+     GROUP BY d.mind_spk_nomor
+     ORDER BY d.mind_spk_nomor`,
+    [nomorMinta],
+  );
+  const [sudahRows] = await q.query(
+    `SELECT a.promind3_spk_nomor AS spk, SUM(a.promind3_jumlah) AS jml
+     FROM tproduksiminta_dtl3 a
+     INNER JOIN tproduksiminta_hdr h ON h.promin_nomor = a.promind3_promin_nomor
+     WHERE h.promin_minta = ? AND h.promin_aktif = 'Y' AND h.promin_nomor <> ?
+     GROUP BY a.promind3_spk_nomor`,
+    [nomorMinta, kecualiRealisasi],
+  );
+  const sudahPerSpk = new Map(
+    sudahRows.map((r) => [r.spk, Number(r.jml) || 0]),
+  );
+  return mintaRows.map((r) => {
+    const minta = round2(r.minta);
+    const sudah = round2(sudahPerSpk.get(r.spk) || 0);
+    return {
+      spk: r.spk,
+      namaSpk: r.nama || "",
+      jumlahSpk: Number(r.jumlah_spk) || 0,
+      minta,
+      sudah,
+      sisa: round2(Math.max(minta - sudah, 0)),
+      alokasi: round2(alokasiIni.get(r.spk) || 0),
+    };
+  });
+};
+
+/** Info bahan header Permintaan format baru (kode, nama, konstruksi, panjang, lebar, stok). */
+const ambilBahanBaru = async (q, kode) => {
+  const [[b]] = await q.query(
+    `SELECT t.Bhn_kode AS kode, t.Bhn_Name AS nama, t.Bhn_satuan AS satuan,
+            t.bhn_konstruksi AS konstruksi, t.bhn_panjang AS panjang, t.bhn_lebar AS lebar,
+            IFNULL((SELECT SUM(mst_stok_in - mst_stok_out) FROM tmasterstok_bahan
+                    WHERE mst_aktif = 'Y' AND mst_brg_kode = t.Bhn_kode), 0) AS stok
+     FROM tbahan t WHERE t.Bhn_kode = ?`,
+    [kode],
+  );
+  return b
+    ? { ...b, stok: Number(b.stok) || 0 }
+    : {
+        kode,
+        nama: "",
+        satuan: "",
+        konstruksi: "",
+        panjang: null,
+        lebar: null,
+        stok: 0,
+      };
+};
+
+/**
+ * Validasi + susun payload Realisasi Permintaan format baru.
+ * - satu bahan per dokumen: barcode bahan lain ditolak
+ * - jatah per SPK/MAP tidak boleh melebihi sisa permintaannya
+ * - total jatah harus sama dengan total barcode yang discan
+ * Mengubah payload (spk/mkb kosong, detail 1 baris) dan mengembalikan daftar alokasi.
+ */
+const siapkanFormatBaru = async (conn, payload, kodeBahan, nomorSendiri) => {
+  const kode = String(kodeBahan).trim();
+  // Kunci Permintaan: dua Realisasi bersamaan tidak boleh sama-sama lolos cek sisa
+  await conn.query(
+    `SELECT min_nomor FROM tmintabahan_hdr WHERE min_nomor = ? FOR UPDATE`,
+    [payload.noMinta],
+  );
+
+  const barcodes = (payload.barcodes || []).filter((b) => b.barcode && b.kode);
+  if (barcodes.length === 0) throw new Error("Scan minimal satu barcode roll.");
+  const sudahDiscan = new Set();
+  let total = 0;
+  for (const b of barcodes) {
+    if (String(b.kode) !== kode) {
+      throw new Error(
+        `Barcode ${b.barcode} bukan bahan Permintaan (${kode}). Bahan lain diproses lewat Permintaan Bahan tambahan / ganti BS.`,
+      );
+    }
+    if (sudahDiscan.has(b.barcode)) {
+      throw new Error(`Barcode ${b.barcode} discan lebih dari satu kali.`);
+    }
+    sudahDiscan.add(b.barcode);
+    b.jumlah = round2(b.jumlah);
+    if (!(b.jumlah > 0)) {
+      throw new Error(`Jumlah barcode ${b.barcode} harus lebih dari 0.`);
+    }
+    total += b.jumlah;
+  }
+  total = round2(total);
+
+  const pemenuhan = await ambilPemenuhanBaru(
+    conn,
+    payload.noMinta,
+    nomorSendiri,
+  );
+  const peta = new Map(pemenuhan.map((p) => [p.spk, p]));
+  const perSpk = new Map();
+  for (const a of payload.alokasi || []) {
+    const jml = round2(a.jumlah);
+    if (!(jml > 0)) continue;
+    if (!peta.has(a.spk)) {
+      throw new Error(`${a.spk} tidak ada di Permintaan ${payload.noMinta}.`);
+    }
+    perSpk.set(a.spk, round2((perSpk.get(a.spk) || 0) + jml));
+  }
+  let totalAlokasi = 0;
+  const alokasi = [];
+  for (const [spk, jumlah] of perSpk) {
+    const p = peta.get(spk);
+    if (jumlah > p.sisa) {
+      throw new Error(
+        `${spk}: jumlah ${jumlah} melebihi sisa permintaan ${p.sisa}. Kelebihan diproses lewat Permintaan Bahan tambahan / ganti BS.`,
+      );
+    }
+    totalAlokasi += jumlah;
+    alokasi.push({ spk, jumlah });
+  }
+  totalAlokasi = round2(totalAlokasi);
+  if (Math.abs(totalAlokasi - total) > 0.01) {
+    throw new Error(
+      `Total pemenuhan SPK/MAP (${totalAlokasi}) harus sama dengan total barcode yang discan (${total}).`,
+    );
+  }
+
+  const [[bhn]] = await conn.query(
+    `SELECT Bhn_Name FROM tbahan WHERE Bhn_kode = ?`,
+    [kode],
+  );
+  const awal = (payload.details || [])[0] || {};
+  payload.spk = "";
+  payload.mkb = "";
+  payload.jumlah = total;
+  payload.barcodes = barcodes;
+  payload.details = [
+    {
+      kode,
+      kodem: kode,
+      nama: bhn?.Bhn_Name || kode,
+      minta: 0,
+      sudah: 0,
+      netto: total,
+      gross: total,
+      kdsup: awal.kdsup || "",
+      ket: awal.ket || "",
+      relaxpic: awal.relaxpic || "",
+      relaxtgl: awal.relaxtgl || null,
+    },
+  ];
+  return alokasi;
+};
+
+/**
+ * Info Permintaan Spanduk format baru untuk form Realisasi:
+ * info bahan di header + tabel pemenuhan per SPK/MAP.
+ */
+const getPermintaanInfoBaru = async (nomorMinta, currentRealisasi = "") => {
+  const [[h]] = await db.query(
+    `SELECT min_nomor, min_tanggal, min_cab, IFNULL(min_divisi, '') AS min_divisi,
+            IFNULL(min_ket, '') AS min_ket, min_apv, min_close, min_bhn_kode
+     FROM tmintabahan_hdr WHERE min_nomor = ?`,
+    [nomorMinta],
+  );
+  if (!h) throw new Error("No. Permintaan tidak ditemukan.");
+  if (h.min_apv === "TOLAK")
+    throw new Error("No. Permintaan tsb ditolak oleh Divisi Gudang.");
+  if (Number(h.min_close) === 1 && !currentRealisasi) {
+    throw new Error(
+      "No. Permintaan tsb sudah CLOSE (realisasi sudah penuh). Tidak bisa direalisasikan lagi.",
+    );
+  }
+
+  const bahan = await ambilBahanBaru(db, h.min_bhn_kode);
+  const gdgProd = await ambilGudangProduksiSpanduk(db, h.min_cab);
+  const [[gdg]] = await db.query(
+    `SELECT gdg_nama FROM tgudang WHERE gdg_kode = ?`,
+    [GUDANG_BAHAN_SPANDUK],
+  );
+  const pemenuhan = await ambilPemenuhanBaru(db, nomorMinta, currentRealisasi);
+  const minta = round2(pemenuhan.reduce((s, r) => s + r.minta, 0));
+  const sudah = round2(pemenuhan.reduce((s, r) => s + r.sudah, 0));
+
+  return {
+    header: {
+      nomorMinta: h.min_nomor,
+      tanggalMinta: h.min_tanggal,
+      divisi: h.min_divisi,
+      keteranganMinta: h.min_ket,
+      spk: "",
+      namaSpk: "",
+      jumlahSpk: 0,
+      gudangBahanKode: GUDANG_BAHAN_SPANDUK,
+      gudangBahanNama: gdg?.gdg_nama || "",
+      gudangProduksiKode: gdgProd.kode,
+      gudangProduksiNama: gdgProd.nama,
+      spanduk: true,
+      formatBaru: true,
+      bahan,
+    },
+    // Satu baris gabungan agar perhitungan netto di form tetap bisa dipakai
+    details: [
+      {
+        kode: bahan.kode,
+        kodem: bahan.kode,
+        nama: bahan.nama,
+        namam: bahan.nama,
+        satuan: bahan.satuan,
+        satuanm: bahan.satuan,
+        setting: "",
+        stk: bahan.stok,
+        minta,
+        sudah,
+        kurang: round2(Math.max(minta - sudah, 0)),
+        netto: 0,
+        gross: 0,
+        ket: "",
+        kdsup: "",
+        nmsup: "",
+        relaxtgl: "",
+        relaxpic: "",
+        roll: 0,
+      },
+    ],
+    pemenuhan,
+  };
+};
+
 /**
  * Generate Nomor Otomatis (Format: PROG/00001/YYYY)
  */
@@ -55,11 +326,16 @@ const getSudah = async (nomorMinta, kodeBahan, currentNomorRealisasi = "") => {
 const getPermintaanInfo = async (nomorMinta, currentRealisasi = "", user) => {
   // Mode ditentukan cabang Permintaan (dari database), bukan cabang user
   const [[cabRow]] = await db.query(
-    `SELECT min_cab FROM tmintabahan_hdr WHERE min_nomor = ?`,
+    `SELECT min_cab, IFNULL(min_bhn_kode, '') AS min_bhn_kode
+     FROM tmintabahan_hdr WHERE min_nomor = ?`,
     [nomorMinta],
   );
   if (!cabRow) throw new Error("No. Permintaan tidak ditemukan.");
   const spanduk = adalahSpanduk(cabRow.min_cab);
+  // Permintaan Spanduk format baru (header = bahan, detail = SPK/MAP)
+  if (spanduk && String(cabRow.min_bhn_kode).trim() !== "") {
+    return getPermintaanInfoBaru(nomorMinta, currentRealisasi);
+  }
 
   // Gudang bahan: spanduk selalu WH006, selain itu dari session user (login)
   const kodeGudangBahanUser = spanduk
@@ -259,7 +535,9 @@ const getDetailRealisasi = async (nomor) => {
   const [barcodeRows] = await db.query(qDtlBarcode, [nomor]);
 
   const [[mintaHdr]] = await db.query(
-    `SELECT min_cab FROM tmintabahan_hdr WHERE min_nomor = ?`,
+    `SELECT min_cab, IFNULL(min_bhn_kode, '') AS min_bhn_kode,
+            IFNULL(min_divisi, '') AS min_divisi
+     FROM tmintabahan_hdr WHERE min_nomor = ?`,
     [hdrRows[0].promin_minta],
   );
   const [[gdgAsal]] = await db.query(
@@ -267,11 +545,47 @@ const getDetailRealisasi = async (nomor) => {
     [hdrRows[0].promin_gdg_asal],
   );
 
+  const spanduk = adalahSpanduk(mintaHdr?.min_cab);
+  const kodeBahanBaru = String(mintaHdr?.min_bhn_kode || "").trim();
+  if (spanduk && kodeBahanBaru !== "") {
+    const [alokRows] = await db.query(
+      `SELECT promind3_spk_nomor AS spk, promind3_jumlah AS jml
+       FROM tproduksiminta_dtl3 WHERE promind3_promin_nomor = ?`,
+      [nomor],
+    );
+    const alokasi = new Map(alokRows.map((r) => [r.spk, Number(r.jml) || 0]));
+    const pemenuhan = await ambilPemenuhanBaru(
+      db,
+      hdrRows[0].promin_minta,
+      nomor,
+      alokasi,
+    );
+    const totalMinta = round2(pemenuhan.reduce((s, r) => s + r.minta, 0));
+    const [[gdgProd]] = await db.query(
+      `SELECT gdgp_nama FROM tgudangproduksi WHERE gdgp_kode = ?`,
+      [hdrRows[0].promin_gdgp_kode],
+    );
+    return {
+      header: {
+        ...hdrRows[0],
+        gdgp_nama: gdgProd?.gdgp_nama || "",
+        gdg_asal_nama: gdgAsal?.gdg_nama || "",
+        spanduk: true,
+        formatBaru: true,
+        divisi: mintaHdr.min_divisi,
+        bahan: await ambilBahanBaru(db, kodeBahanBaru),
+      },
+      details: dtlRows.map((d) => ({ ...d, minta: totalMinta })),
+      barcodes: barcodeRows,
+      pemenuhan,
+    };
+  }
+
   return {
     header: {
       ...hdrRows[0],
       gdg_asal_nama: gdgAsal?.gdg_nama || "",
-      spanduk: adalahSpanduk(mintaHdr?.min_cab),
+      spanduk,
     },
     details: dtlRows,
     barcodes: barcodeRows,
@@ -418,7 +732,8 @@ const saveData = async (payload, user, isEdit = false) => {
 
     // Cabang Permintaan menentukan mode spanduk atau garmen (dari database)
     const [[mintaRow]] = await conn.query(
-      `SELECT min_cab, min_close FROM tmintabahan_hdr WHERE min_nomor = ?`,
+      `SELECT min_cab, min_close, IFNULL(min_bhn_kode, '') AS min_bhn_kode
+       FROM tmintabahan_hdr WHERE min_nomor = ?`,
       [payload.noMinta],
     );
     if (!mintaRow) throw new Error("No. Permintaan tidak ditemukan.");
@@ -432,6 +747,22 @@ const saveData = async (payload, user, isEdit = false) => {
     if (spanduk) {
       payload.gudangAsal = GUDANG_BAHAN_SPANDUK;
       payload.gudangProduksi = "";
+    }
+    // Format baru: satu bahan per dokumen, jatah per SPK/MAP disimpan di dtl3
+    const formatBaru = spanduk && String(mintaRow.min_bhn_kode).trim() !== "";
+    if (formatBaru) {
+      payload.gudangProduksi = (
+        await ambilGudangProduksiSpanduk(conn, mintaRow.min_cab)
+      ).kode;
+    }
+    let alokasiBaru = [];
+    if (formatBaru) {
+      alokasiBaru = await siapkanFormatBaru(
+        conn,
+        payload,
+        mintaRow.min_bhn_kode,
+        isEdit ? nomor : "",
+      );
     }
     const kodeDipakai = [
       ...(payload.details || []).map((d) => d.kode),
@@ -466,6 +797,10 @@ const saveData = async (payload, user, isEdit = false) => {
     if (isEdit) {
       await conn.query(
         `DELETE FROM tproduksiminta_dtl2 WHERE promind2_promin_nomor=?`,
+        [nomor],
+      );
+      await conn.query(
+        `DELETE FROM tproduksiminta_dtl3 WHERE promind3_promin_nomor=?`,
         [nomor],
       );
       await conn.query(
@@ -544,6 +879,15 @@ const saveData = async (payload, user, isEdit = false) => {
           [nomor, b.barcode, b.kode, b.jumlah],
         );
       }
+    }
+
+    // 2b. Jatah per SPK/MAP (format baru)
+    for (const a of alokasiBaru) {
+      await conn.query(
+        `INSERT INTO tproduksiminta_dtl3 (promind3_promin_nomor, promind3_spk_nomor, promind3_jumlah)
+         VALUES (?, ?, ?)`,
+        [nomor, a.spk, a.jumlah],
+      );
     }
 
     // ── KALAU ADA BEDA BAHAN: tambah baris ke Permintaan Bahan &

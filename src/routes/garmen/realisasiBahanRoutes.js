@@ -28,6 +28,13 @@ router.get(
   controller.getJumlahBelumRealisasi,
 );
 
+router.get(
+  "/:nomor/spk",
+  verifyToken,
+  checkPermission(MENU_ID, "view"),
+  controller.getDetailSpk,
+);
+
 // Rute Dinamis GET (Selalu letakkan di bawah rute GET spesifik)
 router.get(
   "/:nomor",
