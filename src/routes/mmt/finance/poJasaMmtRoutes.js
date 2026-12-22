@@ -44,6 +44,7 @@ router.get("/", can("view"), poCtrl.browse);
 router.post("/save", canSave, ...cabSimpan, poCtrl.save);
 router.post("/submit-pin", can("edit"), cabNomor((r) => r.body?.pin_nomor), poCtrl.submitPin);
 router.post("/pengajuan-hapus", can("delete"), cabNomor((r) => r.body?.nomor), poCtrl.pengajuanHapus);
+router.get("/mitra", can("view"), poCtrl.searchMitra);
 router.get("/export-detail", can("view"), poCtrl.exportDetail);
 router.get("/print/:nomor", can("view"), nomorParam, poCtrl.printData);
 router.get("/check-pin/:nomor", can("view"), nomorParam, poCtrl.checkPin);

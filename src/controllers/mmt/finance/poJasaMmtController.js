@@ -1,4 +1,5 @@
 // backend/src/controllers/mmt/finance/poJasaMmtController.js
+const lookupService = require("../../../services/lookupService");
 const poService = require("../../../services/mmt/finance/poJasaMmtService");
 const tutupBukuService = require("../../../services/tutupBukuService");
 
@@ -239,6 +240,30 @@ const syncSpk = async (req, res) => {
   }
 };
 
+// Pencarian mitra khusus PO Jasa MMT: user cabang P05/MMT boleh melihat nama dan alamat
+// supplier di sini walau tanpa flag lihatSup. Rekening tetap mengikuti aturan bagian.
+// Riwayat transaksi (nominal) sengaja tidak ikut dibuka.
+const searchMitra = async (req, res) => {
+  try {
+    const cab = String(req.user?.cabang || "").trim().toUpperCase();
+    const user =
+      cab === "P05" || cab === "MMT"
+        ? { ...req.user, flags: { ...req.user.flags, lihatSup: 1 } }
+        : req.user;
+    const data = await lookupService.searchSupplier(
+      req.query.q || "",
+      undefined,
+      Number(req.query.page) || 1,
+      Math.min(Number(req.query.limit) || 50, 200),
+      false,
+      user,
+    );
+    res.status(200).json({ success: true, data });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
 module.exports = {
   browse,
   remove,
@@ -255,4 +280,5 @@ module.exports = {
   getById,
   printData,
   syncSpk,
+  searchMitra,
 };
