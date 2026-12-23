@@ -339,6 +339,72 @@ const getMenungguValidasi = async (user) => {
   );
 };
 
+// Status Marker per nomor SPK untuk tab Cutting Planning SPK PPIC (hanya dibaca).
+// Memakai hitungStatus yang sama dengan browse Permintaan Marker.
+// Satu SPK bisa ada di beberapa permintaan: dipakai yang terbaru dan bukan CANCEL.
+const LABEL_STATUS_MARKER = {
+  OPEN: "Open",
+  PROSES: "Sedang Dikerjakan",
+  DONE: "Selesai",
+  CLOSE: "Done",
+  PENDING: "Pending",
+};
+
+const getStatusMarkerBySpk = async (spkList) => {
+  const spks = [
+    ...new Set(
+      (spkList || []).map((s) => String(s || "").trim()).filter(Boolean),
+    ),
+  ];
+  const hasil = {};
+  if (!spks.length) return hasil;
+
+  const [pasangan] = await db.query(
+    `SELECT DISTINCT pm2_pm_nomor AS pm, pm2_spk_nomor AS spk
+       FROM tpermintaan_marker_detail
+      WHERE pm2_spk_nomor IN (?)`,
+    [spks],
+  );
+  if (!pasangan.length) return hasil;
+
+  // Header sudah terurut dari yang terbaru
+  const headers = await ambilHeader(
+    `WHERE h.pm_nomor IN (?)`,
+    [[...new Set(pasangan.map((p) => p.pm))]],
+    `h.pm_tanggal DESC, h.pm_nomor DESC`,
+  );
+  const header = new Map(headers.map((h) => [h.nomor, h]));
+  const urutan = new Map(headers.map((h, i) => [h.nomor, i]));
+
+  const kandidat = pasangan
+    .filter((p) => header.has(p.pm))
+    .sort((a, b) => urutan.get(a.pm) - urutan.get(b.pm));
+  for (const p of kandidat) {
+    const h = header.get(p.pm);
+    if (h.status === "CANCEL") continue;
+    const kunci = String(p.spk).toUpperCase();
+    if (hasil[kunci]) continue;
+    hasil[kunci] = {
+      StatusMarker: LABEL_STATUS_MARKER[h.status] || h.status,
+      MarkerNomor: h.nomor,
+    };
+  }
+  return hasil;
+};
+
+// Tempel ke baris yang punya NomorSPK (pola sama dengan withStatusBahan)
+const withStatusMarker = async (rows) => {
+  const peta = await getStatusMarkerBySpk(rows.map((r) => r.NomorSPK));
+  return rows.map((r) => {
+    const m = peta[String(r.NomorSPK || "").toUpperCase()];
+    return {
+      ...r,
+      StatusMarker: m ? m.StatusMarker : "",
+      MarkerNomor: m ? m.MarkerNomor : "",
+    };
+  });
+};
+
 module.exports = {
   hitungStatus,
   getBrowse,
@@ -347,4 +413,6 @@ module.exports = {
   deleteData,
   getMenungguValidasi,
   getStatusBahan,
+  getStatusMarkerBySpk,
+  withStatusMarker,
 };

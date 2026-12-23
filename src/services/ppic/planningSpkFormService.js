@@ -6,6 +6,10 @@ const {
   withStatusBahan,
 } = require("./statusBahanMkbHelper");
 const { getWipBahanBySpk, withWipBahan } = require("./wipBahanHelper");
+const {
+  getStatusMarkerBySpk,
+  withStatusMarker,
+} = require("../garmen/permintaanMarkerService");
 
 // ─────────────────────────────────────────────
 // Generate nomor: PL/PPIC/00001/2026
@@ -320,7 +324,9 @@ const getFormDetail = async (nomor) => {
     loadDivisi("SEWING"),
   ]);
   const cutting = await withCuttingOutput(
-    await withStatusBahan(await withWipBahan(cuttingRaw)),
+    await withStatusMarker(
+      await withStatusBahan(await withWipBahan(cuttingRaw)),
+    ),
     hdr.pl_tgl1,
     hdr.pl_tgl2,
   );
@@ -399,11 +405,16 @@ const getSpkInfo = async (spkNomor) => {
   if (!rows.length) return null;
   const w = (await getWipBahanBySpk([spkNomor]))[spkNomor];
   const sb = (await getStatusBahanBySpk([spkNomor]))[spkNomor];
+  const sm = (await getStatusMarkerBySpk([spkNomor]))[
+    String(spkNomor).toUpperCase()
+  ];
   return {
     ...rows[0],
     StatusBahan: sb ? sb.StatusBahan : "",
     MkbNomor: sb ? sb.MkbNomor : "",
     EstimasiKedatangan: sb ? sb.EstimasiKedatangan : "",
+    StatusMarker: sm ? sm.StatusMarker : "",
+    MarkerNomor: sm ? sm.MarkerNomor : "",
     WipBahan: w ? w.wip : 0,
     WipQty: w ? w.qty : 0,
     WipSatuan: w ? w.satuan : "",

@@ -531,11 +531,15 @@ const getKapasitasInfo = async (hdr) => {
   };
 };
 
-const getSmvMap = async () => {
+// SMV untuk hitungan kapasitas Komitmen Kirim. Kapasitas hanya dipakai
+// Corporate (divisi 4); divisi 3 (Kaosan) tidak memakai kapasitas.
+const DIVISI_SMV_KAPASITAS = 4;
+const getSmvMap = async (divisi = DIVISI_SMV_KAPASITAS) => {
   const [rows] = await db.query(
     `SELECT smv_jo_kode AS jo, smv_menit AS menit
-     FROM tsmv_jenisorder WHERE smv_cab = ?`,
-    [KAPASITAS_CABANG],
+     FROM tsmv_jenisorder
+     WHERE smv_cab = ? AND smv_divisi = ?`,
+    [KAPASITAS_CABANG, divisi],
   );
   const smv = {};
   for (const r of rows) {

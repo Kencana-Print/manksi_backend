@@ -16,10 +16,24 @@ const BAGIAN_OPERATOR = [
   "PREPARATION",
 ];
 
+// Divisi 4 = Garmen (Corporate), 3 = Retail Kaosan. Kolom kap_divisi;
+// baris lama otomatis divisi 4.
+const DIVISI_VALID = [3, 4];
+const DIVISI_DEFAULT = 4;
+
 const galat = (pesan, status = 400) =>
   Object.assign(new Error(pesan), { status });
 
-const SELECT = `
+const normDivisi = (v) => {
+  if (v === undefined || v === null || String(v).trim() === "") {
+    return DIVISI_DEFAULT;
+  }
+  const n = Number(v);
+  if (!DIVISI_VALID.includes(n)) throw galat("Divisi tidak valid.");
+  return n;
+};
+
+const buatSelect = (divisi) => `
   SELECT kap_id AS Id,
          DATE_FORMAT(kap_tgl1, '%Y-%m-%d') AS TglAwal,
          DATE_FORMAT(kap_tgl2, '%Y-%m-%d') AS TglAkhir,
@@ -29,25 +43,27 @@ const SELECT = `
          user_modified AS UserModified, date_modified AS DateModified,
          (SELECT GROUP_CONCAT(p.pjw_nomor ORDER BY p.pjw_tgl1 SEPARATOR ',')
             FROM tpenjadwalan_ppic_hdr p
-           WHERE p.pjw_cab = '${CABANG}' AND p.pjw_divisi = 4
+           WHERE p.pjw_cab = '${CABANG}' AND p.pjw_divisi = ${divisi}
             AND p.pjw_tgl1 BETWEEN kap_tgl1 AND kap_tgl2) AS NomorKK
   FROM tkapasitas_mingguan`;
 
-const getList = async ({ startDate, endDate } = {}) => {
-  let where = "WHERE kap_cab = ?";
-  const params = [CABANG];
+const getList = async ({ startDate, endDate, divisi: divisiParam } = {}) => {
+  const divisi = normDivisi(divisiParam);
+  let where = "WHERE kap_cab = ? AND kap_divisi = ?";
+  const params = [CABANG, divisi];
   if (startDate && endDate) {
     where += " AND kap_tgl2 >= ? AND kap_tgl1 <= ?";
     params.push(startDate, endDate);
   }
   const [rows] = await db.query(
-    `${SELECT} ${where} ORDER BY kap_tgl1 DESC`,
+    `${buatSelect(divisi)} ${where} ORDER BY kap_tgl1 DESC`,
     params,
   );
   return rows;
 };
 
-const getOptions = async () => {
+const getOptions = async (divisiParam) => {
+  const divisi = normDivisi(divisiParam);
   const [line] = await db.query(
     `SELECT kar_bagian AS Bagian, COUNT(*) AS Operator
      FROM hrd2.tkaryawan
@@ -62,11 +78,16 @@ const getOptions = async () => {
             DATE_FORMAT(pjw_tgl1, '%Y-%m-%d') AS TglAwal,
             DATE_FORMAT(pjw_tgl2, '%Y-%m-%d') AS TglAkhir
      FROM tpenjadwalan_ppic_hdr
-     WHERE pjw_cab = ? AND pjw_divisi = 4 AND pjw_close = 'N'
+     WHERE pjw_cab = ? AND pjw_divisi = ? AND pjw_close = 'N'
      ORDER BY pjw_tgl1`,
-    [CABANG],
+    [CABANG, divisi],
   );
-  return { line, periode, lineDefault: BAGIAN_OPERATOR };
+  // Pilihan line awal hanya untuk Garmen; Kaosan dipilih manual.
+  return {
+    line,
+    periode,
+    lineDefault: divisi === 4 ? BAGIAN_OPERATOR : [],
+  };
 };
 
 // Nilai awal dialog Tambah: jumlah operator aktif di HRD saat ini
@@ -80,7 +101,7 @@ const getDefault = async () => {
   };
 };
 
-const validasi = async (p, id = 0) => {
+const validasi = async (p, divisi, id = 0) => {
   const tgl1 = String(p?.tglAwal || "");
   const tgl2 = String(p?.tglAkhir || "");
   const pola = /^\d{4}-\d{2}-\d{2}$/;
@@ -101,9 +122,10 @@ const validasi = async (p, id = 0) => {
 
   const [bentrok] = await db.query(
     `SELECT 1 FROM tkapasitas_mingguan
-     WHERE kap_cab = ? AND kap_id <> ? AND kap_tgl1 <= ? AND kap_tgl2 >= ?
+     WHERE kap_cab = ? AND kap_divisi = ? AND kap_id <> ?
+       AND kap_tgl1 <= ? AND kap_tgl2 >= ?
      LIMIT 1`,
-    [CABANG, id, tgl2, tgl1],
+    [CABANG, divisi, id, tgl2, tgl1],
   );
   if (bentrok.length) throw galat("Periode bertabrakan dengan data lain.");
 
@@ -115,50 +137,55 @@ const validasi = async (p, id = 0) => {
   return [tgl1, tgl2, hari, jam, operator, line, ket];
 };
 
-const create = async (payload, user) => {
-  const nilai = await validasi(payload);
+const create = async (payload, user, divisiParam) => {
+  const divisi = normDivisi(divisiParam);
+  const nilai = await validasi(payload, divisi);
   await db.query(
     `INSERT INTO tkapasitas_mingguan
-       (kap_cab, kap_tgl1, kap_tgl2, kap_hari, kap_jam, kap_operator, kap_line,
-        kap_ket, user_create, date_create)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
-    [CABANG, ...nilai, user.kode],
+       (kap_cab, kap_divisi, kap_tgl1, kap_tgl2, kap_hari, kap_jam, kap_operator,
+        kap_line, kap_ket, user_create, date_create)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
+    [CABANG, divisi, ...nilai, user.kode],
   );
   return true;
 };
 
-const update = async (id, payload, user) => {
-  const nilai = await validasi(payload, Number(id));
+const update = async (id, payload, user, divisiParam) => {
+  const divisi = normDivisi(divisiParam);
+  const nilai = await validasi(payload, divisi, Number(id));
   const [res] = await db.query(
     `UPDATE tkapasitas_mingguan
      SET kap_tgl1 = ?, kap_tgl2 = ?, kap_hari = ?, kap_jam = ?,
          kap_operator = ?, kap_line = ?, kap_ket = ?, user_modified = ?, date_modified = NOW()
-     WHERE kap_id = ? AND kap_cab = ?`,
-    [...nilai, user.kode, id, CABANG],
+     WHERE kap_id = ? AND kap_cab = ? AND kap_divisi = ?`,
+    [...nilai, user.kode, id, CABANG, divisi],
   );
   if (res.affectedRows === 0) throw galat("Data tidak ditemukan.", 404);
   return true;
 };
 
-const remove = async (id) => {
+const remove = async (id, divisiParam) => {
   const [res] = await db.query(
-    `DELETE FROM tkapasitas_mingguan WHERE kap_id = ? AND kap_cab = ?`,
-    [id, CABANG],
+    `DELETE FROM tkapasitas_mingguan
+     WHERE kap_id = ? AND kap_cab = ? AND kap_divisi = ?`,
+    [id, CABANG, normDivisi(divisiParam)],
   );
   if (res.affectedRows === 0) throw galat("Data tidak ditemukan.", 404);
   return true;
 };
 
 // Dipakai Komitmen Kirim: baris master yang mencakup tanggal awal periode
-const getPencariKapasitas = async () => {
-  const daftar = await getList();
+const getPencariKapasitas = async (divisi = DIVISI_DEFAULT) => {
+  const daftar = await getList({ divisi });
   const def = await getDefault();
-  const standar = def.operator > 0 && {
-    Hari: def.hari,
-    Jam: def.jam,
-    Operator: def.operator,
-    KapasitasMenit: def.hari * def.jam * def.operator * 60,
-  };
+  // Kapasitas standar dari HRD hanya untuk Garmen.
+  const standar = divisi === DIVISI_DEFAULT &&
+    def.operator > 0 && {
+      Hari: def.hari,
+      Jam: def.jam,
+      Operator: def.operator,
+      KapasitasMenit: def.hari * def.jam * def.operator * 60,
+    };
   return (tanggal) =>
     daftar.find((k) => k.TglAwal <= tanggal && tanggal <= k.TglAkhir) ||
     standar ||

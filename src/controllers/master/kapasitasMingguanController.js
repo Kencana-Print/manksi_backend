@@ -21,8 +21,12 @@ const jalankan = (fn) => async (req, res) => {
 module.exports = {
   getList: jalankan((req) => service.getList(req.query)),
   getDefault: jalankan(() => service.getDefault()),
-  getOptions: jalankan(() => service.getOptions()),
-  create: jalankan((req) => service.create(req.body, req.user)),
-  update: jalankan((req) => service.update(req.params.id, req.body, req.user)),
-  remove: jalankan((req) => service.remove(req.params.id)),
+  getOptions: jalankan((req) => service.getOptions(req.query.divisi)),
+  create: jalankan((req) =>
+    service.create(req.body, req.user, req.query.divisi),
+  ),
+  update: jalankan((req) =>
+    service.update(req.params.id, req.body, req.user, req.query.divisi),
+  ),
+  remove: jalankan((req) => service.remove(req.params.id, req.query.divisi)),
 };

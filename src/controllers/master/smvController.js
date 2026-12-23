@@ -18,13 +18,19 @@ const jalankan = (fn) => async (req, res) => {
   }
 };
 
-const getList = jalankan(() => smvService.getList());
-const getJenisOrderOptions = jalankan(() => smvService.getJenisOrderOptions());
-
-const create = jalankan((req) => smvService.create(req.body, req.user));
-const update = jalankan((req) =>
-  smvService.update(req.params.kode, req.body, req.user),
+const getList = jalankan((req) => smvService.getList(req.query.divisi));
+const getJenisOrderOptions = jalankan((req) =>
+  smvService.getJenisOrderOptions(req.query.divisi),
 );
-const remove = jalankan((req) => smvService.remove(req.params.kode));
+
+const create = jalankan((req) =>
+  smvService.create(req.body, req.user, req.query.divisi),
+);
+const update = jalankan((req) =>
+  smvService.update(req.params.kode, req.body, req.user, req.query.divisi),
+);
+const remove = jalankan((req) =>
+  smvService.remove(req.params.kode, req.query.divisi),
+);
 
 module.exports = { getList, getJenisOrderOptions, create, update, remove };

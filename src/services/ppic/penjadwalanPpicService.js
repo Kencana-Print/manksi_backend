@@ -199,6 +199,115 @@ const tambahkanKolomDc = async (rows, hari) => {
   return pareto;
 };
 
+// Kapasitas minggu Kaosan (master kapasitas divisi 3) dan beban gabungan
+// Retail + DC. Beban = rencana x SMV Kaosan: baris aktif yang sudah punya
+// tanggal planning + baris yang di-reschedule keluar (snapshot kes_rencana,
+// beku). Baris tanpa SMV tidak dihitung (dilaporkan di tanpaSmvPcs).
+// Gagal tidak boleh menggagalkan browse.
+const hitungKapasitasKaosan = async (periode) => {
+  const hasil = {};
+  if (!periode.length) return hasil;
+  try {
+    // require di dalam fungsi untuk menghindari circular import antar service
+    const {
+      getPencariKapasitas,
+    } = require("../master/kapasitasMingguanService");
+    const cari = await getPencariKapasitas(KAOSAN_DIVISI);
+
+    const [smvRows] = await db.query(
+      `SELECT smv_jo_kode AS jo, smv_menit AS menit
+       FROM tsmv_jenisorder
+       WHERE smv_cab = ? AND smv_divisi = ?`,
+      [KAOSAN_CAB, KAOSAN_DIVISI],
+    );
+    const smv = {};
+    for (const r of smvRows) {
+      smv[String(r.jo).toUpperCase()] =
+        r.menit === null ? null : Number(r.menit);
+    }
+
+    const nomorList = periode.map((p) => p.nomor);
+    const [aktif] = await db.query(
+      `SELECT d.pjwd_pjw_nomor AS nomor,
+              UPPER(COALESCE(so.so_jo_kode, spkl.spk_jo_kode)) AS jo,
+              SUM(d.pjwd_rencana) AS rencana
+       FROM tpenjadwalan_ppic_dtl d
+       LEFT JOIN tsalesorder so ON so.so_nomor = d.pjwd_so_nomor
+       LEFT JOIN tspk spkl
+         ON so.so_nomor IS NULL
+         AND spkl.spk_nomor = CONVERT(d.pjwd_so_nomor USING latin1)
+       WHERE d.pjwd_pjw_nomor IN (?)
+         AND d.pjwd_tipe <> 'MAP' AND d.pjwd_so_nomor IS NOT NULL
+         AND COALESCE(d.pjwd_tgl_planning, d.pjwd_tgl_kesepakatan) IS NOT NULL
+         AND (
+           (so.so_nomor IS NOT NULL AND ${sqlCmoApproved("so", "so")})
+           OR (so.so_nomor IS NULL AND spkl.spk_nomor IS NOT NULL AND ${sqlCmoApproved("spkl", "spk")})
+         )
+       GROUP BY d.pjwd_pjw_nomor, jo`,
+      [nomorList],
+    );
+    const [keluar] = await db.query(
+      `SELECT l.kes_header_asal AS nomor,
+              UPPER(COALESCE(so.so_jo_kode, spkl.spk_jo_kode)) AS jo,
+              SUM(COALESCE(l.kes_rencana, 0)) AS rencana
+       FROM tpenjadwalan_ppic_kes_log l
+       INNER JOIN (
+         SELECT MAX(l2.kes_id) AS max_id
+         FROM tpenjadwalan_ppic_kes_log l2
+         WHERE l2.kes_jenis IN ('RESCHEDULE', 'UBAH_RESCHEDULE')
+           AND l2.kes_header_asal IS NOT NULL
+           AND l2.kes_header_tujuan IS NOT NULL
+           AND l2.kes_header_asal <> l2.kes_header_tujuan
+         GROUP BY l2.kes_header_asal, l2.kes_so_nomor
+       ) latest ON latest.max_id = l.kes_id
+       INNER JOIN tpenjadwalan_ppic_dtl d ON d.pjwd_id = l.kes_pjwd_id
+       LEFT JOIN tsalesorder so ON so.so_nomor = d.pjwd_so_nomor
+       LEFT JOIN tspk spkl
+         ON so.so_nomor IS NULL
+         AND spkl.spk_nomor = CONVERT(d.pjwd_so_nomor USING latin1)
+       WHERE l.kes_header_asal IN (?)
+         AND l.kes_header_asal <> d.pjwd_pjw_nomor
+         AND d.pjwd_tipe <> 'MAP' AND d.pjwd_so_nomor IS NOT NULL
+         AND (
+           (so.so_nomor IS NOT NULL AND ${sqlCmoApproved("so", "so")})
+           OR (so.so_nomor IS NULL AND spkl.spk_nomor IS NOT NULL AND ${sqlCmoApproved("spkl", "spk")})
+         )
+       GROUP BY l.kes_header_asal, jo`,
+      [nomorList],
+    );
+
+    const beban = {};
+    for (const n of nomorList) beban[n] = { menit: 0, tanpaSmv: 0 };
+    for (const r of [...aktif, ...keluar]) {
+      if (!beban[r.nomor]) continue;
+      const pcs = Number(r.rencana) || 0;
+      const menit = r.jo ? smv[r.jo] : null;
+      if (menit === null || menit === undefined) beban[r.nomor].tanpaSmv += pcs;
+      else beban[r.nomor].menit += pcs * menit;
+    }
+
+    for (const p of periode) {
+      const k = cari(p.tgl1);
+      const kapasitas = k ? Number(k.KapasitasMenit) : 0;
+      const b = beban[p.nomor];
+      // SMV kosong semua -> persen tidak bermakna (bukan 0%)
+      const adaSmv = b.menit > 0 || b.tanpaSmv === 0;
+      hasil[p.nomor] = {
+        kapasitasMenit: kapasitas > 0 ? kapasitas : null,
+        bebanMenit: Math.round(b.menit * 100) / 100,
+        persen:
+          kapasitas > 0 && adaSmv
+            ? Math.round((b.menit / kapasitas) * 1000) / 10
+            : null,
+        tanpaSmvPcs: b.tanpaSmv,
+      };
+    }
+  } catch (e) {
+    console.error("Kapasitas Komitmen Kirim Kaosan gagal:", e.message);
+  }
+  return hasil;
+};
+
 const getKaosanBrowse = async ({
   tab = "DC",
   sub = "SEMUA",
@@ -681,6 +790,39 @@ const getKaosanBrowse = async ({
     const l = Number(limit);
     groups = p > 0 && l > 0 ? semuaGroup.slice((p - 1) * l, p * l) : semuaGroup;
     hasil = groups.flatMap((g) => g.Items);
+
+    // Kapasitas per minggu (gabungan Retail + DC); hanya grup yang dikembalikan
+    const kap = await hitungKapasitasKaosan(
+      groups.map((g) => ({ nomor: g.PjwNomor, tgl1: g.PjwTgl1 })),
+    );
+    for (const g of groups) {
+      const k = kap[g.PjwNomor];
+      g.KapasitasMenit = k?.kapasitasMenit ?? null;
+      g.BebanMenit = k?.bebanMenit ?? null;
+      g.KapasitasPersen = k?.persen ?? null;
+      g.KapasitasTanpaSmv = k?.tanpaSmvPcs ?? 0;
+    }
+  }
+
+  // Status Bahan (Realisasi > Permintaan > MKB), sama dengan Komitmen Kirim
+  // Garmen. Hanya baris yang dikembalikan; baris DI_RESCHEDULE (snapshot
+  // beku) dikosongkan. Gagal tidak boleh menggagalkan browse.
+  try {
+    const refs = [
+      ...new Set(
+        hasil
+          .filter((r) => !r.IsRescheduleKeluar && r.Nomor)
+          .map((r) => r.Nomor),
+      ),
+    ];
+    const sb = await getStatusBahanByRef(refs);
+    for (const r of hasil) {
+      const x = r.IsRescheduleKeluar ? null : sb[r.Nomor];
+      r.StatusBahan = x?.StatusBahan || "";
+      r.EstimasiKedatangan = x?.EstimasiKedatangan || "";
+    }
+  } catch (e) {
+    console.error("Status Bahan Komitmen Kirim Kaosan gagal:", e.message);
   }
 
   const pareto = isRetail ? [] : await tambahkanKolomDc(hasil, hari);

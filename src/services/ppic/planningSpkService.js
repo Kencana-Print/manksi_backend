@@ -3,6 +3,7 @@ const db = require("../../config/database");
 const { enrichSewing } = require("./planningSpkFormService");
 const { withWipBahan } = require("./wipBahanHelper");
 const { withStatusBahan } = require("./statusBahanMkbHelper");
+const { withStatusMarker } = require("../garmen/permintaanMarkerService");
 const { withCuttingOutput } = require("./cuttingOutputHelper");
 
 // ─────────────────────────────────────────────
@@ -148,7 +149,9 @@ const getDetail = async (nomor) => {
   );
   const cutting = hdrTgl
     ? await withCuttingOutput(
-        await withStatusBahan(await withWipBahan(cuttingRaw)),
+        await withStatusMarker(
+          await withStatusBahan(await withWipBahan(cuttingRaw)),
+        ),
         hdrTgl.tgl1,
         hdrTgl.tgl2,
         "LineKelompok",
