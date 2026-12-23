@@ -31,9 +31,9 @@ const bolehDitarikSebelumPpic = (hdr) =>
 const siapkanBahanSpanduk = async (conn, data, lama) => {
   if (!isSpanduk(data.divisi)) return { brgKode: null };
   const brgKode = String(data.brgKode ?? "").trim();
-  if (!brgKode) {
-    throw new Error("Kebutuhan bahan wajib dipilih untuk Divisi Spanduk.");
-  }
+  // Opsional: Marketing cukup isi Ket. Bahan. Bahan master dipilih
+  // PPIC/Produksi Spanduk saat konfirmasi (menu 1325).
+  if (!brgKode) return { brgKode: null };
   const tidakBerubah = lama && String(lama.pro_brg_kode ?? "") === brgKode;
   if (!tidakBerubah) {
     const [[ada]] = await conn.query(
@@ -353,7 +353,7 @@ const save = async (data, userKode, isNewMode) => {
         : data.finishing || "";
 
       // Konfirmasi bahan Spanduk hanya dipertahankan kalau bahan sama
-      const berubah = (lama.pro_brg_kode ?? null) !== brgKode;
+      const berubah = (lama.pro_brg_kode || null) !== brgKode;
       const pertahankan = brgKode !== null && !berubah ? 1 : 0;
 
       await conn.query(
@@ -1076,6 +1076,7 @@ const searchPraOrder = async (keyword = "", page = 1, limit = 20) => {
 };
 
 module.exports = {
+  SQL_BAHAN_SPANDUK,
   getInitGrids,
   getById,
   save,

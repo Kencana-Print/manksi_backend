@@ -83,6 +83,7 @@ const confirmStatusBahanSpanduk = async (req, res) => {
       req.user.bagian,
       req.body.estDatang,
       req.user.cabang,
+      req.body.brgKode,
     );
     res.json({ success: true, message: "Status bahan berhasil diperbarui." });
   } catch (e) {

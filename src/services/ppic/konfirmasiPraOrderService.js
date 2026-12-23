@@ -265,6 +265,7 @@ const confirmStatusBahanSpanduk = async (
   bagian,
   estDatang,
   cabang,
+  brgKodePilih,
 ) => {
   if (!["READY", "TIDAK READY"].includes(status)) {
     throw new Error("Status bahan tidak valid.");
@@ -289,18 +290,34 @@ const confirmStatusBahanSpanduk = async (
   }
   assertBagianDivisi(hdr.pro_divisi, bagian, userKode);
   assertDivisiCabang(hdr.pro_divisi, { kode: userKode, bagian, cabang });
-  if (!hdr.pro_brg_kode) {
-    throw new Error("Pra Order ini belum memiliki bahan.");
-  }
   if (hdr.pro_mh_nomor) {
     throw new Error("Pra Order sudah dikonversi ke Minta Harga.");
   }
+  // Marketing boleh mengosongkan Kebutuhan Bahan. Bila kosong, konfirmator
+  // memilih bahan master di sini; bila sudah terisi, pilihan Marketing
+  // dipertahankan.
+  let brgKode = hdr.pro_brg_kode || null;
+  if (!brgKode) {
+    brgKode = String(brgKodePilih ?? "").trim();
+    if (!brgKode) {
+      throw new Error(
+        "Pilih bahan master dulu sebelum konfirmasi status bahan.",
+      );
+    }
+    const [[ada]] = await db.query(
+      `SELECT 1 AS ok FROM tbahan
+       WHERE Bhn_kode = ? AND ${praOrderFormService.SQL_BAHAN_SPANDUK}`,
+      [brgKode],
+    );
+    if (!ada) throw new Error("Bahan tidak valid untuk Divisi Spanduk.");
+  }
   await db.query(
     `UPDATE tpraorder_hdr
-     SET pro_bahan_status = ?, pro_bahan_est_datang = ?,
+     SET pro_brg_kode = IFNULL(NULLIF(pro_brg_kode, ''), ?),
+         pro_bahan_status = ?, pro_bahan_est_datang = ?,
          pro_bahan_user = ?, pro_bahan_tgl = NOW()
      WHERE pro_nomor = ?`,
-    [status, est, userKode, nomor],
+    [brgKode, status, est, userKode, nomor],
   );
   return true;
 };
