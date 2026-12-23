@@ -12,19 +12,49 @@ const DIVISI_TANPA_KONFIRMASI = ["MMT"];
 // Bagian yang boleh konfirmasi semua divisi (Sanggup / Ready), selain ADMIN
 const BAGIAN_BEBAS_KONFIRMASI = ["AUDIT", "EDP", "DIREKSI"];
 
-const assertBagianDivisi = (divisi, bagian, userKode) => {
+// TAMBAHAN di atas aturan bagian lama: role RBAC (trbac_user_role) yang boleh
+// konfirmasi. user_bagian di tuser tidak selalu mengikuti posisi/jabatan
+// terbaru, sedangkan role di trbac disinkron dari HRD. Syarat lama tetap
+// berlaku; lolos bila salah satunya terpenuhi.
+const ROLE_KONFIRMASI_PPIC = [
+  "PPIC_SPV_PPIC",
+  "PPIC_STF_PPIC",
+  "PRD_MGR_PRODUKSI",
+];
+const ROLE_KONFIRMASI_SPANDUK = ["PRD3_SPV_FINISHING_QC_DAN_GUDANG"];
+
+const punyaRoleKonfirmasi = async (userKode, cabang, daftarRole) => {
+  const cab = String(cabang || "").trim() || "HO-";
+  const [rows] = await db.query(
+    `SELECT 1
+     FROM trbac_user_role ur
+     JOIN trbac_role r ON r.role_kode = ur.ur_role_kode AND r.role_aktif = 1
+     WHERE ur.ur_user_kode = ?
+       AND ur.ur_role_kode IN (?)
+       AND (ur.ur_cabang = '*' OR ur.ur_cabang = ?)
+       AND (ur.ur_berlaku_dari IS NULL OR ur.ur_berlaku_dari <= CURDATE())
+       AND (ur.ur_berlaku_sampai IS NULL OR ur.ur_berlaku_sampai >= CURDATE())
+     LIMIT 1`,
+    [userKode, daftarRole, cab],
+  );
+  return rows.length > 0;
+};
+
+const assertBagianDivisi = async (divisi, bagian, userKode, cabang) => {
   if (String(userKode || "").toUpperCase() === "ADMIN") return;
   const b = String(bagian || "").toUpperCase();
   if (BAGIAN_BEBAS_KONFIRMASI.includes(b)) return;
-  if (Number(divisi) === 1) {
-    if (b !== "PRODUKSI") {
-      throw new Error(
-        "Pra Order Spanduk hanya bisa dikonfirmasi oleh bagian PRODUKSI.",
-      );
-    }
-  } else if (b !== "PPIC") {
-    throw new Error("Pra Order ini hanya bisa dikonfirmasi oleh bagian PPIC.");
-  }
+  const spanduk = Number(divisi) === 1;
+  // syarat lama: bagian di tuser
+  if (spanduk ? b === "PRODUKSI" : b === "PPIC") return;
+  // tambahan: role di trbac
+  const daftarRole = spanduk ? ROLE_KONFIRMASI_SPANDUK : ROLE_KONFIRMASI_PPIC;
+  if (await punyaRoleKonfirmasi(userKode, cabang, daftarRole)) return;
+  throw new Error(
+    spanduk
+      ? "Pra Order Spanduk hanya bisa dikonfirmasi oleh bagian PRODUKSI."
+      : "Pra Order ini hanya bisa dikonfirmasi oleh bagian PPIC.",
+  );
 };
 
 // Cabang -> divisi yang boleh dilihat/dikonfirmasi. Cabang di luar peta ini
@@ -190,7 +220,7 @@ const confirmKesanggupan = async (
     [nomor],
   );
   if (!hdr) throw new Error("Pra Order tidak ditemukan.");
-  assertBagianDivisi(hdr.pro_divisi, bagian, userKode);
+  await assertBagianDivisi(hdr.pro_divisi, bagian, userKode, cabang);
   assertDivisiCabang(hdr.pro_divisi, { kode: userKode, bagian, cabang });
   if (
     status === "SANGGUP" &&
@@ -288,7 +318,7 @@ const confirmStatusBahanSpanduk = async (
   if (Number(hdr.pro_divisi) !== 1) {
     throw new Error("Konfirmasi bahan ini hanya untuk divisi Spanduk.");
   }
-  assertBagianDivisi(hdr.pro_divisi, bagian, userKode);
+  await assertBagianDivisi(hdr.pro_divisi, bagian, userKode, cabang);
   assertDivisiCabang(hdr.pro_divisi, { kode: userKode, bagian, cabang });
   if (hdr.pro_mh_nomor) {
     throw new Error("Pra Order sudah dikonversi ke Minta Harga.");
