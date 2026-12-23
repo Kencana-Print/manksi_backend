@@ -1,7 +1,47 @@
 const db = require("../../../config/database");
+const { tipeAkses } = require("../../master/bahanService");
 
 // Data sebelum tanggal ini diabaikan (Permintaan Bahan dan PO)
 const DATA_MULAI = "2026-01-01";
+
+const galat = (pesan, status) => Object.assign(new Error(pesan), { status });
+
+// Ekspresi jenis bahan; sama dengan kolom Tipe di browse Master Bahan
+const JENIS_SQL = `COALESCE(NULLIF(b.bhn_divisi, ''), IF(LEFT(b.Bhn_kode, 2) = 'SB', 'SPANDUK', 'GARMEN'))`;
+
+// Cakupan jenis bahan: bagian GUDANG melihat semua; selain itu mengikuti cabang
+// seperti Master Bahan (P02 Spanduk, P01/P04 Garmen, lainnya termasuk HO semua).
+const aksesJenis = (user) =>
+  String(user?.bagian || "")
+    .toUpperCase()
+    .includes("GUDANG")
+    ? "SEMUA"
+    : tipeAkses(user?.cabang);
+
+// Semua endpoint yang menerima kode bahan wajib lewat sini, bukan hanya browse.
+const pastikanKodeBoleh = async (user, kodeList) => {
+  const akses = aksesJenis(user);
+  if (akses === "SEMUA") return;
+  const kodes = [
+    ...new Set(
+      (kodeList || []).map((k) => String(k ?? "").trim()).filter(Boolean),
+    ),
+  ];
+  if (kodes.length === 0) return;
+  const [rows] = await db.query(
+    `SELECT b.Bhn_kode AS kode, ${JENIS_SQL} AS jenis FROM tbahan b WHERE b.Bhn_kode IN (?)`,
+    [kodes],
+  );
+  const jenisKode = new Map(rows.map((r) => [r.kode, r.jenis]));
+  const dilarang = kodes.filter(
+    (k) =>
+      (jenisKode.get(k) ??
+        (k.toUpperCase().startsWith("SB") ? "SPANDUK" : "GARMEN")) !== akses,
+  );
+  if (dilarang.length > 0) {
+    throw galat("Bahan ini di luar cakupan cabang Anda.", 403);
+  }
+};
 
 // Kekurangan realisasi per baris Permintaan Bahan. Meniru "kurang" di form
 // Realisasi dan logika min_close: realisasi dihitung per bahan yang diminta
@@ -47,14 +87,19 @@ const sqlPermintaanKurang = (perKode = false) => `
 `;
 
 // --- 1. GET BROWSE HEADER (Master Stok Bahan) ---
-const getBrowse = async (query) => {
+const getBrowse = async (query, user) => {
   const { endDate, tampilkanKosong, jenis } = query;
   const dEnd = endDate || new Date().toISOString().substring(0, 10);
   const isTampilkanKosong = tampilkanKosong === "true";
+  // User yang dibatasi dipaksa ke jenisnya; pilihan filter dari klien diabaikan
+  const akses = aksesJenis(user);
   const jenisUpper = String(jenis || "").toUpperCase();
-  const jenisBahan = ["GARMEN", "SPANDUK"].includes(jenisUpper)
-    ? jenisUpper
-    : "";
+  const jenisBahan =
+    akses !== "SEMUA"
+      ? akses
+      : ["GARMEN", "SPANDUK"].includes(jenisUpper)
+        ? jenisUpper
+        : "";
 
   let sql = `
     SELECT X.*,
@@ -82,7 +127,7 @@ const getBrowse = async (query) => {
       LEFT JOIN tbahan_setting s ON s.bs_kode = RIGHT(b.Bhn_kode, 2) AND LEFT(b.Bhn_kode, 2) <> 'SB'
       WHERE c.mst_aktif = 'Y' 
         AND c.mst_tanggal <= ?
-        AND (? = '' OR COALESCE(NULLIF(b.bhn_divisi, ''), IF(LEFT(b.Bhn_kode, 2) = 'SB', 'SPANDUK', 'GARMEN')) = ?)
+        AND (? = '' OR ${JENIS_SQL} = ?)
       GROUP BY LEFT(c.mst_brg_kode, LENGTH(c.mst_brg_kode)-7)
     ) X
     LEFT JOIN (
@@ -206,10 +251,14 @@ const ambilBarcodeDetail = async (kodeList, query) => {
   return rows;
 };
 
-const getBrowseDetail = (kode, query) => ambilBarcodeDetail([kode], query);
+const getBrowseDetail = async (kode, query, user) => {
+  await pastikanKodeBoleh(user, [kode]);
+  return ambilBarcodeDetail([kode], query);
+};
 
 // --- 3. GET LIST BARCODE UNTUK UPDATE KETERANGAN (Stok <> 0) ---
-const getKeteranganList = async (kode) => {
+const getKeteranganList = async (kode, user) => {
+  await pastikanKodeBoleh(user, [kode]);
   const sql = `
     SELECT x.Barcode, x.Stok, IFNULL(d.bard_ket, "") AS Keterangan
     FROM (
@@ -227,7 +276,14 @@ const getKeteranganList = async (kode) => {
 };
 
 // --- 4. BATCH UPDATE KETERANGAN BARCODE ---
-const updateKeteranganList = async (items) => {
+const updateKeteranganList = async (items, user) => {
+  // Kode bahan = barcode tanpa 7 karakter terakhir
+  await pastikanKodeBoleh(
+    user,
+    (Array.isArray(items) ? items : []).map((i) =>
+      String(i?.Barcode || "").slice(0, -7),
+    ),
+  );
   const conn = await db.getConnection();
   try {
     await conn.beginTransaction();
@@ -271,12 +327,15 @@ const ambilSoDetail = async (kodeList) => {
 };
 
 // Nama export dipertahankan supaya controller, route, dan service frontend tidak berubah
-const getMkbBelumRealisasiDetail = (kode) => ambilSoDetail([kode]);
+const getMkbBelumRealisasiDetail = async (kode, user) => {
+  await pastikanKodeBoleh(user, [kode]);
+  return ambilSoDetail([kode]);
+};
 
 // --- 6. EXPORT DETAIL: rincian barcode + MKB untuk banyak bahan sekaligus ---
 const CHUNK_KODE = 200;
 
-const getExportDetail = async (kodeList, query) => {
+const getExportDetail = async (kodeList, query, user) => {
   const kodes = [
     ...new Set(
       (Array.isArray(kodeList) ? kodeList : [])
@@ -284,6 +343,7 @@ const getExportDetail = async (kodeList, query) => {
         .filter(Boolean),
     ),
   ];
+  await pastikanKodeBoleh(user, kodes);
   let barcode = [];
   let so = [];
   for (let i = 0; i < kodes.length; i += CHUNK_KODE) {
