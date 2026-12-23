@@ -74,35 +74,58 @@ const angka = (v) => {
 
 const KONSTRUKSI_KOSONG = ["", "0", "-"];
 
-// Bagian akhir nama: "<konstruksi> <lebar cm>", konstruksi dilewati bila kosong.
-const bagianTambahanNama = (konstruksi, lebar) => {
-  const k = String(konstruksi ?? "")
+const rapikan = (v) =>
+  String(v ?? "")
     .trim()
-    .toUpperCase();
+    .toUpperCase()
+    .replace(/\s+/g, " ");
+
+// Panjang ditulis apa adanya: dibaca sebagai angka supaya "50", "50.0" dan
+// "50.00" (nilai kolom DECIMAL) menghasilkan teks yang sama: "50".
+const teksPanjang = (panjang) => {
+  const n = Number(panjang);
+  return Number.isFinite(n) && n > 0 ? String(n) : "";
+};
+
+// Bagian akhir nama: "<konstruksi> <panjang> <lebar cm>"; konstruksi dan
+// panjang dilewati bila kosong.
+const bagianTambahanNama = (konstruksi, panjang, lebar) => {
+  const k = rapikan(konstruksi);
   const bagian = [];
   if (!KONSTRUKSI_KOSONG.includes(k)) bagian.push(k);
+  const p = teksPanjang(panjang);
+  if (p) bagian.push(p);
   bagian.push(String(Math.round(Number(lebar) * 100)));
   return bagian.join(" ");
 };
 
-const susunNamaSpanduk = (nama, konstruksi, lebar) => {
-  const dasar = String(nama || "")
-    .trim()
-    .toUpperCase()
-    .replace(/\s+/g, " ");
-  const tambahan = bagianTambahanNama(konstruksi, lebar);
-  return dasar.endsWith(` ${tambahan}`) ? dasar : `${dasar} ${tambahan}`;
+// Nama lengkap: "<dasar> [<keterangan/warna>] [<konstruksi>] [<panjang>] <lebar cm>"
+const susunNamaSpanduk = (nama, warna, konstruksi, panjang, lebar) => {
+  const dasar = rapikan(nama);
+  const w = rapikan(warna);
+  const depan = w ? `${dasar} ${w}` : dasar;
+  const tambahan = bagianTambahanNama(konstruksi, panjang, lebar);
+  return depan.endsWith(` ${tambahan}`) ? depan : `${depan} ${tambahan}`;
 };
 
+const potongAkhiran = (nama, akhiran) =>
+  nama.toUpperCase().endsWith(` ${akhiran}`)
+    ? nama.slice(0, -(akhiran.length + 1))
+    : null;
+
 // Kebalikan susunNamaSpanduk: dipakai agar form edit menampilkan nama dasar saja.
-const ambilNamaDasar = (namaTersimpan, konstruksi, lebar) => {
+// Format baru dicoba dulu, lalu format lama (tanpa panjang) untuk nama yang
+// belum dikonversi, supaya akhiran tidak menumpuk saat diedit.
+const ambilNamaDasar = (namaTersimpan, warna, konstruksi, panjang, lebar) => {
   const nama = String(namaTersimpan || "")
     .trim()
     .replace(/\s+/g, " ");
-  const tambahan = ` ${bagianTambahanNama(konstruksi, lebar)}`;
-  return nama.toUpperCase().endsWith(tambahan)
-    ? nama.slice(0, -tambahan.length)
-    : nama;
+  const sisa =
+    potongAkhiran(nama, bagianTambahanNama(konstruksi, panjang, lebar)) ??
+    potongAkhiran(nama, bagianTambahanNama(konstruksi, null, lebar)) ??
+    nama;
+  const w = rapikan(warna);
+  return w ? (potongAkhiran(sisa, w) ?? sisa) : sisa;
 };
 
 const validasiSpanduk = (data) => {
@@ -112,6 +135,7 @@ const validasiSpanduk = (data) => {
   const konstruksi = String(data.Bhn_konstruksi || "")
     .trim()
     .toUpperCase();
+  const warna = rapikan(data.Bhn_warna);
   const satuan = String(data.Bhn_satuan || "")
     .trim()
     .toUpperCase();
@@ -121,6 +145,8 @@ const validasiSpanduk = (data) => {
   if (!nama) throw galat("Nama bahan wajib diisi.", 400);
   if (konstruksi.length > 20)
     throw galat("Konstruksi maksimal 20 karakter.", 400);
+  if (warna.length > 50)
+    throw galat("Keterangan/warna maksimal 50 karakter.", 400);
   if (!["YARD", "MTR"].includes(satuan))
     throw galat("Satuan bahan spanduk harus YARD atau MTR.", 400);
   if (lebar === null || Number.isNaN(lebar) || lebar <= 0)
@@ -130,14 +156,14 @@ const validasiSpanduk = (data) => {
   if (Number.isNaN(panjang) || (panjang !== null && panjang <= 0))
     throw galat("Panjang harus lebih dari 0 (atau kosongkan).", 400);
 
-  const namaLengkap = susunNamaSpanduk(nama, konstruksi, lebar);
+  const namaLengkap = susunNamaSpanduk(nama, warna, konstruksi, panjang, lebar);
   if (namaLengkap.length > 200)
     throw galat(
       "Nama bahan (termasuk konstruksi dan lebar) maksimal 200 karakter.",
       400,
     );
 
-  return { nama: namaLengkap, konstruksi, satuan, panjang, lebar };
+  return { nama: namaLengkap, warna, konstruksi, satuan, panjang, lebar };
 };
 
 // Nama + konstruksi + panjang + lebar sama persis = bahan yang sama.
@@ -178,13 +204,14 @@ const createSpanduk = async (data, user) => {
     try {
       await db.query(
         `INSERT INTO tbahan
-         (Bhn_kode, Bhn_Name, bhn_divisi, Bhn_satuan, Bhn_jb_kode, bhn_konstruksi, bhn_panjang, bhn_lebar,
+         (Bhn_kode, Bhn_Name, bhn_divisi, Bhn_satuan, Bhn_jb_kode, bhn_warna, bhn_konstruksi, bhn_panjang, bhn_lebar,
           bhn_ket, bhn_dead, bhn_hargabeli, bhn_buffer, user_create, date_create)
-         VALUES (?, ?, 'SPANDUK', ?, 'BB', ?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
+         VALUES (?, ?, 'SPANDUK', ?, 'BB', ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
         [
           kode,
           v.nama,
           v.satuan,
+          v.warna || null,
           v.konstruksi,
           v.panjang,
           v.lebar,
@@ -368,7 +395,8 @@ const getBrowseBahan = async (cabang) => {
       b.Bhn_kode AS Kode, b.bhn_name AS Nama, b.Bhn_satuan AS Satuan, 
       COALESCE(NULLIF(b.bhn_divisi, ''), IF(LEFT(b.Bhn_kode, 2) = 'SB', 'SPANDUK', 'GARMEN')) AS Tipe,
       b.bhn_divisi AS Divisi,
-      IFNULL(w.bw_nama, '') AS Warna, IFNULL(g.bg_nama, '') AS Gramasi, IFNULL(s.bs_nama, '') AS Setting, 
+      IF(LEFT(b.Bhn_kode, 2) = 'SB', IFNULL(b.bhn_warna, ''), IFNULL(w.bw_nama, '')) AS Warna,
+      IFNULL(g.bg_nama, '') AS Gramasi, IFNULL(s.bs_nama, '') AS Setting,
       IFNULL(b.bhn_konstruksi, '') AS Konstruksi, b.bhn_panjang AS Panjang, b.bhn_lebar AS Lebar,
       IF(b.bhn_dead = 0, '', 'YA') AS DeadStock, b.bhn_buffer AS Buffer, 
       IFNULL(stok.total_stok, 0) AS Stok, 
@@ -423,6 +451,7 @@ const getBahanById = async (kode, cabang) => {
       b.bhn_sup_kode,
       COALESCE(NULLIF(b.bhn_divisi, ''), IF(LEFT(b.Bhn_kode, 2) = 'SB', 'SPANDUK', 'GARMEN')) AS Tipe,
       b.bhn_divisi AS Divisi,
+      b.bhn_warna AS Bhn_warna,
       b.bhn_konstruksi AS Bhn_konstruksi,
       b.bhn_panjang AS Bhn_panjang,
       b.bhn_lebar AS Bhn_lebar,
@@ -454,7 +483,9 @@ const getBahanById = async (kode, cabang) => {
   if (hasil && hasil.Tipe === "SPANDUK") {
     hasil.Nama_dasar = ambilNamaDasar(
       hasil.Bhn_name,
+      hasil.Bhn_warna,
       hasil.Bhn_konstruksi,
+      hasil.Bhn_panjang,
       hasil.Bhn_lebar,
     );
   }
@@ -539,26 +570,33 @@ const updateBahan = async (kode, data, user, cabang) => {
     // Form edit mengirim nama dasar. Nama lama diambil dari DB supaya akhiran
     // lama tidak menumpuk bila konstruksi atau lebar ikut berubah.
     const [[lama]] = await db.query(
-      `SELECT Bhn_Name, bhn_konstruksi, bhn_lebar FROM tbahan WHERE Bhn_kode = ?`,
+      `SELECT Bhn_Name, bhn_warna, bhn_konstruksi, bhn_panjang, bhn_lebar FROM tbahan WHERE Bhn_kode = ?`,
       [kode],
     );
     const dasarKiriman = String(data.Bhn_name || "").trim();
     const namaDasar =
       dasarKiriman ||
       (lama
-        ? ambilNamaDasar(lama.Bhn_Name, lama.bhn_konstruksi, lama.bhn_lebar)
+        ? ambilNamaDasar(
+            lama.Bhn_Name,
+            lama.bhn_warna,
+            lama.bhn_konstruksi,
+            lama.bhn_panjang,
+            lama.bhn_lebar,
+          )
         : "");
     const v = validasiSpanduk({ ...data, Bhn_name: namaDasar });
     await cekDuplikatSpanduk(v, kode);
     await db.query(
       `UPDATE tbahan SET 
-         Bhn_Name = ?, Bhn_satuan = ?, bhn_konstruksi = ?, bhn_panjang = ?, bhn_lebar = ?,
+         Bhn_Name = ?, Bhn_satuan = ?, bhn_warna = ?, bhn_konstruksi = ?, bhn_panjang = ?, bhn_lebar = ?,
          bhn_ket = ?, bhn_dead = ?, bhn_hargabeli = ?, bhn_buffer = ?,
          user_modified = ?, date_modified = NOW()
        WHERE Bhn_kode = ?`,
       [
         v.nama,
         v.satuan,
+        v.warna || null,
         v.konstruksi,
         v.panjang,
         v.lebar,

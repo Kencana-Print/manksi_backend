@@ -48,9 +48,13 @@ const sqlPermintaanKurang = (perKode = false) => `
 
 // --- 1. GET BROWSE HEADER (Master Stok Bahan) ---
 const getBrowse = async (query) => {
-  const { endDate, tampilkanKosong } = query;
+  const { endDate, tampilkanKosong, jenis } = query;
   const dEnd = endDate || new Date().toISOString().substring(0, 10);
   const isTampilkanKosong = tampilkanKosong === "true";
+  const jenisUpper = String(jenis || "").toUpperCase();
+  const jenisBahan = ["GARMEN", "SPANDUK"].includes(jenisUpper)
+    ? jenisUpper
+    : "";
 
   let sql = `
     SELECT X.*,
@@ -62,9 +66,12 @@ const getBrowse = async (query) => {
         b.Bhn_Name AS Nama,
         b.Bhn_satuan AS Satuan,
         b.bhn_buffer AS Buffer,
-        IFNULL(w.bw_nama, "") AS Warna,
+        IF(LEFT(b.Bhn_kode, 2) = 'SB', IFNULL(b.bhn_warna, ""), IFNULL(w.bw_nama, "")) AS Warna,
         IFNULL(g.bg_nama, "") AS Gramasi,
         IFNULL(s.bs_nama, "") AS Setting,
+        IFNULL(b.bhn_konstruksi, "") AS Konstruksi,
+        b.bhn_panjang AS Panjang,
+        b.bhn_lebar AS Lebar,
         SUM(c.mst_stok_in) AS Masuk_In,
         SUM(c.mst_stok_out) AS Keluar_Out,
         SUM(c.mst_stok_in - c.mst_stok_out) AS Stok
@@ -72,9 +79,10 @@ const getBrowse = async (query) => {
       LEFT JOIN tbahan b ON b.Bhn_kode = LEFT(c.mst_brg_kode, LENGTH(c.mst_brg_kode)-7)
       LEFT JOIN tbahan_warna w ON w.bw_kode = MID(b.Bhn_kode, 3, 3) AND LEFT(b.Bhn_kode, 2) <> 'SB'
       LEFT JOIN tbahan_gramasi g ON g.bg_kode = MID(b.Bhn_kode, 6, 2) AND LEFT(b.Bhn_kode, 2) <> 'SB'
-      LEFT JOIN tbahan_setting s ON s.bs_kode = RIGHT(b.Bhn_kode, 2)
+      LEFT JOIN tbahan_setting s ON s.bs_kode = RIGHT(b.Bhn_kode, 2) AND LEFT(b.Bhn_kode, 2) <> 'SB'
       WHERE c.mst_aktif = 'Y' 
         AND c.mst_tanggal <= ?
+        AND (? = '' OR COALESCE(NULLIF(b.bhn_divisi, ''), IF(LEFT(b.Bhn_kode, 2) = 'SB', 'SPANDUK', 'GARMEN')) = ?)
       GROUP BY LEFT(c.mst_brg_kode, LENGTH(c.mst_brg_kode)-7)
     ) X
     LEFT JOIN (
@@ -108,7 +116,13 @@ const getBrowse = async (query) => {
     sql += ` WHERE X.Stok > 0 OR X.Stok < -0.1 `;
   }
   sql += ` ORDER BY X.Nama ASC `;
-  const [rows] = await db.query(sql, [dEnd, DATA_MULAI, DATA_MULAI]);
+  const [rows] = await db.query(sql, [
+    dEnd,
+    jenisBahan,
+    jenisBahan,
+    DATA_MULAI,
+    DATA_MULAI,
+  ]);
   return rows;
 };
 
