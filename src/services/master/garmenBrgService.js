@@ -6,15 +6,19 @@ const KTG_SPANDUK = "SPANDUK";
 
 // Aturan #128 (revisi 9 Nov), dilonggarkan 4 Des 2026:
 //  - P04: melihat semua barang (semua jenis, termasuk SPANDUK).
-//  - P02: melihat semua barang jenis SPAREPART; jenis lain tetap SPANDUK saja.
+//  - Semua cabang: melihat semua barang jenis SPAREPART (satu daftar, 23 Des 2026).
+//  - P02: jenis lain tetap SPANDUK saja, kecuali ATK/RTK.
 //  - HO- melihat semua; cabang lain tidak melihat SPANDUK.
 // Parameter jenis opsional: pemanggil lama yang tidak mengirimnya berperilaku seperti dulu.
 // Dipakai browse master, lookup, dan form transaksi. Alias hanya dari pemanggil (konstan).
 const CABANG_LIHAT_SEMUA = ["P04"];
-const JENIS_BEBAS_SPANDUK = { P02: ["SPAREPART", "ATK/RTK"] };
+const JENIS_LIHAT_SEMUA_CABANG = ["SPAREPART"];
+const JENIS_BEBAS_SPANDUK = { P02: ["ATK/RTK"] };
 
-// P04: semua jenis. P02: hanya jenis di JENIS_BEBAS_SPANDUK.
+// Semua cabang: jenis di JENIS_LIHAT_SEMUA_CABANG. P04: semua jenis.
+// P02: jenis di JENIS_BEBAS_SPANDUK.
 const bolehLihatSemua = (cabang, jenis = "") =>
+  JENIS_LIHAT_SEMUA_CABANG.includes(jenis) ||
   CABANG_LIHAT_SEMUA.includes(cabang) ||
   (JENIS_BEBAS_SPANDUK[cabang] || []).includes(jenis);
 
@@ -146,7 +150,6 @@ const generateKode = async (jenis, kategori, accKodeAssembled) => {
       NONMESIN: "NM",
       LISTRIK: "LT",
       OIL: "OL",
-      [KTG_SPANDUK]: "SP",
     };
     const prefix = PREFIX_SPAREPART[kategori] || "IT";
     const searchPrefix = prefix + yy;
@@ -182,6 +185,10 @@ const generateKode = async (jenis, kategori, accKodeAssembled) => {
 };
 
 const create = async (data, user) => {
+  if (data.brg_jenis === "SPAREPART" && data.brg_ktg === KTG_SPANDUK)
+    throw new Error(
+      "Kategori Sparepart: pilih MESIN, NONMESIN, LISTRIK, OIL, atau IT.",
+    );
   const generatedKode = await generateKode(
     data.brg_jenis,
     data.brg_ktg,
