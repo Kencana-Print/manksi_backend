@@ -72,18 +72,23 @@ const siapkanJenisOrder = async (conn, data, lama) => {
   return joKode;
 };
 
-// Workshop Pra Order: hanya Divisi Garmen. Pilihan = cabang Komitmen Kirim
-// (getCabangOptions: P01/P02/P04/P05). Wajib untuk Pra Order Garmen baru; Pra
-// Order Garmen lama yang workshop-nya belum pernah diisi tetap boleh disimpan
-// ulang. Kosong = cek kapasitas P04 dilewati.
+// Workshop Pra Order: Garmen (4) pilih manual, wajib untuk Pra Order baru.
+// Spanduk (1) dan MMT (5) wajib terisi juga; bila kosong otomatis ke bawaan
+// divisi (Spanduk P02, MMT P05). Pilihan = cabang Komitmen Kirim
+// (getCabangOptions: P01/P02/P04/P05). Pra Order Garmen lama yang workshop-nya
+// belum pernah diisi tetap boleh disimpan ulang. Divisi lain: tidak dipakai.
+const WORKSHOP_DEFAULT = { 1: "P02", 5: "P05" };
+
 const siapkanWorkshop = async (data, lama) => {
-  if (!isGarmen(data.divisi)) return null;
-  const ws = String(data.workshop ?? "")
+  const bawaan = WORKSHOP_DEFAULT[Number(data.divisi)] || "";
+  if (!isGarmen(data.divisi) && !bawaan) return null;
+  let ws = String(data.workshop ?? "")
     .trim()
     .toUpperCase();
   const wsLama = String(lama?.pro_workshop ?? "")
     .trim()
     .toUpperCase();
+  if (!ws && bawaan) ws = bawaan;
   if (!ws) {
     const dataLamaKosong = !!lama && !wsLama;
     if (!dataLamaKosong) {
