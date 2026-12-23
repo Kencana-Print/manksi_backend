@@ -102,7 +102,7 @@ const approveGudang = async (req, res) => {
     const userKode = req.user?.kode || "ADMIN";
     const capv =
       status === "APPROVE"
-        ? new Date().toISOString().slice(0, 19).replace("T", " ")
+        ? new Date().toLocaleString("sv-SE", { timeZone: "Asia/Jakarta" })
         : "TOLAK";
 
     await service.saveApproveGudang(nomor, capv, userKode, alasan || "");
@@ -129,7 +129,7 @@ const approveManager = async (req, res) => {
     const userKode = req.user?.kode || "ADMIN";
     const capv =
       status === "APPROVE"
-        ? new Date().toISOString().slice(0, 19).replace("T", " ")
+        ? new Date().toLocaleString("sv-SE", { timeZone: "Asia/Jakarta" })
         : "TOLAK";
 
     await service.saveApproveManager(nomor, capv, userKode, alasan || "");

@@ -599,7 +599,9 @@ const saveData = async (payload, user) => {
     await conn.beginTransaction();
 
     let nomor = nomorPayload;
-    const dateNow = new Date().toISOString().slice(0, 19).replace("T", " ");
+    const dateNow = new Date().toLocaleString("sv-SE", {
+      timeZone: "Asia/Jakarta",
+    });
 
     const pnomor = selectedPlanning?.noPlanning || "";
     const ptanggal = selectedPlanning?.tanggal || tanggal;

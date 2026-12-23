@@ -346,13 +346,9 @@ const approveRealisasi = async (noRealisasi, userCabang) => {
     }
 
     // 2. Update status Approve
-    const waktuApprove = new Date()
-      .toISOString()
-      .slice(0, 19)
-      .replace("T", " ");
     await conn.query(
-      `UPDATE tgarmenrealisasi_hdr SET re_apv = ? WHERE re_nomor = ?`,
-      [waktuApprove, noRealisasi],
+      `UPDATE tgarmenrealisasi_hdr SET re_apv = NOW() WHERE re_nomor = ?`,
+      [noRealisasi],
     );
 
     // 3. Khusus SPAREPART: Insert ke tgarmenrealisasi_dtl2
