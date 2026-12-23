@@ -7,14 +7,19 @@ const svc = require("../../services/garmen/poJasaFormService");
 const getSpkInfo = async (req, res) => {
   try {
     const { nomor } = req.query;
-    if (!nomor) return res.status(400).json({ success: false, message: "nomor wajib." });
+    if (!nomor)
+      return res.status(400).json({ success: false, message: "nomor wajib." });
     const data = await svc.getSpkInfo(nomor);
-    if (!data) return res.status(404).json({ success: false, message: "SPK tidak ditemukan." });
+    if (!data)
+      return res
+        .status(404)
+        .json({ success: false, message: "SPK tidak ditemukan." });
 
     if (data.spk_pending === "PENDING PENUH" && data.spk_accpending === "N") {
       return res.status(400).json({
         success: false,
-        message: "SPK tsb sedang di pending penuh.\nHubungi marketing jika akan tetap melanjutkan transaksi.",
+        message:
+          "SPK tsb sedang di pending penuh.\nHubungi marketing jika akan tetap melanjutkan transaksi.",
       });
     }
     if (!data.cmo) {
@@ -64,10 +69,24 @@ const getPlanningPpic = async (req, res) => {
 // ─────────────────────────────────────────────────────────
 const loadKodeBahan = async (req, res) => {
   try {
-    const { kode, jasaKode = "", nomorSpk = "", gdgpKode = "", excludeNomor = "" } = req.query;
-    if (!kode) return res.status(400).json({ success: false, message: "kode wajib." });
-    const data = await svc.loadKodeBahan(kode, jasaKode, nomorSpk, gdgpKode, excludeNomor);
-    if (data.error) return res.status(404).json({ success: false, message: data.error });
+    const {
+      kode,
+      jasaKode = "",
+      nomorSpk = "",
+      gdgpKode = "",
+      excludeNomor = "",
+    } = req.query;
+    if (!kode)
+      return res.status(400).json({ success: false, message: "kode wajib." });
+    const data = await svc.loadKodeBahan(
+      kode,
+      jasaKode,
+      nomorSpk,
+      gdgpKode,
+      excludeNomor,
+    );
+    if (data.error)
+      return res.status(404).json({ success: false, message: data.error });
     res.json({ success: true, data });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });
@@ -80,8 +99,20 @@ const loadKodeBahan = async (req, res) => {
 // ─────────────────────────────────────────────────────────
 const searchBahan = async (req, res) => {
   try {
-    const { q = "", jasaKode = "", withStok = "false", page = "1", limit = "30" } = req.query;
-    const data = await svc.searchBahan(q, jasaKode, withStok === "true", parseInt(page), parseInt(limit));
+    const {
+      q = "",
+      jasaKode = "",
+      withStok = "false",
+      page = "1",
+      limit = "30",
+    } = req.query;
+    const data = await svc.searchBahan(
+      q,
+      jasaKode,
+      withStok === "true",
+      parseInt(page),
+      parseInt(limit),
+    );
     res.json({ success: true, data });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });
@@ -94,9 +125,22 @@ const searchBahan = async (req, res) => {
 // ─────────────────────────────────────────────────────────
 const getSetFromMutasi = async (req, res) => {
   try {
-    const { nomorSpk, gdgpKode = "", jumlahPO = "0", excludeNomor = "" } = req.query;
-    if (!nomorSpk) return res.status(400).json({ success: false, message: "nomorSpk wajib." });
-    const data = await svc.getSetFromMutasi(nomorSpk, gdgpKode, Number(jumlahPO), excludeNomor);
+    const {
+      nomorSpk,
+      gdgpKode = "",
+      jumlahPO = "0",
+      excludeNomor = "",
+    } = req.query;
+    if (!nomorSpk)
+      return res
+        .status(400)
+        .json({ success: false, message: "nomorSpk wajib." });
+    const data = await svc.getSetFromMutasi(
+      nomorSpk,
+      gdgpKode,
+      Number(jumlahPO),
+      excludeNomor,
+    );
     res.json({ success: true, data });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });
@@ -124,9 +168,13 @@ const searchSupplier = async (req, res) => {
 const getSupplierByKode = async (req, res) => {
   try {
     const { kode } = req.query;
-    if (!kode) return res.status(400).json({ success: false, message: "kode wajib." });
+    if (!kode)
+      return res.status(400).json({ success: false, message: "kode wajib." });
     const data = await svc.getSupplierByKode(kode);
-    if (!data) return res.status(404).json({ success: false, message: "Kode Supplier tidak ditemukan." });
+    if (!data)
+      return res
+        .status(404)
+        .json({ success: false, message: "Kode Supplier tidak ditemukan." });
     res.json({ success: true, data });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });
@@ -156,7 +204,9 @@ const cekPendingGudang = async (req, res) => {
   try {
     const { nomorSpk, gdgpKode } = req.body;
     if (!nomorSpk || !gdgpKode)
-      return res.status(400).json({ success: false, message: "nomorSpk dan gdgpKode wajib." });
+      return res
+        .status(400)
+        .json({ success: false, message: "nomorSpk dan gdgpKode wajib." });
     const msg = await svc.cekPendingGudang(nomorSpk, gdgpKode);
     if (msg) return res.status(400).json({ success: false, message: msg });
     res.json({ success: true });
@@ -172,9 +222,13 @@ const cekPendingGudang = async (req, res) => {
 const getById = async (req, res) => {
   try {
     const nomor = req.params.nomor || req.query.nomor;
-    if (!nomor) return res.status(400).json({ success: false, message: "Nomor wajib." });
+    if (!nomor)
+      return res.status(400).json({ success: false, message: "Nomor wajib." });
     const data = await svc.getById(nomor);
-    if (!data) return res.status(404).json({ success: false, message: "Data tidak ditemukan." });
+    if (!data)
+      return res
+        .status(404)
+        .json({ success: false, message: "Data tidak ditemukan." });
     res.json({ success: true, data });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });
@@ -210,6 +264,58 @@ const update = async (req, res) => {
   }
 };
 
+// ─────────────────────────────────────────────────────────
+// SPANDUK: info SPK (panjang, sisa pcs per jasa, tarif dasar awal)
+// GET /api/garmen/po-jasa-form/spanduk/spk?nomor=&tanggal=YYYY-MM-DD&excludeNomor=
+// ─────────────────────────────────────────────────────────
+const getSpandukSpk = async (req, res) => {
+  try {
+    const { nomor, tanggal = "", excludeNomor = "" } = req.query;
+    if (!nomor)
+      return res.status(400).json({ success: false, message: "nomor wajib." });
+    if (tanggal && !/^\d{4}-\d{2}-\d{2}$/.test(tanggal))
+      return res
+        .status(400)
+        .json({ success: false, message: "Format tanggal salah." });
+    const data = await svc.getSpandukSpk(nomor, tanggal || null, excludeNomor);
+    if (!data)
+      return res
+        .status(404)
+        .json({ success: false, message: "SPK tidak ditemukan." });
+    res.json({ success: true, data });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+};
+
+// ─────────────────────────────────────────────────────────
+// SPANDUK: tarif dari master (dipanggil saat panjang tambah / jumlah plong berubah)
+// GET /api/garmen/po-jasa-form/spanduk/tarif?tanggal=&panjang=&pjgTambah=&jmlPlong=
+// ─────────────────────────────────────────────────────────
+const getSpandukTarif = async (req, res) => {
+  try {
+    const {
+      tanggal = "",
+      panjang = 0,
+      pjgTambah = 0,
+      jmlPlong = 0,
+    } = req.query;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(tanggal))
+      return res
+        .status(400)
+        .json({ success: false, message: "tanggal wajib (YYYY-MM-DD)." });
+    const data = await svc.getTarifSpanduk(
+      tanggal,
+      Number(panjang) || 0,
+      Number(pjgTambah) || 0,
+      Number(jmlPlong) || 0,
+    );
+    res.json({ success: true, data });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+};
+
 module.exports = {
   getSpkInfo,
   getJasaList,
@@ -224,4 +330,6 @@ module.exports = {
   getById,
   save,
   update,
+  getSpandukSpk,
+  getSpandukTarif,
 };

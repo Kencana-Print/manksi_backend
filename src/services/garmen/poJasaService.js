@@ -1,5 +1,10 @@
 const db = require("../../config/database");
 const tutupBukuService = require("../tutupBukuService");
+// Pcs diterima per jasa untuk PO spanduk (alias tabel: j = tpojasa_spanduk_jasa)
+const SQL_TERIMA_SPANDUK = `IFNULL((
+  SELECT SUM(t.spt_jumlah) FROM tpojasa_spanduk_terima t
+  INNER JOIN tbpj_hdr b ON b.bpj_nomor = t.spt_bpj_nomor
+  WHERE b.bpj_po_nomor = j.spj_nomor AND t.spt_jasa = j.spj_jasa), 0)`;
 
 // ─────────────────────────────────────────────────────────
 // GET BROWSE
@@ -68,29 +73,33 @@ const getBrowse = async (tglAwal, tglAkhir, cab = "") => {
 // Sesuai Delphi SQLDetail
 // ─────────────────────────────────────────────────────────
 const getBrowseDetail = async (tglAwal, tglAkhir, cab = "") => {
-  let query = `
-    SELECT
-      d.pojd_pojh_nomor     AS Nomor,
-      d.pojd_bhn_kode       AS Kode,
-      b.bhn_name            AS Nama,
-      d.pojd_bhn_satuan     AS Satuan,
-      d.pojd_jumlah         AS Jumlah,
-      d.pojd_jumlah_terima  AS Terima,
-      IF(d.pojd_status = 0, 'Delay',
-         IF(d.pojd_status = 1, 'True', 'Cancel')) AS Status_barang
-    FROM tpojasa_dtl d
-    INNER JOIN tbahan      b ON b.bhn_kode = d.pojd_bhn_kode
-    INNER JOIN tpojasa_hdr h ON h.pojh_nomor = d.pojd_pojh_nomor
-    WHERE h.pojh_tanggal >= ? AND h.pojh_tanggal <= ?
-  `;
-  const params = [tglAwal, tglAkhir];
-  if (cab && cab !== "ALL") {
-    query += ` AND h.pojh_cab = ?`;
-    params.push(cab);
-  }
-  query += ` ORDER BY d.pojd_pojh_nomor`;
-
-  const [rows] = await db.query(query, params);
+  const cabSql = cab && cab !== "ALL" ? ` AND h.pojh_cab = ?` : "";
+  const cabParam = cabSql ? [cab] : [];
+  const [rows] = await db.query(
+    `SELECT
+       d.pojd_pojh_nomor     AS Nomor,
+       d.pojd_bhn_kode       AS Kode,
+       b.bhn_name            AS Nama,
+       d.pojd_bhn_satuan     AS Satuan,
+       d.pojd_jumlah         AS Jumlah,
+       d.pojd_jumlah_terima  AS Terima,
+       IF(d.pojd_status = 0, 'Delay',
+          IF(d.pojd_status = 1, 'True', 'Cancel')) AS Status_barang
+     FROM tpojasa_dtl d
+     INNER JOIN tbahan      b ON b.bhn_kode = d.pojd_bhn_kode
+     INNER JOIN tpojasa_hdr h ON h.pojh_nomor = d.pojd_pojh_nomor
+     WHERE h.pojh_tanggal >= ? AND h.pojh_tanggal <= ?${cabSql}
+     UNION ALL
+     SELECT
+       j.spj_nomor, CONCAT('JASA-', j.spj_jasa), CONCAT('JASA ', j.spj_jasa), 'PCS',
+       j.spj_pcs, ${SQL_TERIMA_SPANDUK},
+       IF(${SQL_TERIMA_SPANDUK} >= j.spj_pcs, 'True', 'Delay')
+     FROM tpojasa_spanduk_jasa j
+     INNER JOIN tpojasa_hdr h ON h.pojh_nomor = j.spj_nomor
+     WHERE h.pojh_tanggal >= ? AND h.pojh_tanggal <= ?${cabSql}
+     ORDER BY Nomor`,
+    [tglAwal, tglAkhir, ...cabParam, tglAwal, tglAkhir, ...cabParam],
+  );
   return rows;
 };
 
@@ -110,8 +119,15 @@ const getDetailByNomor = async (nomor) => {
      FROM tpojasa_dtl d
      INNER JOIN tbahan b ON b.bhn_kode = d.pojd_bhn_kode
      WHERE d.pojd_pojh_nomor = ?
-     ORDER BY d.pojd_bhn_kode`,
-    [nomor],
+     UNION ALL
+     SELECT
+       CONCAT('JASA-', j.spj_jasa), CONCAT('JASA ', j.spj_jasa), 'PCS',
+       j.spj_pcs, ${SQL_TERIMA_SPANDUK},
+       IF(${SQL_TERIMA_SPANDUK} >= j.spj_pcs, 'True', 'Delay')
+     FROM tpojasa_spanduk_jasa j
+     WHERE j.spj_nomor = ?
+     ORDER BY Kode`,
+    [nomor, nomor],
   );
   return rows;
 };
@@ -348,6 +364,32 @@ const deleteData = async (nomor, userCab) => {
     throw new Error("Perlu Pengajuan Hapus Data.");
   }
 
+  // PO spanduk: blokir bila sudah ada BPB, bersihkan tabel samping
+  const [[sp]] = await db.query(
+    `SELECT COUNT(*) AS n FROM tpojasa_spanduk_hdr WHERE sph_nomor = ?`,
+    [nomor],
+  );
+  if (sp.n > 0) {
+    const [[bpb]] = await db.query(
+      `SELECT COUNT(*) AS n FROM tbpj_hdr WHERE bpj_po_nomor = ?`,
+      [nomor],
+    );
+    if (bpb.n > 0)
+      throw new Error("PO sudah memiliki BPB Jasa, tidak bisa dihapus.");
+    await db.query(`DELETE FROM tpojasa_spanduk_lain WHERE spl_nomor = ?`, [
+      nomor,
+    ]);
+    await db.query(`DELETE FROM tpojasa_spanduk_jasa WHERE spj_nomor = ?`, [
+      nomor,
+    ]);
+    await db.query(`DELETE FROM tpojasa_spanduk_hdr WHERE sph_nomor = ?`, [
+      nomor,
+    ]);
+    await db.query(`DELETE FROM tpojasa_dtl WHERE pojd_pojh_nomor = ?`, [
+      nomor,
+    ]);
+  }
+
   await db.query(`DELETE FROM tpojasa_hdr WHERE pojh_nomor = ?`, [nomor]);
   return nomor;
 };
@@ -475,36 +517,46 @@ const getExportData = async (tglAwal, tglAkhir, cab = "") => {
 // EXPORT EXCEL DETAIL
 // ─────────────────────────────────────────────────────────
 const getExportDetail = async (tglAwal, tglAkhir, cab = "") => {
-  let query = `
-    SELECT
-      h.pojh_nomor          AS Nomor,
-      h.pojh_cab            AS Cab,
-      DATE_FORMAT(h.pojh_tanggal, '%Y-%m-%d') AS Tanggal,
-      j.jasa_nama           AS Jasa,
-      h.pojh_keterangan     AS Keterangan,
-      s.sup_nama            AS Supplier,
-      sk.spk_nama           AS spk_nama,
-      d.pojd_bhn_kode       AS Kode,
-      b.bhn_name            AS Nama,
-      d.pojd_bhn_satuan     AS Satuan,
-      d.pojd_jumlah         AS Jumlah,
-      d.pojd_jumlah_terima  AS Terima,
-      IF(d.pojd_status=0,'Delay',IF(d.pojd_status=1,'True','Cancel')) AS Status_barang
-    FROM tpojasa_hdr h
-    INNER JOIN tpojasa_dtl d   ON d.pojd_pojh_nomor = h.pojh_nomor
-    INNER JOIN tbahan      b   ON b.bhn_kode = d.pojd_bhn_kode
-    INNER JOIN tsupplier   s   ON s.sup_kode = h.pojh_sup_kode
-    INNER JOIN tspk        sk  ON sk.spk_nomor = h.pojh_spk_nomor
-    LEFT  JOIN tjasa       j   ON j.jasa_kode = h.pojh_jasa_kode
-    WHERE h.pojh_tanggal >= ? AND h.pojh_tanggal <= ?
-  `;
-  const params = [tglAwal, tglAkhir];
-  if (cab && cab !== "ALL") {
-    query += ` AND h.pojh_cab = ?`;
-    params.push(cab);
-  }
-  query += ` ORDER BY h.pojh_nomor, d.pojd_bhn_kode`;
-  const [rows] = await db.query(query, params);
+  const cabSql = cab && cab !== "ALL" ? ` AND h.pojh_cab = ?` : "";
+  const cabParam = cabSql ? [cab] : [];
+  const [rows] = await db.query(
+    `SELECT
+       h.pojh_nomor          AS Nomor,
+       h.pojh_cab            AS Cab,
+       DATE_FORMAT(h.pojh_tanggal, '%Y-%m-%d') AS Tanggal,
+       j.jasa_nama           AS Jasa,
+       h.pojh_keterangan     AS Keterangan,
+       s.sup_nama            AS Supplier,
+       sk.spk_nama           AS spk_nama,
+       d.pojd_bhn_kode       AS Kode,
+       b.bhn_name            AS Nama,
+       d.pojd_bhn_satuan     AS Satuan,
+       d.pojd_jumlah         AS Jumlah,
+       d.pojd_jumlah_terima  AS Terima,
+       IF(d.pojd_status=0,'Delay',IF(d.pojd_status=1,'True','Cancel')) AS Status_barang
+     FROM tpojasa_hdr h
+     INNER JOIN tpojasa_dtl d   ON d.pojd_pojh_nomor = h.pojh_nomor
+     INNER JOIN tbahan      b   ON b.bhn_kode = d.pojd_bhn_kode
+     INNER JOIN tsupplier   s   ON s.sup_kode = h.pojh_sup_kode
+     INNER JOIN tspk        sk  ON sk.spk_nomor = h.pojh_spk_nomor
+     LEFT  JOIN tjasa       j   ON j.jasa_kode = h.pojh_jasa_kode
+     WHERE h.pojh_tanggal >= ? AND h.pojh_tanggal <= ?${cabSql}
+     UNION ALL
+     SELECT
+       h.pojh_nomor, h.pojh_cab, DATE_FORMAT(h.pojh_tanggal, '%Y-%m-%d'),
+       jj.jasa_nama, h.pojh_keterangan, s.sup_nama, sk.spk_nama,
+       CONCAT('JASA-', j.spj_jasa), CONCAT('JASA ', j.spj_jasa), 'PCS',
+       j.spj_pcs, ${SQL_TERIMA_SPANDUK},
+       IF(${SQL_TERIMA_SPANDUK} >= j.spj_pcs, 'True', 'Delay')
+     FROM tpojasa_spanduk_jasa j
+     INNER JOIN tpojasa_hdr h ON h.pojh_nomor = j.spj_nomor
+     INNER JOIN tsupplier   s ON s.sup_kode = h.pojh_sup_kode
+     INNER JOIN tspk        sk ON sk.spk_nomor = h.pojh_spk_nomor
+     LEFT  JOIN tjasa       jj ON jj.jasa_kode = h.pojh_jasa_kode
+     WHERE h.pojh_tanggal >= ? AND h.pojh_tanggal <= ?${cabSql}
+     ORDER BY Nomor, Kode`,
+    [tglAwal, tglAkhir, ...cabParam, tglAwal, tglAkhir, ...cabParam],
+  );
   return rows;
 };
 
@@ -538,6 +590,24 @@ const getDataCetak = async (nomor) => {
     [nomor],
   );
   if (!hdr) throw new Error("Data tidak ditemukan.");
+
+  // PO spanduk: rincian upah ada di tabel samping (tpojasa_dtl hanya penampung total)
+  const [[sph]] = await db.query(
+    `SELECT * FROM tpojasa_spanduk_hdr WHERE sph_nomor = ?`,
+    [nomor],
+  );
+  if (sph) {
+    const [jasa] = await db.query(
+      `SELECT * FROM tpojasa_spanduk_jasa WHERE spj_nomor = ? ORDER BY spj_jasa`,
+      [nomor],
+    );
+    const [lain] = await db.query(
+      `SELECT spl_nourut, spl_nama, spl_jumlah, spl_nominal
+       FROM tpojasa_spanduk_lain WHERE spl_nomor = ? ORDER BY spl_nourut`,
+      [nomor],
+    );
+    return { ...hdr, detail: [], spanduk: { ringkasan: sph, jasa, lain } };
+  }
 
   // Hanya tab komponen (pojd_statuspotong IS NULL atau bukan 1)
   const [dtl] = await db.query(
