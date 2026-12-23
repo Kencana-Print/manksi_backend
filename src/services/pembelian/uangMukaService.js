@@ -111,11 +111,6 @@ const getRefPgjTerpakai = async (kecualiBbk = "", kecualiPjt = "") => {
   return bbk;
 };
 
-// BBK/BKK bertanggal sebelum ini disimpan dengan qty 1 (dipaksa sebelum 17 Des
-// 2026) atau qty penuh; jurd_qty-nya tidak bisa dipercaya, jadi dianggap
-// membayar seluruh item.
-const PGJ_QTY_MULAI = "2026-12-17";
-
 // Qty item Pengajuan Dana yang sudah terbayar lewat BBK/BKK (jurd_qty) dan
 // yang diambil Pengajuan Transfer (ptd_pgj_qty). Map "nomor|nourut" ->
 // { qty, bbk: [nomor], pjt: [nomor] }.
@@ -123,6 +118,7 @@ const PGJ_QTY_MULAI = "2026-12-17";
 // - Jurnal BBK hasil realisasi PJT tidak dihitung dari jurnal (qty-nya tidak
 //   tercatat), tetapi dari ptd_pgj_qty barisnya.
 // - Qty 0 (data lama: ptd_pgj_qty = 0, jurd_qty = 0) = seluruh item terambil.
+// - jurd_qty > 0 dipercaya apa adanya, termasuk jurnal lama.
 const getQtyPgjTerbayar = async (
   conn,
   { kecualiBbk = "", kecualiPjt = "" } = {},
@@ -150,19 +146,17 @@ const getQtyPgjTerbayar = async (
 
   const [jur] = await q.query(
     `SELECT SUBSTRING(i.jurd_ref, 5) AS k, i.jurd_jur_no AS jur,
-            SUM(i.jurd_qty) AS qty, MAX(j.jur_tanggal < ?) AS lama
+            SUM(i.jurd_qty) AS qty
      FROM finance.tjurnalitem i
-     JOIN finance.tjurnal j ON j.jur_no = i.jurd_jur_no
      WHERE i.jurd_trs IN ('BBK', 'BKK') AND i.jurd_ref LIKE 'PGJ|%'
        AND i.jurd_jur_no <> ?
      GROUP BY i.jurd_ref, i.jurd_jur_no`,
-    [PGJ_QTY_MULAI, String(kecualiBbk || "")],
+    [String(kecualiBbk || "")],
   );
   for (const r of jur) {
     if (jurnalPjt.has(r.jur)) continue;
     const e = ambil(r.k);
-    e.qty +=
-      Number(r.lama) === 1 || !(Number(r.qty) > 0) ? Infinity : Number(r.qty);
+    e.qty += Number(r.qty) > 0 ? Number(r.qty) : Infinity;
     if (!e.bbk.includes(r.jur)) e.bbk.push(r.jur);
   }
   return hasil;
