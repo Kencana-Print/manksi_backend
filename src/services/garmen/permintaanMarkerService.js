@@ -345,8 +345,8 @@ const getMenungguValidasi = async (user) => {
 const LABEL_STATUS_MARKER = {
   OPEN: "Open",
   PROSES: "Sedang Dikerjakan",
-  DONE: "Selesai",
-  CLOSE: "Done",
+  DONE: "Selesai Dikerjakan",
+  CLOSE: "Done Serah Terima",
   PENDING: "Pending",
 };
 
