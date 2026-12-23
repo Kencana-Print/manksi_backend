@@ -824,7 +824,7 @@ const SQL_ITEM_BELUM_DIDANAI = `NOT EXISTS (
          OR IFNULL(td2.pmd_bon, '') <> ''))`;
 
 // Batas awal tanggal Pengajuan Dana yang boleh dibayar (dipakai BBK dan Pengajuan Transfer).
-const PGJ_BBK_MULAI = "2026-11-01";
+const PGJ_BBK_MULAI = "2026-01-01";
 
 const SQL_SYARAT_ITEM_BBK = `
       a.pjh_ke IN ('HO-', 'P01')

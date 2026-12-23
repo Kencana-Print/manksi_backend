@@ -680,7 +680,6 @@ const JASA_SPANDUK = {
   JAHIT: { jasaKode: "J02", kodeDtl: "JASA-JAHIT" },
   LIPAT: { jasaKode: "J03", kodeDtl: "JASA-LIPAT" },
 };
-const KODE_DTL_LAIN = "JASA-LAIN";
 const angka = (v) => Number(v) || 0;
 const bulat2 = (v) => Math.round(angka(v) * 100) / 100;
 const bulat4 = (v) => Math.round(angka(v) * 10000) / 10000;
@@ -1049,9 +1048,9 @@ const saveSpanduk = async (data, userKode, isNew) => {
       );
     }
 
-    // tpojasa_dtl: satu baris per jasa (harga rata-rata) + satu baris biaya lain-lain,
-    // supaya Voucher PJG dan Daftar Hutang yang menjumlah pojd_harga x pojd_jumlah tetap sama
-    // dengan total PO.
+    // tpojasa_dtl: satu baris per jasa hanya sebagai pelacak pcs diterima. pojd_harga WAJIB 0:
+    // Voucher PJG dan Daftar Hutang menjumlah pojd_harga x pojd_jumlah sebagai POTONGAN,
+    // jadi harga terisi akan memotong tagihan mitra. Nilai jasa ada di tpojasa_spanduk_jasa.
     await conn.query(`DELETE FROM tpojasa_dtl WHERE pojd_pojh_nomor = ?`, [
       nomor,
     ]);
@@ -1067,19 +1066,10 @@ const saveSpanduk = async (data, userKode, isNew) => {
           "PCS",
           j.pcs,
           terima[j.jasa],
-          bulat4(j.nilai / j.pcs),
+          0,
           GDGP_SPANDUK,
           terima[j.jasa] >= j.pcs ? 1 : 0,
         ],
-      );
-    }
-    if (h.totalLain > 0) {
-      await conn.query(
-        `INSERT INTO tpojasa_dtl
-           (pojd_pojh_nomor, pojd_bhn_kode, pojd_bhn_satuan, pojd_jumlah,
-            pojd_jumlah_terima, pojd_harga, pojd_gdg_kode, pojd_status)
-         VALUES (?,?,?,?,?,?,?,?)`,
-        [nomor, KODE_DTL_LAIN, "LS", 1, 1, h.totalLain, GDGP_SPANDUK, 1],
       );
     }
 
