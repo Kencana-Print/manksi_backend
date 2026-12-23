@@ -774,6 +774,8 @@ const submitHapusDataOtorisasi = async (
         ]);
       } else if (trxType === "BPB JASA HAPUS") {
         // ⬅ FIX: samakan urutan kata dengan yang tersimpan
+        const { hapusTerimaSpanduk } = require("../garmen/bpbJasaFormService");
+        await hapusTerimaSpanduk(conn, nomor);
         await conn.query(`DELETE FROM tbpj_hdr WHERE bpj_Nomor = ?`, [nomor]);
       } else if (trxType === "HAPUS MUTASI PRODUKSI") {
         await conn.query(

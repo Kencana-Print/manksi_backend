@@ -255,7 +255,7 @@ const getBrowse = async (startDate, endDate) => {
           DATE_FORMAT(h.bpj_tanggal, '%Y-%m-%d') AS JatuhTempo, -- Default hari h
           h.bpj_sup_kode AS SupKode,
           s.sup_nama AS Nama,
-          ROUND(p.pojh_tarif * h.bpj_jumlah * IF(p.pojh_status_ppn = 1, ((100 + p.pojh_ppn) / 100), 1), 2) AS Total
+          ROUND(COALESCE(h.bpj_nilai, p.pojh_tarif * h.bpj_jumlah) * IF(p.pojh_status_ppn = 1, ((100 + p.pojh_ppn) / 100), 1), 2) AS Total
         FROM .tbpj_hdr h
         INNER JOIN .tpojasa_hdr p ON p.pojh_nomor = h.bpj_po_nomor
         INNER JOIN .tsupplier s ON s.sup_kode = h.bpj_sup_kode

@@ -458,9 +458,9 @@ const getById = async (nomor) => {
 // GENERATE NOMOR — PJG/NNNNN/YYYY per cab
 // Sesuai Delphi getmaxnomor
 // ─────────────────────────────────────────────────────────
-const generateNomor = async (conn, tanggal, cab) => {
+const generateNomor = async (conn, tanggal, cab, kodeAwal = "PJG") => {
   const tahun = new Date(tanggal).getFullYear();
-  const prefix = `PJG/`;
+  const prefix = `${kodeAwal}/`;
   const suffix = `/${tahun}`;
 
   // Lock table level agar aman dari race condition
@@ -468,7 +468,7 @@ const generateNomor = async (conn, tanggal, cab) => {
     `SELECT IFNULL(MAX(CAST(SUBSTRING(pojh_nomor, 5, 5) AS UNSIGNED)), 0) AS max_val
    FROM tpojasa_hdr
    WHERE pojh_nomor LIKE ?`,
-    [`PJG/%/${tahun}`],
+    [`${kodeAwal}/%/${tahun}`],
   );
   const next = parseInt(row.max_val, 10) + 1;
   return `${prefix}${String(next).padStart(5, "0")}${suffix}`;
@@ -940,7 +940,7 @@ const saveSpanduk = async (data, userKode, isNew) => {
     let nomor = lama;
     if (isNew) {
       for (let i = 0; i < 3; i++) {
-        nomor = await generateNomor(conn, Tanggal, CAB_SPANDUK);
+        nomor = await generateNomor(conn, Tanggal, CAB_SPANDUK, "PJS");
         try {
           await conn.query(
             `INSERT INTO tpojasa_hdr

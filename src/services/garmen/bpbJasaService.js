@@ -19,8 +19,9 @@ const getBrowse = async (tglAwal, tglAkhir, cab = "") => {
       COALESCE(po.pojh_spk_nomor, pm.poe_spk_nomor) AS Spk_Nomor,
       sk.spk_nama           AS SPK,
       h.bpj_jumlah          AS Jumlah,
-      COALESCE(po.pojh_tarif, ROUND(pm.poe_total_bersih / NULLIF(pm.poe_jumlah, 0), 4)) AS Tarif,
-      h.bpj_jumlah * COALESCE(po.pojh_tarif, ROUND(pm.poe_total_bersih / NULLIF(pm.poe_jumlah, 0), 4)) AS Total,
+      IF(h.bpj_nilai IS NOT NULL, ROUND(h.bpj_nilai / NULLIF(h.bpj_jumlah, 0), 4),
+         COALESCE(po.pojh_tarif, ROUND(pm.poe_total_bersih / NULLIF(pm.poe_jumlah, 0), 4))) AS Tarif,
+      COALESCE(h.bpj_nilai, h.bpj_jumlah * COALESCE(po.pojh_tarif, ROUND(pm.poe_total_bersih / NULLIF(pm.poe_jumlah, 0), 4))) AS Total,
       IF(h.bpj_status_inv = 1, 'Sudah', 'Belum')       AS Voucher_bayar,
       IF(h.bpj_bayar_realisasi = 1, 'Sudah', 'Belum')  AS BayarkeProduksi,
       (SELECT voud_vou_nomor FROM tvoucher_dtl
@@ -69,7 +70,7 @@ const getBrowse = async (tglAwal, tglAkhir, cab = "") => {
 // GET BROWSE DETAIL (sub-row per periode)
 // Sesuai Delphi SQLDetail
 // ─────────────────────────────────────────────────────────
-const getBrowseDetail = async (tglAwal, tglAkhir, cab = "") => {
+const getBrowseDetailBahan = async (tglAwal, tglAkhir, cab = "") => {
   let query = `
     SELECT
       h.bpj_nomor           AS Nomor,
@@ -99,7 +100,7 @@ const getBrowseDetail = async (tglAwal, tglAkhir, cab = "") => {
 // ─────────────────────────────────────────────────────────
 // GET DETAIL BY NOMOR (expand row individual)
 // ─────────────────────────────────────────────────────────
-const getDetailByNomor = async (nomor) => {
+const getDetailByNomorBahan = async (nomor) => {
   const [rows] = await db.query(
     `SELECT
        d.bpjd_bhn_kode   AS Kode,
@@ -371,6 +372,9 @@ const deleteData = async (nomor, userCab) => {
   if (row.tgl_create !== todayWIB)
     throw new Error("Perlu Pengajuan Hapus Data.");
 
+  // BPB Jasa Spanduk: bersihkan baris terima per jasa (tanpa FK) dan sinkronkan pcs PO
+  const { hapusTerimaSpanduk } = require("./bpbJasaFormService");
+  await hapusTerimaSpanduk(db, nomor);
   await db.query(`DELETE FROM tbpj_hdr WHERE bpj_nomor = ?`, [nomor]);
   // PO Jasa MMT: status PO kembali menyesuaikan total BPB yang tersisa
   const [[mmt]] = await db.query(
@@ -535,6 +539,39 @@ const getDataCetak = async (nomor) => {
   );
   if (!hdr) throw new Error("Data tidak ditemukan.");
 
+  // BPB Jasa Spanduk: rincian per jasa
+  const [spJasa] = await db.query(
+    `SELECT t.spt_jasa AS jasa, t.spt_jumlah AS jumlah,
+            ROUND(j.spj_nilai / NULLIF(j.spj_pcs, 0), 4) AS tarif
+     FROM tpojasa_spanduk_terima t
+     INNER JOIN tbpj_hdr b ON b.bpj_nomor = t.spt_bpj_nomor
+     INNER JOIN tpojasa_spanduk_jasa j
+       ON j.spj_nomor = b.bpj_po_nomor AND j.spj_jasa = t.spt_jasa
+     WHERE t.spt_bpj_nomor = ? ORDER BY t.spt_jasa`,
+    [nomor],
+  );
+  if (spJasa.length) {
+    const [[nl]] = await db.query(
+      `SELECT bpj_nilai, bpj_po_nomor FROM tbpj_hdr WHERE bpj_nomor = ?`,
+      [nomor],
+    );
+    return {
+      ...hdr,
+      detail: [],
+      spanduk: {
+        jasa: spJasa,
+        nilai: Number(nl?.bpj_nilai) || 0,
+        rincian:
+          (
+            await require("./bpbJasaFormService").getSpandukBpb(
+              nl.bpj_po_nomor,
+              nomor,
+            )
+          )?.rincian || [],
+      },
+    };
+  }
+
   // Detail: ambil dari tbpj_dtl langsung (bukan dari pojasa_dtl)
   // karena data yang sudah tersimpan ada di tbpj_dtl
   const [dtl] = await db.query(
@@ -564,7 +601,7 @@ const getExportData = async (tglAwal, tglAkhir, cab = "") => {
 // ─────────────────────────────────────────────────────────
 // EXPORT EXCEL DETAIL
 // ─────────────────────────────────────────────────────────
-const getExportDetail = async (tglAwal, tglAkhir, cab = "") => {
+const getExportDetailBahan = async (tglAwal, tglAkhir, cab = "") => {
   let query = `
     SELECT
       h.bpj_nomor                                       AS Nomor,
@@ -642,6 +679,74 @@ const cekTutupBuku = async (nomor) => {
     tanggal: row.bpj_tanggal,
     keterangan: row.bpj_keterangan,
   };
+};
+
+// ── Baris jasa BPB Jasa Spanduk (tpojasa_spanduk_terima) ──────────────
+const urutDetail = (rows) =>
+  rows.sort(
+    (a, b) =>
+      String(a.Nomor).localeCompare(String(b.Nomor)) ||
+      String(a.Kode).localeCompare(String(b.Kode)),
+  );
+
+const filterCabBpb = (cab, params) => {
+  if (Array.isArray(cab)) {
+    params.push(cab);
+    return ` AND h.bpj_cab IN (?)`;
+  }
+  if (cab && cab !== "ALL") {
+    params.push(cab);
+    return ` AND h.bpj_cab = ?`;
+  }
+  return "";
+};
+
+const getBrowseDetail = async (tglAwal, tglAkhir, cab = "") => {
+  const bahan = await getBrowseDetailBahan(tglAwal, tglAkhir, cab);
+  const params = [tglAwal, tglAkhir];
+  const filter = filterCabBpb(cab, params);
+  const [sp] = await db.query(
+    `SELECT h.bpj_nomor AS Nomor, CONCAT('JASA-', t.spt_jasa) AS Kode,
+            CONCAT('JASA ', t.spt_jasa) AS Nama, 'PCS' AS Satuan,
+            t.spt_jumlah AS Jumlah
+     FROM tpojasa_spanduk_terima t
+     INNER JOIN tbpj_hdr h ON h.bpj_nomor = t.spt_bpj_nomor
+     WHERE h.bpj_tanggal >= ? AND h.bpj_tanggal <= ?${filter}`,
+    params,
+  );
+  return urutDetail([...bahan, ...sp]);
+};
+
+const getDetailByNomor = async (nomor) => {
+  const bahan = await getDetailByNomorBahan(nomor);
+  const [sp] = await db.query(
+    `SELECT CONCAT('JASA-', spt_jasa) AS Kode, CONCAT('JASA ', spt_jasa) AS Nama,
+            'PCS' AS Satuan, spt_jumlah AS Jumlah
+     FROM tpojasa_spanduk_terima WHERE spt_bpj_nomor = ? ORDER BY spt_jasa`,
+    [nomor],
+  );
+  return [...bahan, ...sp];
+};
+
+const getExportDetail = async (tglAwal, tglAkhir, cab = "") => {
+  const bahan = await getExportDetailBahan(tglAwal, tglAkhir, cab);
+  const params = [tglAwal, tglAkhir];
+  const filter = filterCabBpb(cab, params);
+  const [sp] = await db.query(
+    `SELECT h.bpj_nomor AS Nomor, h.bpj_cab AS Cab,
+            DATE_FORMAT(h.bpj_tanggal, '%Y-%m-%d') AS Tanggal,
+            s.sup_nama AS Supplier, po.pojh_spk_nomor AS Spk_Nomor, sk.spk_nama AS SPK,
+            CONCAT('JASA-', t.spt_jasa) AS Kode, CONCAT('JASA ', t.spt_jasa) AS Nama,
+            'PCS' AS Satuan, t.spt_jumlah AS Jumlah
+     FROM tpojasa_spanduk_terima t
+     INNER JOIN tbpj_hdr h ON h.bpj_nomor = t.spt_bpj_nomor
+     LEFT JOIN tsupplier s ON s.sup_kode = h.bpj_sup_kode
+     LEFT JOIN tpojasa_hdr po ON po.pojh_nomor = h.bpj_po_nomor
+     LEFT JOIN tspk sk ON sk.spk_nomor = po.pojh_spk_nomor
+     WHERE h.bpj_tanggal >= ? AND h.bpj_tanggal <= ?${filter}`,
+    params,
+  );
+  return urutDetail([...bahan, ...sp]);
 };
 
 module.exports = {

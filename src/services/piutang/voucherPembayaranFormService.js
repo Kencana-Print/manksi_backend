@@ -931,7 +931,11 @@ const getNotaDetail = async (
 
   // BPB Jasa: batasi cabang (izin user + pilihan "BPB Jasa MMT" = P05)
   const bpjCab = cabEfektif(cabs, cabPilih);
-  if (bpjCab && bpjCab.length === 0 && (prefix === "BJG" || type === "BPJ"))
+  if (
+    bpjCab &&
+    bpjCab.length === 0 &&
+    (["BJG", "BJS"].includes(prefix) || type === "BPJ")
+  )
     throw new Error("BPB Jasa bukan cabang anda.");
 
   if (prefix === "RTG") {
@@ -963,12 +967,12 @@ const getNotaDetail = async (
       INNER JOIN tbpb_dtl ON bpb_nomor = bpbd_bpb_nomor
       INNER JOIN tpo_hdr ON bpb_po_nomor = po_nomor
       WHERE bpb_nomor = ? AND po_status_ppn = ${statusPpn}`;
-  } else if (prefix === "BJG") {
+  } else if (["BJG", "BJS"].includes(prefix)) {
     sql = `
       SELECT 'BPJ' AS Tipe, bpj_nomor AS Nomor,
              DATE_FORMAT(bpj_tanggal, '%Y-%m-%d') AS Tanggal,
              bpj_keterangan AS Keterangan,
-             COALESCE(pojh_tarif, ROUND(poe_total_bersih / NULLIF(poe_jumlah, 0), 4)) * BPJ_JUMLAH *
+             COALESCE(bpj_nilai, COALESCE(pojh_tarif, ROUND(poe_total_bersih / NULLIF(poe_jumlah, 0), 4)) * BPJ_JUMLAH) *
                IF(COALESCE(pojh_status_ppn, bpj_status_ppn)=1,((100+COALESCE(pojh_ppn, bpj_ppn))/100),1) AS Total,
              IFNULL((
                SELECT SUM(voud_total) FROM tvoucher_dtl
@@ -1095,7 +1099,7 @@ const getNotaDetail = async (
   // Query agregat (SUM tanpa GROUP BY) selalu mengembalikan 1 baris berisi NULL
   // kalau tidak ada yang cocok, jadi yang dicek harus Nomor, bukan hanya row.
   if (!row || !row.Nomor) {
-    if (prefix === "BJG") {
+    if (["BJG", "BJS"].includes(prefix)) {
       // Bedakan: nota tidak ada, di luar cabang, atau status PPN tidak sama dengan voucher
       const [[bj]] = await db.query(
         `SELECT bpj_cab AS cab,
@@ -1138,7 +1142,7 @@ const getNotaDetail = async (
   if (resolvedType === "BPE") await cekBpeVsPoe(row.Nomor, "", cabs);
   if (resolvedType === "BPJ") await cekBpjVsPoj(row.Nomor);
 
-  let nilai = Number(row.Total) - Number(row.SudahDibayar);
+  let nilai = round2(Number(row.Total) - Number(row.SudahDibayar));
   let keterangan = row.Keterangan;
 
   // DP lewat voucher PO (POB/PON) dipotongkan ke BPB milik PO tsb
@@ -1158,7 +1162,7 @@ const getNotaDetail = async (
   const nilaiMax = nilai;
 
   let bs = 0;
-  if (prefix === "BJG") bs = await getBs(kode);
+  if (["BJG", "BJS"].includes(prefix)) bs = await getBs(kode);
 
   return {
     tipe: row.Tipe,
@@ -1221,7 +1225,7 @@ const searchNota = async (
                   DATE_FORMAT(bpj_tanggal,'%Y-%m-%d') AS Tanggal,
                   bpj_keterangan AS Keterangan, 
                   sup_nama AS Supplier,
-                  (COALESCE(pojh_tarif, ROUND(poe_total_bersih / NULLIF(poe_jumlah, 0), 4)) * BPJ_JUMLAH * IF(COALESCE(pojh_status_ppn, bpj_status_ppn)=1,((100+COALESCE(pojh_ppn, bpj_ppn))/100),1)) AS Total,
+                  (COALESCE(bpj_nilai, COALESCE(pojh_tarif, ROUND(poe_total_bersih / NULLIF(poe_jumlah, 0), 4)) * BPJ_JUMLAH) * IF(COALESCE(pojh_status_ppn, bpj_status_ppn)=1,((100+COALESCE(pojh_ppn, bpj_ppn))/100),1)) AS Total,
                   IFNULL((
                     SELECT SUM(voud_total) FROM tvoucher_dtl
                     WHERE voud_nota = bpj_nomor
@@ -1234,7 +1238,7 @@ const searchNota = async (
              ${cabBpj ? "AND bpj_cab IN (?)" : ""}
              ${statusPpn === null ? "" : "AND COALESCE(pojh_status_ppn, bpj_status_ppn) = ?"}
              ${search ? "AND (bpj_nomor LIKE ? OR sup_nama LIKE ?)" : ""}
-           HAVING (Total - SudahDibayar) > 0
+           HAVING (Total - SudahDibayar) > 0.005
            ORDER BY bpj_tanggal DESC LIMIT 100`;
     params.push(supKode);
     if (cabBpj) params.push(cabBpj);

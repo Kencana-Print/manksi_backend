@@ -17,7 +17,19 @@ const cariPo = async (poNomor, conn = db) => {
     `SELECT pojh_cab AS cab FROM tpojasa_hdr WHERE pojh_nomor = ?`,
     [poNomor],
   );
-  if (g) return { isMmt: false, cab: String(g.cab || "").trim().toUpperCase() };
+  if (g) {
+    const [[sp]] = await conn.query(
+      `SELECT 1 AS ada FROM tpojasa_spanduk_hdr WHERE sph_nomor = ?`,
+      [poNomor],
+    );
+    return {
+      isMmt: false,
+      isSpanduk: !!sp,
+      cab: String(g.cab || "")
+        .trim()
+        .toUpperCase(),
+    };
+  }
   const [[m]] = await conn.query(
     `SELECT poe_cab AS cab, poe_jumlah AS jumlah, poe_status AS status
      FROM tpojasa_mmt_hdr WHERE poe_nomor = ?`,
@@ -26,7 +38,9 @@ const cariPo = async (poNomor, conn = db) => {
   if (m)
     return {
       isMmt: true,
-      cab: String(m.cab || "").trim().toUpperCase(),
+      cab: String(m.cab || "")
+        .trim()
+        .toUpperCase(),
       jumlah: Number(m.jumlah) || 0,
       status: m.status,
     };
@@ -47,11 +61,15 @@ const syncStatusPoMmt = async (conn, poNomor, tutup = false) => {
   );
   const total = Number(t.total) || 0;
   const status =
-    total > 0 && (tutup || total >= Number(po.jumlah)) ? "CLOSE" : total > 0 ? "PROSES" : "OPEN";
-  await conn.query(`UPDATE tpojasa_mmt_hdr SET poe_status = ? WHERE poe_nomor = ?`, [
-    status,
-    poNomor,
-  ]);
+    total > 0 && (tutup || total >= Number(po.jumlah))
+      ? "CLOSE"
+      : total > 0
+        ? "PROSES"
+        : "OPEN";
+  await conn.query(
+    `UPDATE tpojasa_mmt_hdr SET poe_status = ? WHERE poe_nomor = ?`,
+    [status, poNomor],
+  );
 };
 
 // ─────────────────────────────────────────────────────────
@@ -59,17 +77,17 @@ const syncStatusPoMmt = async (conn, poNomor, tutup = false) => {
 // Format: BJG/NNNNN/YYYY — global (no cab filter)
 // Sesuai Delphi getmaxnomor
 // ─────────────────────────────────────────────────────────
-const generateNomor = async (tanggal, conn) => {
+const generateNomor = async (tanggal, conn, kodeAwal = "BJG") => {
   const tahun = new Date(tanggal).getFullYear();
   const [[row]] = await conn.query(
     `SELECT IFNULL(MAX(CAST(MID(bpj_nomor, 5, 5) AS UNSIGNED)), 0) AS max_val
      FROM tbpj_hdr
-     WHERE RIGHT(bpj_nomor, 4) = ?
+     WHERE bpj_nomor LIKE ? AND RIGHT(bpj_nomor, 4) = ?
      FOR UPDATE`,
-    [String(tahun)],
+    [`${kodeAwal}/%`, String(tahun)],
   );
   const next = parseInt(row.max_val, 10) + 1;
-  return `BJG/${String(next).padStart(5, "0")}/${tahun}`;
+  return `${kodeAwal}/${String(next).padStart(5, "0")}/${tahun}`;
 };
 
 // ─────────────────────────────────────────────────────────
@@ -110,6 +128,11 @@ const getDataPO = async (poNomor) => {
     [poNomor],
   );
   if (!hdr) return getDataPoMmt(poNomor);
+
+  // PO Jasa Spanduk: tanpa detail bahan, terima dicatat per jasa
+  const spanduk = await getSpandukBpb(poNomor);
+  if (spanduk)
+    return { header: { ...hdr, is_spanduk: 1 }, detail: [], spanduk };
 
   // Detail bahan (filter statuspotong <> 1, sesuai Delphi)
   const [dtl] = await db.query(
@@ -505,6 +528,29 @@ const getById = async (nomor) => {
   );
   if (!hdr) return null;
 
+  // PO Jasa Spanduk: tanpa detail bahan dan tanpa realisasi minta
+  const spandukBpb = await getSpandukBpb(hdr.bpj_po_nomor, nomor);
+  if (spandukBpb) {
+    hdr.is_spanduk = 1;
+    hdr.tgl_minta = "";
+    hdr.nama_kain = "";
+    hdr.sat_kain = "";
+    hdr.jml_kain = 0;
+    hdr.sudah_kain = 0;
+    hdr.kurang_kain = 0;
+    hdr.sup_kode_kain = "";
+    const st = await statusTutup(nomor, hdr.bpj_tanggal);
+    return {
+      header: hdr,
+      detail: [],
+      spanduk: spandukBpb,
+      pin5Status: st.pin5Status,
+      pin5Urut: st.pin5Urut,
+      isClose: st.isClose,
+      babaranStd: 0,
+    };
+  }
+
   // ⬅ BARU: panel "No. Realisasi Minta (Kain)" kosong saat edit karena
   // getById tidak pernah query ulang info Realisasi Minta — sebelumnya
   // itu cuma di-fetch sekali via getDataRealisasiMinta waktu user
@@ -567,7 +613,10 @@ const getById = async (nomor) => {
   );
 
   // Cek tutup buku & PIN5 — sesuai Delphi loaddataall cekClose
-  const { isClose, pin5Status, pin5Urut } = await statusTutup(nomor, hdr.bpj_tanggal);
+  const { isClose, pin5Status, pin5Urut } = await statusTutup(
+    nomor,
+    hdr.bpj_tanggal,
+  );
 
   // Info babaran std untuk komponen aktif
   let babaranStd = 0;
@@ -658,7 +707,10 @@ const getByIdMmt = async (nomor) => {
   hdr.sudah_kain = 0;
   hdr.kurang_kain = 0;
   hdr.sup_kode_kain = "";
-  const { isClose, pin5Status, pin5Urut } = await statusTutup(nomor, hdr.bpj_tanggal);
+  const { isClose, pin5Status, pin5Urut } = await statusTutup(
+    nomor,
+    hdr.bpj_tanggal,
+  );
   return {
     header: hdr,
     detail: [],
@@ -709,12 +761,15 @@ const save = async (data, userKode, isNew) => {
   const po = await cariPo(PoNomor);
   if (!po) throw new Error(`PO ${PoNomor} tidak ditemukan.`);
   const isMmt = po.isMmt;
-  const Cab = String(po.cab || data.Cab || "").trim().toUpperCase();
+  const Cab = String(po.cab || data.Cab || "")
+    .trim()
+    .toUpperCase();
   // PO Jasa MMT boleh cabang MMT mana pun (P05/P02/MT1...), selama dalam izin user
-  if (Cab && !isMmt && !CAB_BPB_JASA.includes(Cab))
+  if (Cab && !isMmt && !po.isSpanduk && !CAB_BPB_JASA.includes(Cab))
     throw new Error(`Cabang ${Cab} tidak bisa membuat BPB Jasa.`);
   if (Cab && cabs && !cabs.includes(Cab))
     throw new Error("PO tsb bukan cabang anda.");
+  if (po.isSpanduk) return saveSpanduk(data, userKode, isNew, { Cab });
   if (!SupKode) throw new Error("PO tidak valid.");
   if (!JumlahTerima || Number(JumlahTerima) <= 0)
     throw new Error("Jumlah Terima masih kosong.");
@@ -1021,7 +1076,353 @@ const save = async (data, userKode, isNew) => {
   }
 };
 
+// ── BPB Jasa Spanduk ──────────────────────────────────────────────────
+// PO spanduk: tpojasa_spanduk_hdr/jasa/lain. Terima dicatat per jasa di
+// tpojasa_spanduk_terima; bpj_jumlah = total pcs (jahit + lipat), bpj_nilai =
+// nilai tagihan sebelum PPN (dibaca Voucher dan Daftar Hutang).
+const KODE_DTL_SPANDUK = { JAHIT: "JASA-JAHIT", LIPAT: "JASA-LIPAT" };
+const angkaBpb = (v) => Number(v) || 0;
+const bulat2Bpb = (v) => Math.round((Number(v) + Number.EPSILON) * 100) / 100;
+
+// Nilai BPB = pcs terima per jasa x (nilai jasa PO / pcs jasa PO), ditambah
+// biaya lain-lain PO secara proporsional terhadap nilai jasa yang diterima.
+const hitungNilaiBpbSpanduk = (sp, terima) => {
+  let pcs = 0;
+  let nilaiJasa = 0;
+  for (const j of sp.jasa) {
+    const t = angkaBpb(terima[j.jasa]);
+    pcs += t;
+    if (j.pcs > 0) nilaiJasa += (t * j.nilai) / j.pcs;
+  }
+  const nilaiLain =
+    sp.totalJasa > 0 ? (sp.totalLain * nilaiJasa) / sp.totalJasa : 0;
+  return {
+    pcs: bulat2Bpb(pcs),
+    nilaiJasa: bulat2Bpb(nilaiJasa),
+    nilaiLain: bulat2Bpb(nilaiLain),
+    nilai: bulat2Bpb(nilaiJasa + nilaiLain),
+  };
+};
+
+// null bila PO bukan PO Jasa Spanduk. nomorBpb = BPB yang sedang diedit ("" = baru):
+// terimanya tidak dihitung sebagai "sudah".
+const getSpandukBpb = async (poNomor, nomorBpb = "", conn = db) => {
+  const [[sph]] = await conn.query(
+    `SELECT sph_spk_panjang AS panjang, sph_total_jasa AS totalJasa,
+            sph_total_lain AS totalLain, sph_total AS total
+     FROM tpojasa_spanduk_hdr WHERE sph_nomor = ?`,
+    [poNomor],
+  );
+  if (!sph) return null;
+  const [jasa] = await conn.query(
+    `SELECT j.spj_jasa AS jasa, j.spj_pcs AS pcs, j.spj_nilai AS nilai,
+       j.spj_tarif_dasar AS tarif_dasar, j.spj_tarif_listrik AS tarif_listrik,
+       j.spj_pjg_tambah AS pjg_tambah, j.spj_pcs_tambah AS pcs_tambah,
+       j.spj_tarif_tambah AS tarif_tambah, j.spj_pcs_tali AS pcs_tali,
+       j.spj_tarif_tali AS tarif_tali, j.spj_jml_plong AS jml_plong,
+       j.spj_pcs_plong AS pcs_plong, j.spj_tarif_plong AS tarif_plong,
+       IFNULL((SELECT SUM(t.spt_jumlah) FROM tpojasa_spanduk_terima t
+               INNER JOIN tbpj_hdr b ON b.bpj_nomor = t.spt_bpj_nomor
+               WHERE b.bpj_po_nomor = ? AND t.spt_jasa = j.spj_jasa
+                 AND b.bpj_nomor <> ?), 0) AS sudah,
+       IFNULL((SELECT SUM(t.spt_jumlah) FROM tpojasa_spanduk_terima t
+               WHERE t.spt_bpj_nomor = ? AND t.spt_jasa = j.spj_jasa), 0) AS terima
+     FROM tpojasa_spanduk_jasa j
+     WHERE j.spj_nomor = ? ORDER BY j.spj_jasa`,
+    [poNomor, nomorBpb, nomorBpb, poNomor],
+  );
+  const [lain] = await conn.query(
+    `SELECT spl_nourut AS nourut, spl_nama AS nama, spl_jumlah AS jumlah,
+            spl_nominal AS nominal
+     FROM tpojasa_spanduk_lain WHERE spl_nomor = ? ORDER BY spl_nourut`,
+    [poNomor],
+  );
+  const out = {
+    panjang: angkaBpb(sph.panjang),
+    totalJasa: angkaBpb(sph.totalJasa),
+    totalLain: angkaBpb(sph.totalLain),
+    total: angkaBpb(sph.total),
+    jasa: jasa.map((j) => {
+      const pcs = angkaBpb(j.pcs);
+      const nilai = angkaBpb(j.nilai);
+      const sudah = angkaBpb(j.sudah);
+      return {
+        jasa: j.jasa,
+        pcs,
+        nilai,
+        tarif: pcs > 0 ? Math.round((nilai / pcs) * 10000) / 10000 : 0,
+        sudah,
+        terima: angkaBpb(j.terima),
+        sisa: Math.max(pcs - sudah, 0),
+      };
+    }),
+    lain: lain.map((l) => ({
+      nourut: Number(l.nourut),
+      nama: l.nama,
+      jumlah: angkaBpb(l.jumlah),
+      nominal: angkaBpb(l.nominal),
+    })),
+  };
+  const terimaJasa = Object.fromEntries(
+    out.jasa.map((j) => [j.jasa, j.terima]),
+  );
+  out.nilaiBpb = hitungNilaiBpbSpanduk(out, terimaJasa);
+
+  // Rincian upah per komponen (sama dengan cetak PO). Nilai BPB = nilai PO x
+  // (pcs terima / pcs jasa); biaya lain ikut rasio nilai jasa yang diterima.
+  const rincian = [];
+  const tambahRincian = (kode, uraian, qty, tarif, pcsJasa) => {
+    const q = angkaBpb(qty);
+    const t = angkaBpb(tarif);
+    if (q <= 0) return;
+    rincian.push({
+      jasa: kode,
+      uraian,
+      qty: q,
+      tarif: t,
+      nilaiPo: q * t,
+      perPcs: pcsJasa > 0 ? (q * t) / pcsJasa : 0,
+    });
+  };
+  for (const j of jasa) {
+    const pcs = angkaBpb(j.pcs);
+    if (j.jasa === "JAHIT") {
+      tambahRincian("JAHIT", "Upah jahit", pcs, j.tarif_dasar, pcs);
+      tambahRincian("JAHIT", "Upah listrik (jahit)", pcs, j.tarif_listrik, pcs);
+      tambahRincian(
+        "JAHIT",
+        `Jahit tambahan (panjang tambah ${angkaBpb(j.pjg_tambah)})`,
+        j.pcs_tambah,
+        j.tarif_tambah,
+        pcs,
+      );
+      tambahRincian("JAHIT", "Tambah tali", j.pcs_tali, j.tarif_tali, pcs);
+    } else {
+      tambahRincian("LIPAT", "Upah lipat", pcs, j.tarif_dasar, pcs);
+      tambahRincian("LIPAT", "Upah listrik (lipat)", pcs, j.tarif_listrik, pcs);
+      tambahRincian(
+        "LIPAT",
+        `Plong / kemplong (${Number(j.jml_plong) || 0} plong)`,
+        j.pcs_plong,
+        j.tarif_plong,
+        pcs,
+      );
+    }
+  }
+  for (const l of lain) tambahRincian("LAIN", l.nama, l.jumlah, l.nominal, 0);
+
+  const rasioLain =
+    out.totalJasa > 0 ? out.nilaiBpb.nilaiJasa / out.totalJasa : 0;
+  out.rincian = rincian.map((r) => {
+    const pcsJasa = out.jasa.find((j) => j.jasa === r.jasa)?.pcs || 0;
+    const rasio =
+      r.jasa === "LAIN"
+        ? rasioLain
+        : pcsJasa > 0
+          ? (terimaJasa[r.jasa] || 0) / pcsJasa
+          : 0;
+    return { ...r, qtyBpb: r.qty * rasio, nilai: bulat2Bpb(r.nilaiPo * rasio) };
+  });
+  return out;
+};
+
+// Samakan pojd_jumlah_terima / pojd_status baris pelacak di tpojasa_dtl dengan
+// terima BPB. kecualiBpj = BPB yang sedang dihapus.
+const syncDtlTerimaSpanduk = async (conn, poNomor, kecualiBpj = "") => {
+  const [jasa] = await conn.query(
+    `SELECT spj_jasa AS jasa, spj_pcs AS pcs
+     FROM tpojasa_spanduk_jasa WHERE spj_nomor = ?`,
+    [poNomor],
+  );
+  if (!jasa.length) return;
+  const [rows] = await conn.query(
+    `SELECT t.spt_jasa AS jasa, SUM(t.spt_jumlah) AS terima
+     FROM tpojasa_spanduk_terima t
+     INNER JOIN tbpj_hdr b ON b.bpj_nomor = t.spt_bpj_nomor
+     WHERE b.bpj_po_nomor = ? AND b.bpj_nomor <> ?
+     GROUP BY t.spt_jasa`,
+    [poNomor, kecualiBpj],
+  );
+  const peta = new Map(rows.map((r) => [r.jasa, angkaBpb(r.terima)]));
+  for (const j of jasa) {
+    const terima = peta.get(j.jasa) || 0;
+    await conn.query(
+      `UPDATE tpojasa_dtl SET pojd_jumlah_terima = ?, pojd_status = ?
+       WHERE pojd_pojh_nomor = ? AND pojd_bhn_kode = ?`,
+      [
+        terima,
+        terima >= angkaBpb(j.pcs) ? 1 : 0,
+        poNomor,
+        KODE_DTL_SPANDUK[j.jasa],
+      ],
+    );
+  }
+};
+
+// Dipanggil sebelum DELETE tbpj_hdr (tidak ada FK ke tpojasa_spanduk_terima).
+// Aman untuk BPB non-spanduk (tidak ada baris yang terhapus).
+const hapusTerimaSpanduk = async (conn, nomor) => {
+  const [[b]] = await conn.query(
+    `SELECT bpj_po_nomor AS po FROM tbpj_hdr WHERE bpj_nomor = ?`,
+    [nomor],
+  );
+  await conn.query(
+    `DELETE FROM tpojasa_spanduk_terima WHERE spt_bpj_nomor = ?`,
+    [nomor],
+  );
+  if (b?.po) await syncDtlTerimaSpanduk(conn, b.po, nomor);
+};
+
+const saveSpanduk = async (data, userKode, isNew, { Cab }) => {
+  const {
+    Tanggal,
+    PoNomor,
+    Jatuhtempo,
+    TerimaRows = [],
+    pin5Status = "",
+    pin5Urut = null,
+  } = data;
+  if (!Tanggal) throw new Error("Tanggal wajib diisi.");
+  if (!isNew && !data.Nomor) throw new Error("Nomor BPB wajib.");
+  if (!isNew && (await cekStatusInv(data.Nomor)))
+    throw new Error(
+      "Sudah dibuat Voucher Pembayaran. BPB Jasa Spanduk tidak bisa diubah.",
+    );
+
+  const conn = await db.getConnection();
+  try {
+    await conn.beginTransaction();
+
+    // Kunci PO supaya dua BPB yang disimpan bersamaan tidak sama-sama lolos
+    const [[po]] = await conn.query(
+      `SELECT pojh_status AS status, pojh_sup_kode AS sup,
+              pojh_gdgp_kode AS gdgp
+       FROM tpojasa_hdr WHERE pojh_nomor = ? FOR UPDATE`,
+      [PoNomor],
+    );
+    if (!po) throw new Error(`PO ${PoNomor} tidak ditemukan.`);
+    // Spanduk: gudang tujuan = gudang PO (GP036), tidak diinput user
+    const GdgpKode = po.gdgp;
+    if (!GdgpKode)
+      throw new Error(`PO ${PoNomor} tidak punya gudang produksi.`);
+    if (isNew && Number(po.status) === 1)
+      throw new Error(`PO ${PoNomor} sudah CLOSE. BPB baru tidak bisa dibuat.`);
+
+    if (!isNew) {
+      const [[lama]] = await conn.query(
+        `SELECT bpj_po_nomor AS po FROM tbpj_hdr WHERE bpj_nomor = ? FOR UPDATE`,
+        [data.Nomor],
+      );
+      if (!lama) throw new Error("BPB tidak ditemukan.");
+      if (lama.po !== PoNomor)
+        throw new Error("PO pada BPB tidak bisa diubah.");
+    }
+
+    const sp = await getSpandukBpb(PoNomor, isNew ? "" : data.Nomor, conn);
+    if (!sp) throw new Error(`PO ${PoNomor} bukan PO Jasa Spanduk.`);
+
+    const terima = Object.fromEntries(sp.jasa.map((j) => [j.jasa, 0]));
+    for (const r of TerimaRows) {
+      const kode = String(r.jasa || "").toUpperCase();
+      if (!(kode in terima))
+        throw new Error(`Jasa ${kode || "-"} tidak ada di PO ini.`);
+      const n = bulat2Bpb(r.jumlah);
+      if (n < 0) throw new Error(`Jumlah terima ${kode} tidak valid.`);
+      terima[kode] += n;
+    }
+    for (const j of sp.jasa) {
+      if (terima[j.jasa] > j.sisa + 0.0001)
+        throw new Error(
+          `Terima ${j.jasa} ${terima[j.jasa].toLocaleString("id-ID")} melebihi sisa PO (${j.sisa.toLocaleString("id-ID")}).`,
+        );
+    }
+    const h = hitungNilaiBpbSpanduk(sp, terima);
+    if (!(h.pcs > 0)) throw new Error("Jumlah Terima masih kosong.");
+
+    let nomor = isNew ? await generateNomor(Tanggal, conn, "BJS") : data.Nomor;
+    if (isNew) {
+      await conn.query(
+        `INSERT INTO tbpj_hdr
+           (bpj_nomor, bpj_tanggal, bpj_po_nomor, bpj_sup_kode,
+            bpj_jatuhtempo, bpj_jumlah, bpj_nilai, bpj_gdgp_kode, bpj_cab,
+            bpj_supplier, bpj_nomaterial, bpj_bhn_kode,
+            bpj_qty_berat, bpj_sat_berat,
+            bpj_komponen, bpj_kelompok_tujuan, bpj_alasan,
+            date_create, user_create)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '', '', '', 0, '', '', '', '', NOW(), ?)`,
+        [
+          nomor,
+          Tanggal,
+          PoNomor,
+          po.sup,
+          Jatuhtempo || Tanggal,
+          h.pcs,
+          h.nilai,
+          GdgpKode,
+          Cab,
+          userKode,
+        ],
+      );
+    } else {
+      await conn.query(
+        `UPDATE tbpj_hdr SET
+           bpj_tanggal = ?, bpj_jatuhtempo = ?, bpj_jumlah = ?, bpj_nilai = ?,
+           bpj_gdgp_kode = ?, date_modified = NOW(), user_modified = ?
+         WHERE bpj_nomor = ?`,
+        [
+          Tanggal,
+          Jatuhtempo || Tanggal,
+          h.pcs,
+          h.nilai,
+          GdgpKode,
+          userKode,
+          nomor,
+        ],
+      );
+    }
+
+    await conn.query(
+      `DELETE FROM tpojasa_spanduk_terima WHERE spt_bpj_nomor = ?`,
+      [nomor],
+    );
+    for (const j of sp.jasa) {
+      if (!(terima[j.jasa] > 0)) continue;
+      await conn.query(
+        `INSERT INTO tpojasa_spanduk_terima (spt_bpj_nomor, spt_jasa, spt_jumlah)
+         VALUES (?, ?, ?)`,
+        [nomor, j.jasa, terima[j.jasa]],
+      );
+    }
+    await syncDtlTerimaSpanduk(conn, PoNomor);
+
+    if (data.StatusPo !== undefined) {
+      await conn.query(
+        `UPDATE tpojasa_hdr SET pojh_status = ? WHERE pojh_nomor = ?`,
+        [data.StatusPo ? 1 : 0, PoNomor],
+      );
+    }
+
+    if (pin5Status === "ACC" && pin5Urut) {
+      await conn.query(
+        `UPDATE tspk_pin5 SET pin_dipakai = 'Y'
+         WHERE pin_trs = 'BPB JASA' AND pin_nomor = ? AND pin_urut = ?`,
+        [nomor, pin5Urut],
+      );
+    }
+
+    await conn.commit();
+    return nomor;
+  } catch (err) {
+    await conn.rollback();
+    throw err;
+  } finally {
+    conn.release();
+  }
+};
+
 module.exports = {
+  hapusTerimaSpanduk,
+  getSpandukBpb,
   generateNomor,
   getDataPO,
   getDataRealisasiMinta,
