@@ -174,6 +174,13 @@ router.get(
   checkPermission(262, "view"),
   controller.getPembatalanSpkList,
 );
+// Detail alasan/dampak pembatalan, hak menu 262 (endpoint web memakai hak menu Sales Order)
+router.get(
+  "/pembatalan-spk/:nomor/detail",
+  verifyToken,
+  checkPermission(262, "view"),
+  controller.getPembatalanSpkDetail,
+);
 router.post(
   "/pembatalan-spk/otorisasi",
   verifyToken,

@@ -417,6 +417,18 @@ const getPembatalanSpkList = async (req, res) => {
   }
 };
 
+const getPembatalanSpkDetail = async (req, res) => {
+  try {
+    const {
+      getPembatalanDetail,
+    } = require("../../services/penjualan/salesOrderService");
+    const data = await getPembatalanDetail(req.params.nomor);
+    res.status(200).json({ success: true, data });
+  } catch (error) {
+    res.status(400).json({ success: false, message: error.message });
+  }
+};
+
 const submitPembatalanSpkOtorisasi = async (req, res) => {
   try {
     const { nomor, status_acc } = req.body;
@@ -619,6 +631,7 @@ module.exports = {
   getSpkCetakUlangList,
   submitSpkCetakUlangOtorisasi,
   getPembatalanSpkList,
+  getPembatalanSpkDetail,
   submitPembatalanSpkOtorisasi,
   getGantiQtyKainList,
   submitGantiQtyKainOtorisasi,
