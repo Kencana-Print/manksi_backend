@@ -36,23 +36,46 @@ const getData = async ({ tanggal, sembunyiNol = false }) => {
     [tgl],
   );
 
-  // PO terakhir per bahan (hasil sudah terurut terbaru dulu, ambil kemunculan pertama)
+  // Supplier terakhir per bahan: dari PO Bahan (tanggal PO) atau dari dokumen
+  // Pembuatan Barcode mode stok opname (tanggal kedatangan), mana yang terbaru.
+  // Tanggal sama: opname menang (stok yang ada sekarang berasal dari opname).
   const [po] = await db.query(
     `SELECT d.pod_bhn_kode AS kode,
             COALESCE(NULLIF(d.pod_sup_kode, ''), h.po_sup_kode) AS sup_kode,
-            s.sup_nama
+            s.sup_nama,
+            DATE_FORMAT(h.po_tanggal, '%Y-%m-%d') AS tgl, h.po_nomor AS nomor,
+            0 AS prioritas
      FROM tpo_dtl d
      JOIN tpo_hdr h ON h.po_nomor = d.pod_po_nomor
      LEFT JOIN tsupplier s ON s.sup_kode = COALESCE(NULLIF(d.pod_sup_kode, ''), h.po_sup_kode)
      WHERE d.pod_bhn_kode LIKE 'SB%' AND h.po_jenis = 5 AND h.po_close <> 9
-       AND h.po_tanggal <= ?
-     ORDER BY h.po_tanggal DESC, h.po_nomor DESC`,
+       AND h.po_tanggal <= ?`,
     [tgl],
   );
+  const [opname] = await db.query(
+    `SELECT DISTINCT d.bard_kode AS kode, h.bar_sup_kode AS sup_kode, s.sup_nama,
+            DATE_FORMAT(h.bar_tgl_datang, '%Y-%m-%d') AS tgl, h.bar_nomor AS nomor,
+            1 AS prioritas
+     FROM tbahan_barcode_dtl d
+     INNER JOIN tbahan_barcode_hdr h ON h.bar_nomor = d.bard_nomor
+     LEFT JOIN tsupplier s ON s.sup_kode = h.bar_sup_kode
+     WHERE h.bar_opname = 'Y' AND IFNULL(h.bar_sup_kode, '') <> ''
+       AND h.bar_tgl_datang IS NOT NULL AND h.bar_tgl_datang <= ?
+       AND d.bard_kode LIKE 'SB%'`,
+    [tgl],
+  );
+  // Urut: tanggal terbaru, lalu opname dulu, lalu nomor terbaru; ambil kemunculan pertama
   const supplierByKode = new Map();
-  po.forEach((p) => {
-    if (!supplierByKode.has(p.kode)) supplierByKode.set(p.kode, p);
-  });
+  [...po, ...opname]
+    .sort(
+      (a, b) =>
+        String(b.tgl).localeCompare(String(a.tgl)) ||
+        b.prioritas - a.prioritas ||
+        String(b.nomor).localeCompare(String(a.nomor)),
+    )
+    .forEach((p) => {
+      if (!supplierByKode.has(p.kode)) supplierByKode.set(p.kode, p);
+    });
 
   // Stok gudang produksi = Realisasi aktif ke gudang produksi - Pemakaian (aktual + waste)
   const [diterimaProduksi] = await db.query(
