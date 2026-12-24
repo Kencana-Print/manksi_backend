@@ -606,7 +606,7 @@ const approveBulk = async (nomorList) => {
 const getBrowseScanMuat = async (tglAwal, tglAkhir) => {
   const [rows] = await db.query(
     `SELECT
-       IF(h.sj_approve=1,'Sudah', IF(h.sj_approve=2,'Batal','')) AS Approved,
+       h.sj_approve                              AS Approved,
        h.sj_nomor                                AS Nomor,
        DATE_FORMAT(h.sj_tanggal,'%Y-%m-%d')      AS Tanggal,
        v.divisi                                  AS Divisi,

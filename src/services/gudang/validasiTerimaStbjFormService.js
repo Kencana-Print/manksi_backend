@@ -78,8 +78,10 @@ const pcsStbjPerSpk = async (q, stbjNomor) => {
 
 // ─────────────────────────────────────────────
 // HITUNG ULANG STATUS DOKUMEN (PROSES / SELESAI). Panggil di dalam transaksi.
-// SELESAI bila: semua koli aktif STBJ diterima di dokumen ini, setiap SPK
-// aktif punya pcs fisik, snapshot = pcs STBJ saat ini, dan selisih beralasan.
+// SELESAI bila semua koli aktif STBJ diterima di dokumen ini. Pcs fisik
+// OPSIONAL (hanya untuk melaporkan selisih): kosong = pcs mengikuti STBJ.
+// Bila sebuah SPK sudah dilaporkan, snapshot harus = pcs STBJ saat ini dan
+// selisihnya harus beralasan.
 // ─────────────────────────────────────────────
 const hitungStatus = async (conn, hdr) => {
   const [koli] = await conn.query(
@@ -106,18 +108,19 @@ const hitungStatus = async (conn, hdr) => {
       break;
     }
     const d = dtlMap.get(k.spk);
-    if (!d || d.ktd_pcs_fisik === null) {
-      selesai = false;
-      break;
-    }
-    const pcsLive = live.get(k.spk) || 0;
-    if (!sama(d.ktd_pcs_stbj, pcsLive)) {
-      selesai = false;
-      break;
-    }
-    if (!sama(d.ktd_pcs_fisik, pcsLive) && !String(d.ktd_alasan || "").trim()) {
-      selesai = false;
-      break;
+    if (d && d.ktd_pcs_fisik !== null) {
+      const pcsLive = live.get(k.spk) || 0;
+      if (!sama(d.ktd_pcs_stbj, pcsLive)) {
+        selesai = false;
+        break;
+      }
+      if (
+        !sama(d.ktd_pcs_fisik, pcsLive) &&
+        !String(d.ktd_alasan || "").trim()
+      ) {
+        selesai = false;
+        break;
+      }
     }
   }
 

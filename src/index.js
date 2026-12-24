@@ -320,6 +320,7 @@ const stokAccVsMkaRoutes = require("./routes/laporan/gudang-garmen/stokAccVsMkaR
 const monitoringMakloonRoutes = require("./routes/laporan/gudang-garmen/monitoringMakloonRoutes");
 const stokDcRoutes = require("./routes/laporan/gudang-garmen/stokDcRoutes");
 const stokBarangJadiRoutes = require("./routes/laporan/gudang-garmen/stokBarangJadiRoutes");
+const stokFgRoutes = require("./routes/laporan/gudang-garmen/stokFgRoutes");
 const kartuStokBarangJadiRoutes = require("./routes/laporan/gudang-garmen/kartuStokBarangJadiRoutes");
 const mutasiStokBarangJadiRoutes = require("./routes/laporan/gudang-garmen/mutasiStokBarangJadiRoutes");
 const standartBabaranVsRealisasiRoutes = require("./routes/laporan/gudang-garmen/standartBabaranVsRealisasiRoutes");
@@ -1024,6 +1025,7 @@ app.use(
 );
 app.use("/api/laporan/gudang-garmen/stok-dc", stokDcRoutes);
 app.use("/api/laporan/gudang-garmen/stok-barang-jadi", stokBarangJadiRoutes);
+app.use("/api/laporan/gudang-garmen/stok-fg", stokFgRoutes);
 app.use(
   "/api/laporan/gudang-garmen/kartu-stok-barangjadi",
   kartuStokBarangJadiRoutes,

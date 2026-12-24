@@ -6,6 +6,9 @@ const getBrowse = async (gudang = "", canLihatCus = false) => {
   if (gudang) {
     gdgFilter = `WHERE mst_gdg_kode LIKE ?`;
     params.push(`%${gudang}%`);
+  } else {
+    // Area produksi: Gudang FG (GFG01) punya laporan sendiri (Stok FG)
+    gdgFilter = `WHERE mst_gdg_kode <> 'GFG01'`;
   }
 
   const custCols = canLihatCus
@@ -80,7 +83,7 @@ const getExportData = async (gudang = "", canLihatCus = false) => {
       INNER JOIN vmasterstok_jadi m ON m.vkode = b.brg_kode
       LEFT JOIN tspk s ON s.SPK_Nomor = b.Brg_kode
       LEFT JOIN tmemospk o ON o.mSPK_Nomor = b.Brg_kode
-      WHERE m.vgdg LIKE ?
+      WHERE m.vgdg LIKE ? ${gudang ? "" : "AND m.vgdg <> 'GFG01'"}
       GROUP BY b.brg_kode
     ) x
     LEFT JOIN tcustomer c ON c.Cus_kode = x.Kodecus
