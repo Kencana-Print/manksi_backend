@@ -778,10 +778,9 @@ const submitHapusDataOtorisasi = async (
         await hapusTerimaSpanduk(conn, nomor);
         await conn.query(`DELETE FROM tbpj_hdr WHERE bpj_Nomor = ?`, [nomor]);
       } else if (trxType === "HAPUS MUTASI PRODUKSI") {
-        await conn.query(
-          `DELETE FROM tmutasiproduksi_hdr WHERE mph_nomor = ?`,
-          [nomor],
-        );
+        // Hapus detail + header, lalu kembalikan kiriman Pra-LHK ke antrean
+        const { hapusMutasi } = require("../garmen/mutasiProduksiService");
+        await hapusMutasi(conn, nomor);
       }
     }
 

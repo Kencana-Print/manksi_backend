@@ -262,6 +262,41 @@ const getListCabang = async () => {
 };
 
 // ─────────────────────────────────────────────────────────
+// HAPUS MUTASI (dipakai hapus langsung dan Approval Hapus Data)
+// Mutasi hasil validasi Pra-LHK Sewing: kiriman dikembalikan ke antrean
+// validasi (plsd_mph_nomor dikosongkan, dokumen VALID kembali MENUNGGU).
+// Harus dipanggil di dalam transaksi milik pemanggil.
+// ─────────────────────────────────────────────────────────
+const hapusMutasi = async (conn, nomor) => {
+  const [terkait] = await conn.query(
+    `SELECT DISTINCT plsd_pls_id AS id
+     FROM tpralhk_sewing_dtl
+     WHERE plsd_mph_nomor = ?
+     FOR UPDATE`,
+    [nomor],
+  );
+  if (terkait.length > 0) {
+    await conn.query(
+      `UPDATE tpralhk_sewing_dtl SET plsd_mph_nomor = NULL
+       WHERE plsd_mph_nomor = ?`,
+      [nomor],
+    );
+    await conn.query(
+      `UPDATE tpralhk_sewing_hdr
+       SET pls_status = 'MENUNGGU', user_validasi = NULL, date_validasi = NULL
+       WHERE pls_id IN (?) AND pls_status = 'VALID'`,
+      [terkait.map((r) => r.id)],
+    );
+  }
+  await conn.query(`DELETE FROM tmutasiproduksi_dtl WHERE mpd_mph_nomor = ?`, [
+    nomor,
+  ]);
+  await conn.query(`DELETE FROM tmutasiproduksi_hdr WHERE mph_nomor = ?`, [
+    nomor,
+  ]);
+};
+
+// ─────────────────────────────────────────────────────────
 // DELETE
 // Validasi Delphi cxButton4Click:
 //   1. Cek kepemilikan cabang
@@ -302,14 +337,7 @@ const deleteData = async (nomor, userKode, userCab) => {
   const conn = await db.getConnection();
   try {
     await conn.beginTransaction();
-    // Hapus detail dulu (antisipasi tidak ada FK cascade)
-    await conn.query(
-      `DELETE FROM tmutasiproduksi_dtl WHERE mpd_mph_nomor = ?`,
-      [nomor],
-    );
-    await conn.query(`DELETE FROM tmutasiproduksi_hdr WHERE mph_nomor = ?`, [
-      nomor,
-    ]);
+    await hapusMutasi(conn, nomor);
     await conn.commit();
   } catch (err) {
     await conn.rollback();
@@ -445,6 +473,7 @@ module.exports = {
   getListGudangProduksi,
   getListCabang,
   deleteData,
+  hapusMutasi,
   pengajuanUbah,
   pengajuanHapus,
   getPin5Status,
