@@ -1427,6 +1427,8 @@ const save = async (data, userKode, isNewMode, sebelumCommit) => {
   try {
     await conn.beginTransaction();
 
+    let nomor = isNewMode ? null : data.Nomor;
+
     await cekBlokirTerima(conn, {
       Tanggal,
       NomorSpk,
