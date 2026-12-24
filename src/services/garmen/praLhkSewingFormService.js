@@ -13,7 +13,8 @@ const getBarisMenunggu = async ({ tanggal, cab, line, spk }) => {
             d.plsd_nama AS nama, d.plsd_size AS size, d.plsd_baik AS baik,
             d.plsd_bs AS bs, d.plsd_bs_lini AS bsLini,
             d.plsd_bs_sablon AS bsSablon, d.plsd_bs_kain AS bsKain,
-            d.plsd_bs_ket AS ketBs, h.pls_leader_nama AS leader,
+            d.plsd_bs_ket AS ketBs, d.plsd_permak AS permak,
+            h.pls_leader_nama AS leader,
             h.pls_keterangan AS keterangan,
             DATE_FORMAT(h.date_create, '%H:%i') AS jam
      FROM tpralhk_sewing_hdr h
@@ -44,6 +45,7 @@ const gabung = (rows) => {
         bsLini: 0,
         bsSablon: 0,
         bsKain: 0,
+        permak: 0,
         ketBs: [],
       });
     const m = map.get(k);
@@ -52,6 +54,7 @@ const gabung = (rows) => {
     m.bsLini += Number(r.bsLini);
     m.bsSablon += Number(r.bsSablon);
     m.bsKain += Number(r.bsKain);
+    m.permak += Number(r.permak);
     if (r.ketBs && !m.ketBs.includes(r.ketBs)) m.ketBs.push(r.ketBs);
   }
   return [...map.values()].map((m) => ({ ...m, ketBs: m.ketBs.join("; ") }));
@@ -185,6 +188,8 @@ const validasi = async (data, userKode) => {
       bskainsablon: angka(d.bsSablon),
       bskain: angka(d.bsKain),
       gantibs: angka(d.gantiBs),
+      // Info saja: tidak ikut jumlah, tidak menggerakkan stok
+      permak: angka(d.permak),
     })),
   };
 
@@ -193,7 +198,11 @@ const validasi = async (data, userKode) => {
       (d) => d.jumlah + d.bslini + d.bskainsablon + d.bskain + d.gantibs > 0,
     )
   )
-    throw new Error("Semua jumlah masih 0. Tolak saja kiriman yang salah.");
+    throw new Error(
+      payload.Detail.some((d) => d.permak > 0)
+        ? "Kiriman ini hanya berisi permak, tidak ada Baik atau BS yang bisa dimutasikan. Tolak, atau tunggu kiriman berikutnya."
+        : "Semua jumlah masih 0. Tolak saja kiriman yang salah.",
+    );
 
   // 4. Simpan mutasi dan tandai Pra-LHK dalam SATU transaksi
   const plsIds = [...new Set(sumber.map((r) => r.plsId))];
@@ -293,7 +302,8 @@ const susunDetail = async (detail, gdgAsal) => {
     const size = String(d.size || "").trim();
     const baik = angka(d.baik);
     const { bs, lini, sablon, kain } = rinciBs(d);
-    if (!baik && !bs) continue;
+    const permak = angka(d.permak);
+    if (!baik && !bs && !permak) continue;
 
     if (!KOMPONEN_JAHIT.includes(kode))
       throw new Error("Komponen hasil jahit hanya Badan Depan atau Celana.");
@@ -339,6 +349,7 @@ const susunDetail = async (detail, gdgAsal) => {
       sablon,
       kain,
       bs ? teks(d.ketBs, 200) : "",
+      permak,
     ]);
   }
 
@@ -404,7 +415,7 @@ const simpan = async (data, userKode) => {
       `INSERT INTO tpralhk_sewing_dtl
          (plsd_pls_id, plsd_spk_nomor, plsd_bhn_kode, plsd_nama, plsd_size,
           plsd_baik, plsd_bs, plsd_bs_lini, plsd_bs_sablon, plsd_bs_kain,
-          plsd_bs_ket)
+          plsd_bs_ket, plsd_permak)
        VALUES ?`,
       [baris.map((b) => [hdr.insertId, ...b])],
     );

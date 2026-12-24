@@ -611,6 +611,7 @@ const loadKodeBahan = async (
             bskainsablon: 0,
             bskain: 0,
             gantibs: 0,
+            permak: 0,
             panjang: 0,
             lebar: 0,
           },
@@ -649,6 +650,7 @@ const loadKodeBahan = async (
           bskainsablon: 0,
           bskain: 0,
           gantibs: 0,
+          permak: 0,
           panjang: 0,
           lebar: 0,
         });
@@ -686,6 +688,7 @@ const loadKodeBahan = async (
         bskainsablon: 0,
         bskain: 0,
         gantibs: 0,
+        permak: 0,
         panjang: 0,
         lebar: 0,
       });
@@ -708,6 +711,7 @@ const loadKodeBahan = async (
           bskainsablon: 0,
           bskain: 0,
           gantibs: 0,
+          permak: 0,
           panjang: 0,
           lebar: 0,
         },
@@ -765,6 +769,7 @@ const loadKomponenMap = async (
       bskainsablon: 0,
       bskain: 0,
       gantibs: 0,
+      permak: 0,
       panjang: 0,
       lebar: 0,
     });
@@ -1394,7 +1399,9 @@ const save = async (data, userKode, isNewMode, sebelumCommit) => {
       (Number(d.bskainsablon) || 0) +
       (Number(d.bskain) || 0) +
       (Number(d.gantibs) || 0);
-    return d.nama && tqty > 0;
+    // Permak info saja: tidak masuk total stok, tapi baris yang hanya
+    // berisi permak tetap disimpan supaya catatannya tidak hilang
+    return d.nama && (tqty > 0 || (Number(d.permak) || 0) > 0);
   });
 
   // total per komponen (kode bahan), ambil yang terbesar
@@ -1535,8 +1542,9 @@ const save = async (data, userKode, isNewMode, sebelumCommit) => {
         `INSERT INTO tmutasiproduksi_dtl
            (MPD_MPH_nomor, mpd_bhn_kode, MPD_NAMA, MPD_satuan, mpd_size,
             mpd_lhk, MPD_jumlah, mpd_jumlah_bs, mpd_jumlah_sablon, mpd_jumlah_kain,
-            mpd_spk, mpd_gdgp_asal, mpd_panjang, mpd_lebar, mpd_gantibs)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            mpd_spk, mpd_gdgp_asal, mpd_panjang, mpd_lebar, mpd_gantibs,
+            mpd_permak)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           nomor,
           row.kode,
@@ -1553,6 +1561,7 @@ const save = async (data, userKode, isNewMode, sebelumCommit) => {
           Number(row.panjang) || 0,
           Number(row.lebar) || 0,
           Number(row.gantibs) || 0,
+          Number(row.permak) || 0,
         ],
       );
     }
