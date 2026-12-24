@@ -11,7 +11,9 @@ const getBarisMenunggu = async ({ tanggal, cab, line, spk }) => {
   const [rows] = await db.query(
     `SELECT d.plsd_id AS id, d.plsd_pls_id AS plsId, d.plsd_bhn_kode AS kode,
             d.plsd_nama AS nama, d.plsd_size AS size, d.plsd_baik AS baik,
-            d.plsd_bs AS bs, h.pls_leader_nama AS leader,
+            d.plsd_bs AS bs, d.plsd_bs_lini AS bsLini,
+            d.plsd_bs_sablon AS bsSablon, d.plsd_bs_kain AS bsKain,
+            d.plsd_bs_ket AS ketBs, h.pls_leader_nama AS leader,
             h.pls_keterangan AS keterangan,
             DATE_FORMAT(h.date_create, '%H:%i') AS jam
      FROM tpralhk_sewing_hdr h
@@ -39,11 +41,20 @@ const gabung = (rows) => {
         size: r.size,
         baik: 0,
         bs: 0,
+        bsLini: 0,
+        bsSablon: 0,
+        bsKain: 0,
+        ketBs: [],
       });
-    map.get(k).baik += Number(r.baik);
-    map.get(k).bs += Number(r.bs);
+    const m = map.get(k);
+    m.baik += Number(r.baik);
+    m.bs += Number(r.bs);
+    m.bsLini += Number(r.bsLini);
+    m.bsSablon += Number(r.bsSablon);
+    m.bsKain += Number(r.bsKain);
+    if (r.ketBs && !m.ketBs.includes(r.ketBs)) m.ketBs.push(r.ketBs);
   }
-  return [...map.values()];
+  return [...map.values()].map((m) => ({ ...m, ketBs: m.ketBs.join("; ") }));
 };
 
 const getValidasi = async (filter) => {
@@ -257,6 +268,19 @@ const sizeSahKomponen = async (spk, kode, gdgAsal, kodek) => {
   ]);
 };
 
+// BS dirinci per jenis (lini, kain sablon, kain). Total BS dihitung server dari
+// rincian. Kiriman lama hanya membawa total BS, jadi rinciannya 0.
+const rinciBs = (d) => {
+  const kosong = [d.bsLini, d.bsSablon, d.bsKain].every(
+    (v) => v === undefined || v === null,
+  );
+  if (kosong) return { bs: angka(d.bs), lini: 0, sablon: 0, kain: 0 };
+  const lini = angka(d.bsLini);
+  const sablon = angka(d.bsSablon);
+  const kain = angka(d.bsKain);
+  return { bs: lini + sablon + kain, lini, sablon, kain };
+};
+
 const susunDetail = async (detail, gdgAsal) => {
   const terpakai = new Set();
   const cacheSpk = new Map();
@@ -268,7 +292,7 @@ const susunDetail = async (detail, gdgAsal) => {
     const kode = String(d.kode || "").trim();
     const size = String(d.size || "").trim();
     const baik = angka(d.baik);
-    const bs = angka(d.bs);
+    const { bs, lini, sablon, kain } = rinciBs(d);
     if (!baik && !bs) continue;
 
     if (!KOMPONEN_JAHIT.includes(kode))
@@ -304,7 +328,18 @@ const susunDetail = async (detail, gdgAsal) => {
     if (!komponen.sizes.has(size))
       throw new Error(`Size ${size || "-"} tidak ada di SPK ${spk}.`);
 
-    baris.push([spk, kode, teks(komponen.nama, 100), size, baik, bs]);
+    baris.push([
+      spk,
+      kode,
+      teks(komponen.nama, 100),
+      size,
+      baik,
+      bs,
+      lini,
+      sablon,
+      kain,
+      bs ? teks(d.ketBs, 200) : "",
+    ]);
   }
 
   if (!baris.length) throw new Error("Belum ada jumlah yang diisi.");
@@ -368,7 +403,8 @@ const simpan = async (data, userKode) => {
     await conn.query(
       `INSERT INTO tpralhk_sewing_dtl
          (plsd_pls_id, plsd_spk_nomor, plsd_bhn_kode, plsd_nama, plsd_size,
-          plsd_baik, plsd_bs)
+          plsd_baik, plsd_bs, plsd_bs_lini, plsd_bs_sablon, plsd_bs_kain,
+          plsd_bs_ket)
        VALUES ?`,
       [baris.map((b) => [hdr.insertId, ...b])],
     );
