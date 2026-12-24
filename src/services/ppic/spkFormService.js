@@ -707,9 +707,11 @@ const getSpkKaosanList = async (spkNomor) => {
 };
 
 const saveSpkKaosan = async (conn, spkNomor, list) => {
-  await conn.query(`DELETE FROM tspk_dc WHERE spkd_nomor = ?`, [spkNomor]);
   const rows = (list || []).filter((item) => item.kode && item.ukuran);
+  // Pengaman: data kosong tidak boleh menghapus kaosan yang sudah tersimpan
+  // (mis. grid frontend belum termuat atau tab Kaosan belum dibuka).
   if (rows.length === 0) return;
+  await conn.query(`DELETE FROM tspk_dc WHERE spkd_nomor = ?`, [spkNomor]);
 
   const vals = rows.map((item) => [
     spkNomor,
