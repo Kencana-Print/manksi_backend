@@ -34,6 +34,15 @@ const BAGIAN_PO_ASET_LIHAT = [
 // Boleh membuat/mengubah PO Aset.
 const BAGIAN_PO_ASET_PROSES = ["PEMBELIAN", "FINANCE", "GA"];
 
+// Kurs PO OBAT (USD): yang boleh mengubah kurs = bagian di bawah ini atau pembuat PO
+const BAGIAN_KURS_SUPER = ["EDP", "AUDIT", "DIREKSI"];
+const bolehUbahKurs = (user, userBuat) =>
+  BAGIAN_KURS_SUPER.includes(String(user?.bagian || "").toUpperCase()) ||
+  (!!user?.kode && String(user.kode) === String(userBuat || ""));
+// Harga rupiah per satuan = harga USD x kurs, dibulatkan 2 desimal (seperti tagihan supplier)
+const round2 = (n) => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
+const hargaRupiahDariUsd = (usd, kurs) => round2(Number(usd) * Number(kurs));
+
 // --- HELPER UNTUK MENGHITUNG QTY BPB & QTY SUDAH PO (1:1 Logic Delphi) ---
 const getQtyBpb = async (poNomor, brgKode, conn) => {
   const [rows] = await conn.query(
@@ -299,6 +308,8 @@ const getDetailForm = async (nomor, user) => {
     const header = hdrRows[0];
     header.po_ppn = Number(header.po_ppn) || 0;
     header.po_direksi = Number(header.po_direksi) || 0;
+    header.po_kurs = Number(header.po_kurs) || 0;
+    header.bolehUbahKurs = bolehUbahKurs(user, header.user_create) ? 1 : 0;
 
     // Cek Status Kunci Periode & PIN (cekClose Delphi)
     const zdtClose = await tutupBukuService.getTanggalTutupBuku();
@@ -347,7 +358,8 @@ const getDetailForm = async (nomor, user) => {
         d.pod_harga AS harga,
         d.pod_satuan_ext AS satuanExt,
         d.pod_qty_ext AS qtyExt,
-        d.pod_harga_ext AS hargaExt
+        d.pod_harga_ext AS hargaExt,
+        d.pod_harga_usd AS hargaUsd
       FROM tgarmenpo_dtl d
       LEFT JOIN tgarmenmintabeli_dtl m
         ON m.mbd_nomor = d.pod_mb_nomor AND m.mbd_brg_kode = d.pod_brg_kode
@@ -360,6 +372,7 @@ const getDetailForm = async (nomor, user) => {
     for (const d of dtlRows) {
       d.qtyExt = Number(d.qtyExt) || 0;
       d.hargaExt = Number(d.hargaExt) || 0;
+      d.hargaUsd = Number(d.hargaUsd) || 0;
       if (header.po_direksi) {
         d.sudah = 0;
         d.belum = 0;
@@ -450,6 +463,8 @@ const saveData = async (payload, user) => {
       po_disc_nilai,
       po_tujuan_turun,
       po_direksi,
+      po_mata_uang,
+      po_kurs,
       detail,
     } = payload;
     detail = Array.isArray(detail) ? detail : [];
@@ -484,12 +499,18 @@ const saveData = async (payload, user) => {
     let pinUrut = 0;
     let bukaKunciPin = false; // PO terkunci tapi dibuka sekali oleh pengajuan ubah yang di-ACC
     let supLama = "";
+    let mataUangLama = "IDR";
+    let kursLama = 0;
+    let invKursLama = "";
+    let userBuat = "";
+    let adaBpb = false;
     let mbLama = new Set(); // permintaan yang sudah ada di PO ini (mode edit)
     let direksi = Number(po_direksi) === 1;
 
     if (isEdit) {
       const [[cur]] = await conn.query(
-        `SELECT po_status, po_jenis, po_tanggal, po_direksi, po_sup_kode
+        `SELECT po_status, po_jenis, po_tanggal, po_direksi, po_sup_kode,
+                po_mata_uang, po_kurs, po_kurs_inv_nomor, user_create
          FROM tgarmenpo_hdr WHERE po_nomor = ? FOR UPDATE`,
         [po_nomor],
       );
@@ -549,6 +570,11 @@ const saveData = async (payload, user) => {
       po_jenis = cur.po_jenis;
       direksi = Number(cur.po_direksi) === 1; // terkunci setelah simpan
       supLama = String(cur.po_sup_kode || "");
+      mataUangLama = String(cur.po_mata_uang || "IDR").toUpperCase();
+      kursLama = Number(cur.po_kurs) || 0;
+      invKursLama = String(cur.po_kurs_inv_nomor || "");
+      userBuat = String(cur.user_create || "");
+      adaBpb = Number(cekBpb.total) > 0;
 
       const [lama] = await conn.query(
         `SELECT DISTINCT pod_mb_nomor FROM tgarmenpo_dtl WHERE pod_nomor = ?`,
@@ -569,6 +595,30 @@ const saveData = async (payload, user) => {
       !BAGIAN_PO_ASET_PROSES.includes(String(user.bagian || "").toUpperCase())
     ) {
       throw new Error("PO Aset hanya untuk bagian Pembelian atau GA.");
+    }
+
+    // Mata uang: USD hanya untuk PO OBAT. Mode edit: mata uang tidak bisa diganti.
+    const mataUang = isEdit
+      ? mataUangLama
+      : String(po_mata_uang || "IDR").toUpperCase();
+    if (mataUang !== "IDR" && mataUang !== "USD")
+      throw new Error("Mata uang tidak dikenal.");
+    if (mataUang === "USD" && po_jenis !== "OBAT")
+      throw new Error("Mata uang USD hanya untuk PO jenis OBAT.");
+    const kurs = mataUang === "USD" ? Number(po_kurs) || 0 : 0;
+    if (mataUang === "USD" && !(kurs > 0))
+      throw new Error("Kurs harus diisi untuk PO bermata uang USD.");
+    if (isEdit && mataUang === "USD" && Math.abs(kurs - kursLama) > 1e-9) {
+      if (adaBpb)
+        throw new Error("Kurs tidak bisa diubah: PO sudah punya BPB.");
+      if (invKursLama !== "")
+        throw new Error(
+          `Kurs sudah disesuaikan dengan tagihan ${invKursLama}. Ubah lewat tombol Sesuaikan Kurs Tagihan.`,
+        );
+      if (!bolehUbahKurs(user, userBuat))
+        throw new Error(
+          "Hanya pembuat PO atau bagian EDP, AUDIT, DIREKSI yang boleh mengubah kurs.",
+        );
     }
 
     // 2. Tarik / Ganti Nomor Baru Jika Mode Create
@@ -605,6 +655,29 @@ const saveData = async (payload, user) => {
         throw new Error(
           `Barang ${d.Kode} tidak punya No. Permintaan. Panggil ulang permintaannya.`,
         );
+      }
+      // PO USD: harga rupiah selalu dihitung server dari harga USD x kurs
+      // (harga yang dikirim client untuk baris ini diabaikan)
+      if (mataUang === "USD") {
+        const usd = Number(d.hargaUsd);
+        if (
+          d.hargaUsd === "" ||
+          d.hargaUsd == null ||
+          !Number.isFinite(usd) ||
+          usd < 0
+        )
+          throw new Error(
+            `Barang ${d.Kode}: harga USD harus diisi (isi 0 untuk barang gratis).`,
+          );
+        if (Math.abs(usd * 100 - Math.round(usd * 100)) > 1e-6)
+          throw new Error(`Barang ${d.Kode}: harga USD maksimal 2 desimal.`);
+        d.hargaUsd = usd;
+        const rp = hargaRupiahDariUsd(usd, kurs);
+        if (String(d.satuanExt || "").trim() !== "" || Number(d.qtyExt) > 0)
+          d.hargaExt = rp;
+        else d.harga = rp;
+      } else {
+        d.hargaUsd = 0;
       }
       const satuanExt = String(d.satuanExt || "")
         .trim()
@@ -804,7 +877,7 @@ const saveData = async (payload, user) => {
     // 4. Eksekusi Header Upsert
     if (isEdit) {
       await conn.query(
-        `UPDATE tgarmenpo_hdr SET po_tanggal=?, po_mb_nomor=?, po_kecab=?, po_tujuan_turun=?, po_ppn=?, po_disc_tipe=?, po_disc_nilai=?, po_ket=?, po_sup_kode=?, date_modified=NOW(), user_modified=? WHERE po_nomor=?`,
+        `UPDATE tgarmenpo_hdr SET po_tanggal=?, po_mb_nomor=?, po_kecab=?, po_tujuan_turun=?, po_ppn=?, po_disc_tipe=?, po_disc_nilai=?, po_ket=?, po_sup_kode=?, po_kurs=?, date_modified=NOW(), user_modified=? WHERE po_nomor=?`,
         [
           po_tanggal,
           po_mb_nomor,
@@ -815,13 +888,14 @@ const saveData = async (payload, user) => {
           discNilai,
           po_ket || "",
           po_sup_kode,
+          kurs,
           user.kode,
           po_nomor,
         ],
       );
     } else {
       await conn.query(
-        `INSERT INTO tgarmenpo_hdr (po_jenis, po_nomor, po_tanggal, po_mb_nomor, po_cab, po_kecab, po_tujuan_turun, po_direksi, po_ppn, po_disc_tipe, po_disc_nilai, po_sup_kode, po_bagian, po_ket, date_create, user_create) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), ?)`,
+        `INSERT INTO tgarmenpo_hdr (po_jenis, po_nomor, po_tanggal, po_mb_nomor, po_cab, po_kecab, po_tujuan_turun, po_direksi, po_ppn, po_disc_tipe, po_disc_nilai, po_sup_kode, po_bagian, po_ket, po_mata_uang, po_kurs, date_create, user_create) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), ?)`,
         [
           po_jenis,
           po_nomor,
@@ -837,6 +911,8 @@ const saveData = async (payload, user) => {
           po_sup_kode,
           user.bagian || "",
           po_ket || "",
+          mataUang,
+          kurs,
           user.kode,
         ],
       );
@@ -851,7 +927,7 @@ const saveData = async (payload, user) => {
     for (const d of baris) {
       nourut++;
       await conn.query(
-        `INSERT INTO tgarmenpo_dtl (pod_nomor, pod_mb_nomor, pod_brg_kode, pod_namaext, pod_jumlah, pod_harga, pod_ppn, pod_ket, pod_kegunaan, pod_nourut, pod_satuan_ext, pod_qty_ext, pod_harga_ext) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO tgarmenpo_dtl (pod_nomor, pod_mb_nomor, pod_brg_kode, pod_namaext, pod_jumlah, pod_harga, pod_ppn, pod_ket, pod_kegunaan, pod_nourut, pod_satuan_ext, pod_qty_ext, pod_harga_ext, pod_harga_usd) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           po_nomor,
           d.mbNomor,
@@ -868,6 +944,7 @@ const saveData = async (payload, user) => {
           d.satuanExt || "",
           Number(d.qtyExt) || 0,
           Number(d.hargaExt) || 0,
+          Number(d.hargaUsd) || 0,
         ],
       );
     }
@@ -913,6 +990,151 @@ const saveData = async (payload, user) => {
   }
 };
 
+// --- SESUAIKAN KURS DENGAN TAGIHAN SUPPLIER (PO OBAT USD, sebelum BPB) ---
+const sesuaikanKursTagihan = async (nomor, payload, user) => {
+  const kursBaru = Number(payload?.kurs);
+  const noInv = String(payload?.noInvoice || "")
+    .trim()
+    .slice(0, 50);
+  const tglInv = payload?.tglInvoice || null;
+  const totalTagihan =
+    payload?.totalTagihan === "" || payload?.totalTagihan == null
+      ? null
+      : Number(payload.totalTagihan);
+  const konfirmasi = payload?.konfirmasiSelisih === true;
+
+  if (!(kursBaru > 0)) throw new Error("Kurs tagihan harus diisi.");
+  if (!noInv) throw new Error("Nomor invoice supplier wajib diisi.");
+  if (!tglInv) throw new Error("Tanggal invoice supplier wajib diisi.");
+  if (totalTagihan !== null && !Number.isFinite(totalTagihan))
+    throw new Error("Total tagihan tidak valid.");
+
+  const conn = await db.getConnection();
+  try {
+    await conn.beginTransaction();
+
+    const [[hdr]] = await conn.query(
+      `SELECT po_jenis, po_status, po_tanggal, po_mata_uang, po_kurs,
+              po_disc_tipe, po_disc_nilai, user_create
+       FROM tgarmenpo_hdr WHERE po_nomor = ? FOR UPDATE`,
+      [nomor],
+    );
+    if (!hdr) throw new Error("Nomor tersebut belum ada.");
+    if (hdr.po_jenis !== "OBAT" || hdr.po_mata_uang !== "USD")
+      throw new Error("Hanya untuk PO OBAT bermata uang USD.");
+    if (!bolehUbahKurs(user, hdr.user_create))
+      throw new Error(
+        "Hanya pembuat PO atau bagian EDP, AUDIT, DIREKSI yang boleh menyesuaikan kurs.",
+      );
+
+    const zdtClose = await tutupBukuService.getTanggalTutupBuku();
+    if (zdtClose && new Date(hdr.po_tanggal) < zdtClose)
+      throw new Error("Periode PO sudah diclose.");
+    if (String(hdr.po_status || "").trim() !== "")
+      throw new Error(`PO berstatus ${String(hdr.po_status).trim()}.`);
+
+    const [[cek]] = await conn.query(
+      `SELECT
+         (SELECT COUNT(*) FROM tgarmenbpb_hdr WHERE bpb_po_nomor = ?) AS bpb,
+         (SELECT COUNT(*) FROM tvoucher_dtl
+           WHERE voud_nota = ? AND voud_type = 'PON') AS voucher`,
+      [nomor, nomor],
+    );
+    if (Number(cek.bpb) > 0)
+      throw new Error("PO sudah punya BPB. Kurs tidak bisa disesuaikan.");
+    if (Number(cek.voucher) > 0)
+      throw new Error("PO sudah dibuatkan Voucher Pembayaran.");
+
+    const [rows] = await conn.query(
+      `SELECT pod_nourut, pod_jumlah, pod_harga, pod_harga_usd,
+              pod_satuan_ext, pod_qty_ext, pod_harga_ext
+       FROM tgarmenpo_dtl WHERE pod_nomor = ? ORDER BY pod_nourut`,
+      [nomor],
+    );
+    if (!rows.length) throw new Error("PO tidak punya detail.");
+
+    let subLama = 0;
+    let subBaru = 0;
+    const baru = rows.map((r) => {
+      const jumlah = Number(r.pod_jumlah) || 0;
+      const rp = hargaRupiahDariUsd(r.pod_harga_usd, kursBaru);
+      const pakaiExt =
+        String(r.pod_satuan_ext || "").trim() !== "" ||
+        Number(r.pod_qty_ext) > 0;
+      const hargaExt = pakaiExt ? rp : Number(r.pod_harga_ext) || 0;
+      const harga = pakaiExt
+        ? Math.round(((Number(r.pod_qty_ext) * hargaExt) / jumlah) * 1e6) / 1e6
+        : rp;
+      subLama += jumlah * (Number(r.pod_harga) || 0);
+      subBaru += jumlah * harga;
+      return { nourut: r.pod_nourut, harga, hargaExt };
+    });
+
+    const net = (sub) => {
+      const nilai = Number(hdr.po_disc_nilai) || 0;
+      const disc = hdr.po_disc_tipe === "P" ? (sub * nilai) / 100 : nilai;
+      return round2(sub - disc);
+    };
+    const dppLama = net(subLama);
+    const dppBaru = net(subBaru);
+
+    // Cocokkan dengan total tagihan (DPP). Selisih > Rp 1 harus dikonfirmasi user.
+    if (totalTagihan !== null) {
+      const selisih = round2(dppBaru - totalTagihan);
+      if (Math.abs(selisih) > 1 && !konfirmasi) {
+        await conn.rollback();
+        return { perluKonfirmasi: true, dppBaru, totalTagihan, selisih };
+      }
+    }
+
+    for (const b of baru) {
+      await conn.query(
+        `UPDATE tgarmenpo_dtl SET pod_harga = ?, pod_harga_ext = ?
+         WHERE pod_nomor = ? AND pod_nourut = ?`,
+        [b.harga, b.hargaExt, nomor, b.nourut],
+      );
+    }
+    await conn.query(
+      `UPDATE tgarmenpo_hdr
+       SET po_kurs = ?, po_kurs_inv_nomor = ?, po_kurs_inv_tgl = ?,
+           date_modified = NOW(), user_modified = ?
+       WHERE po_nomor = ?`,
+      [kursBaru, noInv, tglInv, user.kode, nomor],
+    );
+    await conn.query(
+      `INSERT INTO tgarmenpo_kurs_log
+         (pkl_po_nomor, pkl_kurs_lama, pkl_kurs_baru, pkl_dpp_lama, pkl_dpp_baru,
+          pkl_inv_nomor, pkl_inv_tgl, pkl_total_tagihan, pkl_user, pkl_tgl)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
+      [
+        nomor,
+        Number(hdr.po_kurs) || 0,
+        kursBaru,
+        dppLama,
+        dppBaru,
+        noInv,
+        tglInv,
+        totalTagihan,
+        user.kode,
+      ],
+    );
+
+    await conn.commit();
+    return {
+      po_nomor: nomor,
+      kursLama: Number(hdr.po_kurs) || 0,
+      kursBaru,
+      dppLama,
+      dppBaru,
+    };
+  } catch (error) {
+    await conn.rollback();
+    throw error;
+  } finally {
+    conn.release();
+  }
+};
+
 const getSupplierByKode = async (kode) => {
   const [rows] = await db.query(
     `SELECT sup_kode AS Kode, sup_nama AS Nama, sup_alamat AS Alamat, sup_kota AS Kota
@@ -927,6 +1149,7 @@ module.exports = {
   getDetailForm,
   getPermintaanDetail,
   saveData,
+  sesuaikanKursTagihan,
   getSupplierByKode,
   refreshStatusBpb,
   getQtyBpbPerMinta,

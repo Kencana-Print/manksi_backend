@@ -53,10 +53,30 @@ const getSatuanExt = async (req, res) => {
   }
 };
 
+const sesuaikanKursTagihan = async (req, res) => {
+  try {
+    const data = await poNonBahanFormService.sesuaikanKursTagihan(
+      req.params.nomor,
+      req.body,
+      req.user,
+    );
+    res.status(200).json({
+      success: true,
+      message: data.perluKonfirmasi
+        ? "Total tagihan berbeda dengan hasil hitung."
+        : "Kurs berhasil disesuaikan.",
+      data,
+    });
+  } catch (error) {
+    res.status(400).json({ success: false, message: error.message });
+  }
+};
+
 module.exports = {
   getSatuanExt,
   getDetailForm,
   getPermintaanDetail,
   saveData,
   getSupplierByKode,
+  sesuaikanKursTagihan,
 };

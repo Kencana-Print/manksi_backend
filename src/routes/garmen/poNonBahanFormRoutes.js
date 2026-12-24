@@ -38,5 +38,11 @@ router.post(
   checkPermission(menuId, "insert"),
   poNonBahanFormController.saveData,
 );
+router.post(
+  "/kurs-tagihan/:nomor",
+  verifyToken,
+  checkPermission(menuId, "insert"),
+  poNonBahanFormController.sesuaikanKursTagihan,
+);
 
 module.exports = router;
