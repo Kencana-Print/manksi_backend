@@ -129,6 +129,36 @@ const getBrowse = async (startDate, endDate, cabang) => {
  * Mendapatkan Detail Barang untuk suatu Nomor Minta Bahan
  */
 const getDetailBahan = async (nomor) => {
+  // Spanduk format baru (header = bahan, detail = SPK/MAP): satu baris bahan total
+  const [[fmt]] = await db.query(
+    `SELECT IFNULL(min_bhn_kode, '') AS bhn FROM tmintabahan_hdr WHERE min_nomor = ?`,
+    [nomor],
+  );
+  if (fmt && String(fmt.bhn).trim() !== "") {
+    const [rowsBaru] = await db.query(
+      `SELECT
+         h.min_nomor AS Nomor, h.min_bhn_kode AS Kode, MAX(b.Bhn_Name) AS NamaBahan,
+         '' AS Setting, IFNULL(MAX(b.bhn_konstruksi), '') AS Konstruksi,
+         MAX(b.bhn_panjang) AS Panjang, MAX(b.bhn_lebar) AS Lebar,
+         MAX(b.Bhn_satuan) AS Satuan, SUM(d.mind_babaran) AS Babaran,
+         SUM(d.mind_pcs) AS Pcs, SUM(d.mind_jumlah) AS Jumlah,
+         IFNULL((
+           SELECT SUM(i.promind_Jumlah)
+           FROM tproduksiminta_dtl i
+           INNER JOIN tproduksiminta_hdr j ON j.promin_nomor = i.promind_promin_Nomor
+           WHERE j.promin_minta = h.min_nomor AND i.promind_kodem = h.min_bhn_kode
+         ), 0) AS Realisasi,
+         '' AS Komponen, '' AS Keterangan
+       FROM tmintabahan_hdr h
+       INNER JOIN tmintabahan_dtl d ON d.mind_nomor = h.min_nomor
+       LEFT JOIN tbahan b ON b.Bhn_kode = h.min_bhn_kode
+       WHERE h.min_nomor = ?
+       GROUP BY h.min_nomor, h.min_bhn_kode`,
+      [nomor],
+    );
+    return rowsBaru;
+  }
+
   const query = `
     SELECT 
       d.mind_nomor AS Nomor, d.mind_bhn_kode AS Kode, b.Bhn_Name AS NamaBahan, 
@@ -150,6 +180,41 @@ const getDetailBahan = async (nomor) => {
     ORDER BY d.mind_bhn_kode
   `;
   const [rows] = await db.query(query, [nomor]);
+  return rows;
+};
+
+/**
+ * Detail SPK/MAP Permintaan Spanduk format baru (jatah per SPK dari dtl3).
+ * Dokumen format lama mengembalikan array kosong.
+ */
+const getDetailSpk = async (nomor) => {
+  const [rows] = await db.query(
+    `SELECT
+       d.mind_spk_nomor AS SpkNomor,
+       IFNULL(MAX(s.spk_nama), MAX(m.Mspk_nama)) AS SpkNama,
+       IFNULL(MAX(s.spk_jumlah), MAX(m.Mspk_jumlah)) AS JmlSpk,
+       SUM(d.mind_pcs) AS Pcs,
+       SUM(d.mind_jumlah) AS Minta,
+       IFNULL(MAX(x.jml), 0) AS Realisasi,
+       IFNULL(MAX(d.mind_ket), '') AS Keterangan
+     FROM tmintabahan_hdr h
+     INNER JOIN tmintabahan_dtl d ON d.mind_nomor = h.min_nomor
+     LEFT JOIN tspk s ON s.spk_nomor = d.mind_spk_nomor
+     LEFT JOIN tmemospk m ON m.mspk_nomor = d.mind_spk_nomor
+     LEFT JOIN (
+       SELECT a.promind3_spk_nomor AS spk, SUM(a.promind3_jumlah) AS jml
+       FROM tproduksiminta_dtl3 a
+       INNER JOIN tproduksiminta_hdr ph ON ph.promin_nomor = a.promind3_promin_nomor
+       WHERE ph.promin_minta = ? AND ph.promin_aktif = 'Y'
+       GROUP BY a.promind3_spk_nomor
+     ) x ON x.spk = d.mind_spk_nomor
+     WHERE h.min_nomor = ?
+       AND IFNULL(h.min_bhn_kode, '') <> ''
+       AND IFNULL(d.mind_spk_nomor, '') <> ''
+     GROUP BY d.mind_spk_nomor
+     ORDER BY d.mind_spk_nomor`,
+    [nomor, nomor],
+  );
   return rows;
 };
 
@@ -408,6 +473,7 @@ const getAllDetail = async (startDate, endDate, cabang) => {
 module.exports = {
   getBrowse,
   getDetailBahan,
+  getDetailSpk,
   getDetailRealisasi,
   getDetailRealisasiDtl,
   checkPendingApproval,

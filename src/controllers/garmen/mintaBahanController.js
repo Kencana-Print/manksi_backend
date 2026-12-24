@@ -26,11 +26,12 @@ const getDetail = async (req, res) => {
     const { nomor } = req.params;
     const bahan = await service.getDetailBahan(nomor);
     const realisasi = await service.getDetailRealisasi(nomor);
-    const realisasiDtl = await service.getDetailRealisasiDtl(nomor); // <--- Ambil detailnya
+    const realisasiDtl = await service.getDetailRealisasiDtl(nomor);
+    const spk = await service.getDetailSpk(nomor);
 
     res.status(200).json({
       success: true,
-      data: { bahan, realisasi, realisasiDtl }, // <--- Kirim 3 objek data
+      data: { bahan, spk, realisasi, realisasiDtl },
     });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
