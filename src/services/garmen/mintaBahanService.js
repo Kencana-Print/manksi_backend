@@ -42,7 +42,7 @@ const checkPinStatus = async (nomor, conn) => {
 /**
  * Mendapatkan data utama Browse Permintaan Bahan
  */
-const getBrowse = async (startDate, endDate, cabang) => {
+const getBrowse = async (startDate, endDate, cabang, divisi) => {
   // 1. Ambil batas tanggal tutup buku
   const zdtClose = await tutupBukuService.getTanggalTutupBuku();
 
@@ -92,6 +92,8 @@ const getBrowse = async (startDate, endDate, cabang) => {
         IFNULL(h.min_bhn_kode, '') AS BahanKode,
         IFNULL(s.spk_divisi, m.mspk_divisi) AS kddiv,
         IF(IFNULL(h.min_bhn_kode, '') <> '', sp.divisi, NULL) AS DivisiDtl,
+        -- Penanda dokumen Spanduk: kode divisi SPK/MAP diawali '1' (sama dengan isDivisiSpanduk di spkFormService)
+        LEFT(IFNULL(IF(IFNULL(h.min_bhn_kode, '') <> '', sp.kdiv, IFNULL(s.spk_divisi, m.mspk_divisi)), ''), 1) = '1' AS IsSpanduk,
         IF(IFNULL(h.min_bhn_kode, '') <> '', sp.nama, IFNULL(s.spk_nama, m.Mspk_nama)) AS NamaSpk,
         IF(IFNULL(h.min_bhn_kode, '') <> '', sp.jml, IFNULL(s.spk_jumlah, m.Mspk_jumlah)) AS JmlSpk,
         h.min_ket AS Keterangan,
@@ -108,13 +110,14 @@ const getBrowse = async (startDate, endDate, cabang) => {
       LEFT JOIN tmemospk m ON m.mspk_nomor = h.min_spk_nomor
       -- Format baru Spanduk (header = bahan): Div SPK, Nama SPK, Jml SPK dari detail SPK/MAP
       LEFT JOIN (
-        SELECT t.nomor,
+        SELECT t.nomor, MIN(t.kdiv) AS kdiv,
                GROUP_CONCAT(DISTINCT t.divisi ORDER BY t.divisi SEPARATOR ', ') AS divisi,
                GROUP_CONCAT(t.nama ORDER BY t.spk SEPARATOR ', ') AS nama,
                SUM(t.jml) AS jml
         FROM (
           SELECT d.mind_nomor AS nomor, d.mind_spk_nomor AS spk,
                  MAX(dv.Divisi) AS divisi,
+                 MAX(IFNULL(s2.spk_divisi, m2.mspk_divisi)) AS kdiv,
                  MAX(IFNULL(s2.spk_nama, m2.Mspk_nama)) AS nama,
                  MAX(IFNULL(s2.spk_jumlah, m2.Mspk_jumlah)) AS jml
           FROM tmintabahan_hdr h2
@@ -139,6 +142,8 @@ const getBrowse = async (startDate, endDate, cabang) => {
   }
 
   query += ` ORDER BY h.min_nomor ) x LEFT JOIN tdivisi v ON v.kode = x.kddiv`;
+  // Pilihan GARMEN: sembunyikan permintaan Spanduk. SPANDUK sudah dibatasi cabang P02 dari frontend.
+  if (divisi === "GARMEN") query += ` WHERE x.IsSpanduk = 0`;
 
   const [rows] = await db.query(query, params);
   return rows.map((r) => ({
@@ -455,7 +460,8 @@ const getAllDetail = async (startDate, endDate, cabang) => {
   let query = `
     SELECT
       h.min_nomor AS Nomor, h.min_tanggal AS Tanggal, DATE_FORMAT(h.date_create, "%H:%i:%s") AS Jam,
-      h.min_cab AS Cab, v.Divisi AS Divisi, h.min_spk_nomor AS SPK,
+      h.min_cab AS Cab, v.Divisi AS Divisi,
+      IF(IFNULL(h.min_bhn_kode, '') <> '', d.mind_spk_nomor, h.min_spk_nomor) AS SPK,
       IFNULL(s.spk_nama, m.Mspk_nama) AS NamaSpk,
       IF(h.min_close=0, "OPEN", IF(h.min_close=1, "CLOSE", IF(h.min_close=9, "DICLOSE", "ONPROSES"))) AS Status,
       d.mind_bhn_kode AS KodeBahan, b.Bhn_Name AS NamaBahan,
@@ -463,19 +469,28 @@ const getAllDetail = async (startDate, endDate, cabang) => {
       IFNULL(b.bhn_konstruksi, '') AS Konstruksi, b.bhn_panjang AS Panjang, b.bhn_lebar AS Lebar,
       b.Bhn_satuan AS Satuan,
       d.mind_babaran AS Babaran, d.mind_pcs AS Pcs, d.mind_jumlah AS Jumlah,
-      IFNULL((
-        SELECT SUM(i.promind_Jumlah)
-        FROM tproduksiminta_dtl i
-        INNER JOIN tproduksiminta_hdr j ON j.promin_nomor = i.promind_promin_Nomor
-        WHERE j.promin_minta = h.min_nomor AND i.promind_kodem = d.mind_bhn_kode
-      ), 0) AS Realisasi,
+      IF(IFNULL(h.min_bhn_kode, '') <> '',
+        IFNULL((
+          SELECT SUM(a.promind3_jumlah)
+          FROM tproduksiminta_dtl3 a
+          INNER JOIN tproduksiminta_hdr ph ON ph.promin_nomor = a.promind3_promin_nomor
+          WHERE ph.promin_minta = h.min_nomor AND ph.promin_aktif = 'Y'
+            AND a.promind3_spk_nomor = d.mind_spk_nomor
+        ), 0),
+        IFNULL((
+          SELECT SUM(i.promind_Jumlah)
+          FROM tproduksiminta_dtl i
+          INNER JOIN tproduksiminta_hdr j ON j.promin_nomor = i.promind_promin_Nomor
+          WHERE j.promin_minta = h.min_nomor AND i.promind_kodem = d.mind_bhn_kode
+        ), 0)
+      ) AS Realisasi,
       d.mind_komponen AS Komponen, d.mind_ket AS Keterangan
     FROM tmintabahan_hdr h
     INNER JOIN tmintabahan_dtl d ON d.mind_nomor = h.min_nomor
     LEFT JOIN tbahan b ON b.Bhn_kode = d.mind_bhn_kode
     LEFT JOIN tbahan_setting st ON st.bs_kode = SUBSTRING(d.mind_bhn_kode, 8, 2) AND LEFT(d.mind_bhn_kode, 2) <> 'SB'
-    LEFT JOIN tspk s ON s.spk_nomor = h.min_spk_nomor
-    LEFT JOIN tmemospk m ON m.mspk_nomor = h.min_spk_nomor
+    LEFT JOIN tspk s ON s.spk_nomor = IF(IFNULL(h.min_bhn_kode, '') <> '', d.mind_spk_nomor, h.min_spk_nomor)
+    LEFT JOIN tmemospk m ON m.mspk_nomor = IF(IFNULL(h.min_bhn_kode, '') <> '', d.mind_spk_nomor, h.min_spk_nomor)
     LEFT JOIN tdivisi v ON v.kode = IFNULL(s.spk_divisi, m.mspk_divisi)
     WHERE h.min_tanggal >= ? AND h.min_tanggal <= ?
   `;
@@ -487,7 +502,7 @@ const getAllDetail = async (startDate, endDate, cabang) => {
     params.push(cabang);
   }
 
-  query += ` ORDER BY h.min_tanggal DESC, h.min_nomor DESC, d.mind_bhn_kode ASC`;
+  query += ` ORDER BY h.min_tanggal DESC, h.min_nomor DESC, d.mind_bhn_kode ASC, d.mind_spk_nomor ASC`;
 
   const [rows] = await db.query(query, params);
   return rows;

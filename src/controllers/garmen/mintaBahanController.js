@@ -2,7 +2,7 @@ const service = require("../../services/garmen/mintaBahanService");
 
 const getBrowse = async (req, res) => {
   try {
-    const { startDate, endDate, cabang } = req.query;
+    const { startDate, endDate, cabang, divisi } = req.query;
     if (!startDate || !endDate)
       return res
         .status(400)
@@ -13,6 +13,7 @@ const getBrowse = async (req, res) => {
       startDate + " 00:00:00",
       endDate + " 23:59:59",
       cabang || "ALL",
+      String(divisi || "").toUpperCase(),
     );
 
     res.status(200).json({ success: true, data });
