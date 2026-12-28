@@ -54,7 +54,7 @@ const getBrowse = async (startDate, endDate, cabang) => {
 
   let query = `
     SELECT 
-      x.Nomor, x.Tanggal, x.Jam, x.Cab, x.Divisi, v.Divisi AS DivisiSpk, 
+      x.Nomor, x.Tanggal, x.Jam, x.Cab, x.Divisi, IFNULL(x.DivisiDtl, v.Divisi) AS DivisiSpk, 
       x.SPK, x.BahanKode, x.NamaSpk, x.JmlSpk, x.Keterangan,
       
       -- ⬅ FIX: Status transaksi asli TIDAK LAGI ditimpa oleh tutup buku.
@@ -91,8 +91,9 @@ const getBrowse = async (startDate, endDate, cabang) => {
            h.min_spk_nomor) AS SPK,
         IFNULL(h.min_bhn_kode, '') AS BahanKode,
         IFNULL(s.spk_divisi, m.mspk_divisi) AS kddiv,
-        IFNULL(s.spk_nama, m.Mspk_nama) AS NamaSpk, 
-        IFNULL(s.spk_jumlah, m.Mspk_jumlah) AS JmlSpk, 
+        IF(IFNULL(h.min_bhn_kode, '') <> '', sp.divisi, NULL) AS DivisiDtl,
+        IF(IFNULL(h.min_bhn_kode, '') <> '', sp.nama, IFNULL(s.spk_nama, m.Mspk_nama)) AS NamaSpk,
+        IF(IFNULL(h.min_bhn_kode, '') <> '', sp.jml, IFNULL(s.spk_jumlah, m.Mspk_jumlah)) AS JmlSpk,
         h.min_ket AS Keterangan,
         h.min_apv AS ApvGudang, h.min_apvalasan AS AlasanTolak_ApvGudang,
         h.min_apvmgr AS ApvManager, h.min_apvalasanmgr AS AlasanTolak_ApvManager,
@@ -105,10 +106,32 @@ const getBrowse = async (startDate, endDate, cabang) => {
       FROM tmintabahan_hdr h
       LEFT JOIN tspk s ON s.spk_nomor = h.min_spk_nomor
       LEFT JOIN tmemospk m ON m.mspk_nomor = h.min_spk_nomor
+      -- Format baru Spanduk (header = bahan): Div SPK, Nama SPK, Jml SPK dari detail SPK/MAP
+      LEFT JOIN (
+        SELECT t.nomor,
+               GROUP_CONCAT(DISTINCT t.divisi ORDER BY t.divisi SEPARATOR ', ') AS divisi,
+               GROUP_CONCAT(t.nama ORDER BY t.spk SEPARATOR ', ') AS nama,
+               SUM(t.jml) AS jml
+        FROM (
+          SELECT d.mind_nomor AS nomor, d.mind_spk_nomor AS spk,
+                 MAX(dv.Divisi) AS divisi,
+                 MAX(IFNULL(s2.spk_nama, m2.Mspk_nama)) AS nama,
+                 MAX(IFNULL(s2.spk_jumlah, m2.Mspk_jumlah)) AS jml
+          FROM tmintabahan_hdr h2
+          INNER JOIN tmintabahan_dtl d ON d.mind_nomor = h2.min_nomor
+          LEFT JOIN tspk s2 ON s2.spk_nomor = d.mind_spk_nomor
+          LEFT JOIN tmemospk m2 ON m2.mspk_nomor = d.mind_spk_nomor
+          LEFT JOIN tdivisi dv ON dv.kode = IFNULL(s2.spk_divisi, m2.mspk_divisi)
+          WHERE h2.min_tanggal >= ? AND h2.min_tanggal <= ?
+            AND IFNULL(h2.min_bhn_kode, '') <> '' AND IFNULL(d.mind_spk_nomor, '') <> ''
+          GROUP BY d.mind_nomor, d.mind_spk_nomor
+        ) t
+        GROUP BY t.nomor
+      ) sp ON sp.nomor = h.min_nomor
       WHERE h.min_tanggal >= ? AND h.min_tanggal <= ?
   `;
 
-  const params = [startDate, endDate];
+  const params = [startDate, endDate, startDate, endDate];
 
   if (cabang && cabang !== "ALL") {
     query += ` AND h.min_cab = ?`;
