@@ -590,6 +590,8 @@ const deleteData = async (nomor) => {
       `UPDATE tmintabahan_hdr SET min_close = ? WHERE min_nomor = ?`,
       [minCloseStatus, noMinta],
     );
+    const { batalkanMasukMmt } = require("./realisasiBahanFormService");
+    await batalkanMasukMmt(conn, nomor);
     await conn.query(
       `DELETE FROM tproduksiminta_dtl3 WHERE promind3_promin_nomor = ?`,
       [nomor],

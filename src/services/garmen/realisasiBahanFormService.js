@@ -25,7 +25,7 @@ const mintaKeDari = (h) => normCab(h?.min_mintake) || normCab(h?.min_cab);
 // Gudang produksi tujuan mengikuti cabang PEMINTA (bukan cabang gudang bahan).
 // P02 dicari di master (tgudangproduksi.gdgp_cab); cabang lain di luar daftar
 // tetap GP001 seperti sebelumnya.
-const GUDANG_PRODUKSI_PEMINTA = { P01: "GP015", P04: "GP001", P05: "GPM" };
+const GUDANG_PRODUKSI_PEMINTA = { P01: "GP015", P04: "GP001", P05: "WH-16" };
 
 const namaGudangProduksi = async (q, kode) => {
   const [[gp]] = await q.query(
@@ -66,6 +66,125 @@ const ambilGudangProduksiSpanduk = async (q, cab) => {
     );
   }
   return rows[0];
+};
+
+// ── Realisasi Spanduk untuk peminta P05 (MMT): bahan masuk dulu ke gudang
+// utama MMT (WH-16), bukan ke gudang produksi. Setelah itu roll dipakai
+// lewat transaksi /mmt/ yang sudah ada (mutasi gudang, permintaan produksi).
+const GUDANG_UTAMA_MMT = "WH-16";
+
+const adalahPemintaMmt = (cab) => normCab(cab) === "P05";
+
+/** Gudang tujuan format Spanduk baru: P05 -> WH-16, selain itu seperti biasa. */
+const ambilGudangTujuanSpanduk = async (q, cabPeminta) => {
+  if (adalahPemintaMmt(cabPeminta)) {
+    return {
+      kode: GUDANG_UTAMA_MMT,
+      nama: await namaGudangProduksi(q, GUDANG_UTAMA_MMT),
+    };
+  }
+  return ambilGudangProduksi(q, cabPeminta);
+};
+
+/** Hapus catatan stok masuk MMT milik realisasi ini (untuk edit dan hapus). */
+const batalkanMasukMmt = async (conn, nomor) => {
+  const [rows] = await conn.query(
+    `SELECT m.mst_barcode, m.mst_gdg_kode
+     FROM tmasterstok_mmt m
+     WHERE m.mst_noreferensi = ? AND m.mst_stok_in > 0`,
+    [nomor],
+  );
+  for (const r of rows) {
+    // Roll yang sudah dipakai/dipindah transaksi MMT lain tidak boleh ditarik lagi
+    const [[pakai]] = await conn.query(
+      `SELECT COUNT(*) AS n FROM tmasterstok_mmt
+       WHERE mst_barcode = ? AND mst_noreferensi <> ? AND mst_stok_out > 0`,
+      [r.mst_barcode, nomor],
+    );
+    if (Number(pakai.n) > 0) {
+      throw new Error(
+        `Barcode ${r.mst_barcode} sudah dipakai transaksi MMT lain, realisasi tidak bisa diubah/dihapus.`,
+      );
+    }
+  }
+  await conn.query(`DELETE FROM tmasterstok_mmt WHERE mst_noreferensi = ?`, [
+    nomor,
+  ]);
+};
+
+const lebarKeMeter = (v) => {
+  const n = Number(v) || 0;
+  return n > 10 ? n / 100 : n;
+};
+
+/** Samakan master bahan spanduk (tbahan, kode SB) ke master MMT (tbarang_mmt). */
+const sinkronMasterMmt = async (conn, kodeList) => {
+  for (const kode of kodeList) {
+    const [[b]] = await conn.query(
+      `SELECT Bhn_Name AS nama, Bhn_satuan AS satuan,
+              IFNULL(bhn_panjang, 0) AS panjang, IFNULL(bhn_lebar, 0) AS lebar
+       FROM tbahan WHERE Bhn_kode = ?`,
+      [kode],
+    );
+    if (!b) throw new Error(`Bahan ${kode} tidak ada di master bahan.`);
+    await conn.query(
+      `INSERT INTO tbarang_mmt (
+         brg_kode, brg_nama, brg_satuan, brg_panjang, brg_lebar,
+         brg_stok, brg_ktg_kode, brg_gdg_default, brg_sup_kode,
+         brg_hrgjual, brg_hrgbeli, brg_isaktif, brg_isstok, brg_isexpired,
+         date_create, user_create, brg_status, brg_jenis, brg_divisi
+       ) VALUES (?, ?, ?, ?, ?, 0, '', ?, '', 0, 0, 1, 1, 0, NOW(), 'SYSTEM', 0, 0, 5)
+       ON DUPLICATE KEY UPDATE brg_nama = VALUES(brg_nama)`,
+      [
+        kode,
+        b.nama,
+        b.satuan,
+        b.panjang,
+        lebarKeMeter(b.lebar),
+        GUDANG_UTAMA_MMT,
+      ],
+    );
+  }
+};
+
+/**
+ * Catat tiap roll yang direalisasikan sebagai stok MASUK di WH-16.
+ * 1 barcode = 1 roll (stok_in 1); panjang = jumlah realisasi (satuan spanduk),
+ * lebar dari master MMT (sudah disinkron dari master spanduk).
+ */
+const catatMasukMmt = async (conn, nomor, tanggal) => {
+  const [rolls] = await conn.query(
+    `SELECT promind2_barcode AS barcode, promind2_bhn_kode AS kode,
+            promind2_jumlah AS panjang
+     FROM tproduksiminta_dtl2 WHERE promind2_promin_nomor = ?`,
+    [nomor],
+  );
+  await sinkronMasterMmt(conn, [...new Set(rolls.map((r) => r.kode))]);
+
+  for (const r of rolls) {
+    const [[m]] = await conn.query(
+      `SELECT IFNULL(brg_lebar, 0) AS lebar, IFNULL(brg_satuan_harga, '') AS satuan_harga
+       FROM tbarang_mmt WHERE brg_kode = ?`,
+      [r.kode],
+    );
+    await conn.query(
+      `INSERT INTO tmasterstok_mmt
+        (mst_gdg_kode, mst_noreferensi, mst_brg_kode, mst_barcode, mst_tanggal,
+         mst_stok_in, mst_stok_out, mst_panjang, mst_lebar, mst_spk_nomor,
+         mst_hargabeli, mst_satuan_harga)
+       VALUES (?, ?, ?, ?, ?, 1, 0, ?, ?, '', 0, ?)`,
+      [
+        GUDANG_UTAMA_MMT,
+        nomor,
+        r.kode,
+        r.barcode,
+        tanggal,
+        r.panjang,
+        m?.lebar || 0,
+        m?.satuan_harga || "",
+      ],
+    );
+  }
 };
 
 /**
@@ -262,7 +381,7 @@ const getPermintaanInfoBaru = async (nomorMinta, currentRealisasi = "") => {
   }
 
   const bahan = await ambilBahanBaru(db, h.min_bhn_kode);
-  const gdgProd = await ambilGudangProduksi(db, h.min_cab);
+  const gdgProd = await ambilGudangTujuanSpanduk(db, h.min_cab);
   const [[gdg]] = await db.query(
     `SELECT gdg_nama FROM tgudang WHERE gdg_kode = ?`,
     [GUDANG_BAHAN_SPANDUK],
@@ -793,9 +912,10 @@ const saveData = async (payload, user, isEdit = false) => {
     const formatBaru = spanduk && String(mintaRow.min_bhn_kode).trim() !== "";
     if (formatBaru) {
       payload.gudangProduksi = (
-        await ambilGudangProduksi(conn, mintaRow.min_cab)
+        await ambilGudangTujuanSpanduk(conn, mintaRow.min_cab)
       ).kode;
     }
+    const masukMmt = formatBaru && adalahPemintaMmt(mintaRow.min_cab);
     let alokasiBaru = [];
     if (formatBaru) {
       alokasiBaru = await siapkanFormatBaru(
@@ -836,6 +956,7 @@ const saveData = async (payload, user, isEdit = false) => {
     const isNomorAktif = "Y";
 
     if (isEdit) {
+      await batalkanMasukMmt(conn, nomor);
       await conn.query(
         `DELETE FROM tproduksiminta_dtl2 WHERE promind2_promin_nomor=?`,
         [nomor],
@@ -920,6 +1041,11 @@ const saveData = async (payload, user, isEdit = false) => {
           [nomor, b.barcode, b.kode, b.jumlah],
         );
       }
+    }
+
+    // 2a. Peminta P05 (MMT): roll masuk ke WH-16
+    if (masukMmt) {
+      await catatMasukMmt(conn, nomor, payload.tanggal);
     }
 
     // 2b. Jatah per SPK/MAP (format baru)
@@ -1153,4 +1279,5 @@ module.exports = {
   saveData,
   applyStokKeluar,
   getPrintData,
+  batalkanMasukMmt,
 };
