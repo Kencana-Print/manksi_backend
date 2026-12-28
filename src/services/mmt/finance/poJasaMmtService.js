@@ -740,6 +740,7 @@ const getPoJasaById = async (nomorPo, user) => {
         COALESCE(s.spk_panjang, m.mspk_panjang) AS spk_panjang,
         COALESCE(s.spk_lebar, m.mspk_lebar) AS spk_lebar,
         COALESCE(s.spk_tanggal, m.mspk_tanggal) AS spk_tanggal,
+        COALESCE(s.spk_finishing, m.mspk_finishing) AS spk_finishing,
         IFNULL(u.Sup_nama, h.poe_sup) AS Sup_nama, u.sup_alamat, u.sup_kota
        FROM tpojasa_mmt_hdr h
        LEFT JOIN tspk s ON s.spk_nomor = h.poe_spk_nomor

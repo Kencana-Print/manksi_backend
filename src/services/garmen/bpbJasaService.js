@@ -515,6 +515,9 @@ const getDataCetak = async (nomor) => {
        h.bpj_po_nomor,
        h.user_create,
        h.bpj_po_nomor AS pojh_nomor,
+       -- Nilai BPB PO Jasa MMT, rumus sama dengan form (NULL untuk PO garmen)
+       ROUND(ROUND(pm.poe_total_bersih / NULLIF(pm.poe_jumlah, 0), 4) * h.bpj_jumlah
+             * IF(h.bpj_status_ppn = 1, (100 + h.bpj_ppn) / 100, 1), 2) AS nilai_bpb,
        COALESCE(po.pojh_tarif, ROUND(pm.poe_total_bersih / NULLIF(pm.poe_jumlah, 0), 4)) AS pojh_tarif,
        COALESCE(po.pojh_jumlah, pm.poe_jumlah)   AS pojh_jumlah,
        IFNULL(po.pojh_status_ppn, 0) AS pojh_status_ppn,
