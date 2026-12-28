@@ -741,7 +741,8 @@ const getNotaDetail = async (
 ) => {
   const prefix = kode.substring(0, 3).toUpperCase();
 
-  const resolvedType = type || prefix;
+  // "BPB Bahan" juga memuat Penerimaan Bahan MMT (MMT.REC.*) -> dihitung sbg tipe MMT.
+  const resolvedType = type === "BPB" && prefix === "MMT" ? "MMT" : type || prefix;
 
   if (type === "RES") {
     const info = await getInfoResiSj(kode);
@@ -1204,8 +1205,9 @@ const searchNota = async (
     params.push(supKode);
     if (search) params.push(like, like);
   } else if (type === "BPB") {
-    sql = `SELECT bpb_nomor AS Nomor, DATE_FORMAT(bpb_tanggal,'%Y-%m-%d') AS Tanggal,
-            bpb_keterangan AS Keterangan, sup_nama AS Supplier
+    // Gabung BPB Bahan (tbpb_hdr) + Penerimaan Bahan MMT (trec_mmt_hdr, belum closed).
+    sql = `(SELECT bpb_nomor AS Nomor, DATE_FORMAT(bpb_tanggal,'%Y-%m-%d') AS Tanggal,
+            bpb_keterangan AS Keterangan, sup_nama AS Supplier, 'GARMEN' AS Divisi
            FROM tbpb_hdr
            INNER JOIN tsupplier ON sup_kode = bpb_sup_kode
            WHERE sup_kode = ?
@@ -1213,8 +1215,17 @@ const searchNota = async (
                SELECT 1 FROM tpo_hdr px
                WHERE px.po_nomor = bpb_po_nomor AND px.po_jenis = 4
              )
-             ${search ? "AND (bpb_nomor LIKE ? OR sup_nama LIKE ?)" : ""}
-           ORDER BY bpb_tanggal DESC LIMIT 100`;
+             ${search ? "AND (bpb_nomor LIKE ? OR sup_nama LIKE ?)" : ""})
+           UNION ALL
+           (SELECT h.rec_nomor, DATE_FORMAT(h.rec_tanggal,'%Y-%m-%d'),
+            IFNULL(h.rec_keterangan, IFNULL(h.rec_memo, '')), s.sup_nama, 'MMT'
+           FROM trec_mmt_hdr h
+           INNER JOIN tsupplier s ON s.sup_kode = h.rec_sup_kode
+           WHERE h.rec_sup_kode = ? AND h.rec_isclosed = 0
+             ${search ? "AND (h.rec_nomor LIKE ? OR s.sup_nama LIKE ?)" : ""})
+           ORDER BY Tanggal DESC LIMIT 100`;
+    params.push(supKode);
+    if (search) params.push(like, like);
     params.push(supKode);
     if (search) params.push(like, like);
   } else if (type === "BPJ") {
@@ -3088,7 +3099,12 @@ const terisi = (v) => {
 };
 
 const getNotaItems = async (type, nomor) => {
-  const cfg = NOTA_ITEMS[type];
+  const cfg =
+    NOTA_ITEMS[
+      type === "BPB" && String(nomor).toUpperCase().startsWith("MMT.")
+        ? "MMT"
+        : type
+    ];
   if (!cfg) throw new Error("Tipe nota ini belum punya detail.");
   if (!nomor) throw new Error("Nomor nota wajib diisi.");
 
