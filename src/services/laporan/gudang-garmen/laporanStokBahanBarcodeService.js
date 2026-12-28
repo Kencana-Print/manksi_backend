@@ -103,6 +103,7 @@ const getBrowse = async (query, user) => {
 
   let sql = `
     SELECT X.*,
+      IFNULL(rl.JumlahRoll, 0) AS JumlahRoll,
       IFNULL(so.SoBelumRealisasi, 0) AS SoBelumRealisasi,
       IFNULL(po.PoBelumBpb, 0) AS PoBelumBpb
     FROM (
@@ -156,6 +157,19 @@ const getBrowse = async (query, user) => {
         AND ph.po_tanggal >= ?
       GROUP BY po.pod_bhn_kode
     ) po ON po.KodeBahan = X.Kode
+    LEFT JOIN (
+      -- Jumlah roll: banyaknya barcode yang stoknya tidak nol per tanggal laporan,
+      -- per kode bahan (sama dengan baris di rincian barcode tanpa stok kosong).
+      SELECT t.Kode AS KodeBahan, COUNT(*) AS JumlahRoll
+      FROM (
+        SELECT LEFT(c.mst_brg_kode, LENGTH(c.mst_brg_kode)-7) AS Kode
+        FROM tmasterstok_barcode c
+        WHERE c.mst_aktif = 'Y' AND c.mst_tanggal <= ?
+        GROUP BY c.mst_brg_kode
+        HAVING SUM(c.mst_stok_in - c.mst_stok_out) <> 0
+      ) t
+      GROUP BY t.Kode
+    ) rl ON rl.KodeBahan = X.Kode
   `;
   if (!isTampilkanKosong) {
     sql += ` WHERE X.Stok > 0 OR X.Stok < -0.1 `;
@@ -167,6 +181,7 @@ const getBrowse = async (query, user) => {
     jenisBahan,
     DATA_MULAI,
     DATA_MULAI,
+    dEnd,
   ]);
   return rows;
 };
