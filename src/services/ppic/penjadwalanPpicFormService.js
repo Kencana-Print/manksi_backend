@@ -2070,6 +2070,28 @@ const hariIniJakarta = () =>
     new Date(),
   );
 
+// SEMENTARA (28 Des 2026 saja): role WAREHOUSE KAOSAN (trbac, disinkron dari HRD)
+// boleh mengisi Tanggal Reschedule. Mati sendiri setelah tanggalnya lewat.
+// Hapus konstanta, fungsi, dan pemakaiannya di ubahTanggalKaosan setelah itu.
+const TGL_AKSES_SEMENTARA_WH_KAOSAN = "2026-12-28";
+const ROLE_SEMENTARA_WH_KAOSAN = ["FIN_STF_WAREHOUSE_KAOSAN"];
+
+const aksesSementaraWhKaosan = async (userKode, hari) => {
+  if (hari !== TGL_AKSES_SEMENTARA_WH_KAOSAN) return false;
+  const [rows] = await db.query(
+    `SELECT 1
+     FROM trbac_user_role ur
+     JOIN trbac_role r ON r.role_kode = ur.ur_role_kode AND r.role_aktif = 1
+     WHERE ur.ur_user_kode = ?
+       AND ur.ur_role_kode IN (?)
+       AND (ur.ur_berlaku_dari IS NULL OR ur.ur_berlaku_dari <= CURDATE())
+       AND (ur.ur_berlaku_sampai IS NULL OR ur.ur_berlaku_sampai >= CURDATE())
+     LIMIT 1`,
+    [userKode, ROLE_SEMENTARA_WH_KAOSAN],
+  );
+  return rows.length > 0;
+};
+
 const assertBukanHeaderKaosan = async (pjwNomor) => {
   const [[h]] = await db.query(
     `SELECT pjw_cab, pjw_divisi FROM tpenjadwalan_ppic_hdr WHERE pjw_nomor = ?`,
@@ -2393,7 +2415,11 @@ const ubahTanggalKaosan = async (jenis, payload, userKode, userBagian) => {
   if (!admin) {
     if (jenis === "PLANNING" && ["MARKETING", "AUDIT"].includes(bagian))
       throw new Error("Tanggal Planning diisi oleh PPIC/Produksi.");
-    if (jenis === "RESCHEDULE" && !["MARKETING", "PPIC"].includes(bagian))
+    if (
+      jenis === "RESCHEDULE" &&
+      !["MARKETING", "PPIC"].includes(bagian) &&
+      !(await aksesSementaraWhKaosan(userKode, hari))
+    )
       throw new Error("Tanggal Reschedule diisi oleh Marketing atau PPIC.");
   }
 
