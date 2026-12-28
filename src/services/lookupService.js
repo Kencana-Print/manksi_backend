@@ -145,7 +145,11 @@ const searchSpk = async (
     // (tspk.spk_bhn_kode), ditambah MAP divisi 1. MAP tidak punya bahan,
     // jadi tidak bisa difilter dan tetap tampil (qty MAP diisi manual).
     // Filter bahan hanya dikirim frontend saat Keterangan = BARU
-    const bahanFilter = String(options?.bahan || "").trim();
+    // Divisi SPK mengikuti cabang peminta: 1 (Spanduk, default) atau 5 (MMT, peminta P05).
+    // SPK MMT tidak punya bahan SPK, jadi filter bahan hanya berlaku untuk divisi 1.
+    const divisiSpk = Number(divisi) === 5 ? 5 : 1;
+    const bahanFilter =
+      divisiSpk === 1 ? String(options?.bahan || "").trim() : "";
     baseQuery = `
       FROM (
         SELECT spk_nomor AS Nomor, spk_nama AS Nama, spk_nama2 AS Nama2,
@@ -153,7 +157,7 @@ const searchSpk = async (
                spk_jumlah AS Jumlah, spk_ukuran AS Ukuran,
                'SPK' AS Jenis
         FROM tspk
-        WHERE spk_aktif = 'Y' AND spk_cmo <> '' AND spk_divisi = 1
+        WHERE spk_aktif = 'Y' AND spk_cmo <> '' AND spk_divisi = ${divisiSpk}
           ${bahanFilter ? "AND spk_bhn_kode = ?" : ""}
         UNION ALL
         SELECT mspk_nomor, mspk_nama, mspk_nama2,
@@ -161,7 +165,7 @@ const searchSpk = async (
                mspk_jumlah, mspk_ukuran,
                'MAP'
         FROM tmemospk
-        WHERE mspk_aktif = 'Y' AND mspk_cmo <> '' AND mspk_divisi = 1
+        WHERE mspk_aktif = 'Y' AND mspk_cmo <> '' AND mspk_divisi = ${divisiSpk}
       ) a
       WHERE 1=1
     `;

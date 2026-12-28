@@ -1,18 +1,43 @@
 const db = require("../../config/database");
 const tutupBukuService = require("../tutupBukuService");
 
-// Cabang yang memakai tata cara Spanduk (divisi 1) di Permintaan Bahan:
-// SPK/MAP divisi 1, tanpa cek planning, tanpa setting/komponen
-// (diganti konstruksi + panjang + lebar dari master bahan).
+// Tata cara Spanduk di Permintaan Bahan (bahan SB, header = bahan + detail SPK/MAP,
+// tanpa setting/komponen, konstruksi + panjang + lebar dari master bahan) mengikuti
+// cabang "Minta Ke" (pemilik gudang bahan), BUKAN cabang peminta.
 const CABANG_SPANDUK = ["P02"];
-// Pilihan "Divisi" (lokasi produksi) khusus Spanduk; disimpan huruf kapital.
+// Cabang "Minta Ke" yang valid (gudang bahan) dan pembatasan per cabang peminta
+// (sama dengan Permintaan Barang: P02 hanya ke P02 atau P04).
+const CABANG_MINTA_KE = ["P01", "P02", "P04", "P05"];
+const MINTA_KE_BOLEH = { P02: ["P02", "P04"] };
+// Cabang peminta yang SPK-nya punya divisi sendiri (P02 = 1 Spanduk, P05 = 5 MMT):
+// tanpa cek planning garmen dan tanpa kunci qty dari MKB.
+const DIVISI_SPK_PEMINTA = { P02: 1, P05: 5 };
+// Pilihan "Divisi" (lokasi produksi) mengikuti cabang PEMINTA; disimpan huruf kapital.
 const DIVISI_SPANDUK = ["PROOF", "PRODUKSI P02", "PRODUKSI MITRA", "BATIK"];
-const adalahSpanduk = (cabang) =>
-  CABANG_SPANDUK.includes(
-    String(cabang || "")
-      .trim()
-      .toUpperCase(),
-  );
+const DIVISI_PEMINTA = {
+  P02: DIVISI_SPANDUK,
+  P05: ["CUTING", "SUBLIM", "PROOF", "FINISHING"],
+};
+const normCab = (cabang) =>
+  String(cabang || "")
+    .trim()
+    .toUpperCase();
+const adalahSpanduk = (cabang) => CABANG_SPANDUK.includes(normCab(cabang));
+// Dokumen sebelum kolom min_mintake ada: Minta Ke = cabang peminta
+const mintaKeEfektif = (cabang, mintaKe) => normCab(mintaKe) || normCab(cabang);
+const validasiMintaKe = (cabang, mintaKe) => {
+  const ke = mintaKeEfektif(cabang, mintaKe);
+  if (!CABANG_MINTA_KE.includes(ke)) {
+    throw new Error(`Minta Ke ${ke || "-"} tidak valid.`);
+  }
+  const boleh = MINTA_KE_BOLEH[normCab(cabang)];
+  if (boleh && !boleh.includes(ke)) {
+    throw new Error(
+      `Cabang ${normCab(cabang)} hanya boleh meminta ke ${boleh.join(" atau ")}.`,
+    );
+  }
+  return ke;
+};
 
 const PERLU_APPROVAL = ["GANTI BS", "GANTI HILANG", "TAMBAHAN"];
 const perluApproval = (ket) =>
@@ -24,8 +49,9 @@ const perluApproval = (ket) =>
 
 // Garmen + Keterangan BARU: qty dikunci dari MKB (dihitung server, bukan dari form)
 const KET_QTY_TERKUNCI = ["BARU"];
-const qtyTerkunciMkb = (cabang, ket) =>
-  !adalahSpanduk(cabang) &&
+const qtyTerkunciMkb = (cabang, mintaKe, ket) =>
+  !adalahSpanduk(mintaKe) &&
+  !DIVISI_SPK_PEMINTA[normCab(cabang)] &&
   KET_QTY_TERKUNCI.includes(
     String(ket || "")
       .trim()
@@ -142,8 +168,11 @@ const getSpkDetailsAndMkb = async (
   cabang,
   keterangan,
   isEdit = false,
+  mintaKe = "",
 ) => {
-  const spanduk = adalahSpanduk(cabang);
+  // Tata cara ikut "Minta Ke"; divisi SPK wajib ikut cabang PEMINTA
+  const spanduk = adalahSpanduk(mintaKeEfektif(cabang, mintaKe));
+  const divisiWajib = DIVISI_SPK_PEMINTA[normCab(cabang)] || (spanduk ? 1 : 0);
 
   // 1. Query SPK dengan UNION (Identik dengan Delphi) + divisi
   const querySpk = `
@@ -163,9 +192,13 @@ const getSpkDetailsAndMkb = async (
   if (spkRows.length === 0) throw new Error("No.Spk belum terdaftar.");
   const spk = spkRows[0];
 
-  // Spanduk: hanya SPK/MAP divisi 1
-  if (spanduk && Number(spk.Divisi) !== 1) {
-    throw new Error("SPK/MAP tsb bukan divisi Spanduk.");
+  // SPK/MAP harus divisi cabang peminta (P02 = Spanduk, P05 = MMT)
+  if (divisiWajib && Number(spk.Divisi) !== divisiWajib) {
+    throw new Error(
+      divisiWajib === 5
+        ? "SPK/MAP tsb bukan divisi MMT."
+        : "SPK/MAP tsb bukan divisi Spanduk.",
+    );
   }
 
   // 2. Validasi PENDING
@@ -189,8 +222,12 @@ const getSpkDetailsAndMkb = async (
     throw new Error("SPK tsb belum di approve oleh Chief Marketing.");
   }
 
-  // 4. Validasi PLANNING (hanya Non-MAP dan bukan Spanduk)
-  if (!spanduk && !spkNomor.toUpperCase().startsWith("MAP")) {
+  // 4. Validasi PLANNING (hanya Non-MAP, bukan Spanduk, dan bukan peminta P02/P05)
+  if (
+    !spanduk &&
+    !DIVISI_SPK_PEMINTA[normCab(cabang)] &&
+    !spkNomor.toUpperCase().startsWith("MAP")
+  ) {
     // cek planning di SPK PPIC-nya SENDIRI *dan* SO asalnya
     // (spk_so_ref) — MKB/planning kadang tersimpan pakai nomor SO
     // kalau diinput sebelum SPK PPIC-nya jadi.
@@ -261,9 +298,11 @@ const getSpkDetailsAndMkb = async (
 
   const ukuran = (v) => (v === null || v === undefined ? null : Number(v));
 
-  // Spanduk + BARU: bahan dan qty dari pemakaian bahan SPK (null = MAP, isi manual)
+  // Spanduk + BARU: bahan dan qty dari pemakaian bahan SPK (null = MAP, isi manual).
+  // Hanya SPK divisi Spanduk (1); SPK MMT (P05) tidak punya pemakaian bahan, isi manual.
   const pemakaianSpk =
     spanduk &&
+    Number(spk.Divisi) === 1 &&
     String(keterangan || "")
       .trim()
       .toUpperCase() === "BARU"
@@ -326,6 +365,7 @@ const getMintaBahan = async (nomor) => {
   const queryHdr = `
     SELECT 
       h.*, 
+      IF(IFNULL(h.min_mintake, '') <> '', h.min_mintake, h.min_cab) AS mintake,
       IFNULL(k.mkb_nomor, "") AS mkb_nomor, DATE_FORMAT(k.mkb_tanggal, '%Y-%m-%d') AS mkb_tanggal,
       IFNULL(s.spk_nama, m.Mspk_nama) AS namaspk, IFNULL(s.spk_jumlah, m.Mspk_jumlah) AS jumlahspk,
       IFNULL(hb.Bhn_Name, '') AS bhn_nama, IFNULL(hb.Bhn_satuan, '') AS bhn_satuan,
@@ -544,6 +584,7 @@ const siapkanFormatBaru = async (conn, payload, nomorSendiri) => {
       payload.cabang,
       payload.keterangan,
       true,
+      payload.mintaKe,
     );
 
     if (info.terkunci) {
@@ -609,9 +650,26 @@ const saveMintaBahan = async (payload, user, isEdit = false) => {
       );
     }
 
+    // --- MINTA KE: pemilik gudang bahan, menentukan tata cara (Spanduk/Garmen) ---
+    // Edit: Minta Ke tetap seperti tersimpan (format dokumen tidak boleh berubah).
+    let mintaKe = mintaKeEfektif(payload.cabang, payload.mintaKe);
+    let mintaKeLama = false;
+    if (isEdit) {
+      const [[tersimpan]] = await conn.query(
+        `SELECT min_cab, min_mintake FROM tmintabahan_hdr WHERE min_nomor = ?`,
+        [nomor],
+      );
+      if (!tersimpan) throw new Error("Nomor tsb tidak ditemukan");
+      mintaKe = mintaKeEfektif(tersimpan.min_cab, tersimpan.min_mintake);
+      // Dokumen sebelum kolom Minta Ke ada: dibaca sebagai cabang peminta, tanpa cek ulang
+      mintaKeLama = !normCab(tersimpan.min_mintake);
+    }
+    if (!mintaKeLama) validasiMintaKe(payload.cabang, mintaKe);
+    payload.mintaKe = mintaKe;
+
     // --- FORMAT DOKUMEN SPANDUK: baru = header bahan + detail SPK ---
     let formatBaru = false;
-    if (adalahSpanduk(payload.cabang)) {
+    if (adalahSpanduk(mintaKe)) {
       if (isEdit) {
         const [[fmt]] = await conn.query(
           `SELECT min_bhn_kode FROM tmintabahan_hdr WHERE min_nomor = ?`,
@@ -623,16 +681,22 @@ const saveMintaBahan = async (payload, user, isEdit = false) => {
       }
     }
 
-    // --- VALIDASI KHUSUS SPANDUK (dikunci di server, bukan hanya di UI) ---
-    if (adalahSpanduk(payload.cabang)) {
+    // --- VALIDASI DIVISI: mengikuti cabang PEMINTA (dikunci di server) ---
+    const daftarDivisi = DIVISI_PEMINTA[normCab(payload.cabang)];
+    if (daftarDivisi) {
       const divisi = String(payload.divisi || "")
         .trim()
         .toUpperCase();
-      if (!DIVISI_SPANDUK.includes(divisi)) {
-        throw new Error("Divisi permintaan tidak valid untuk Spanduk.");
+      if (!daftarDivisi.includes(divisi)) {
+        throw new Error(
+          `Divisi permintaan tidak valid untuk cabang ${normCab(payload.cabang)}.`,
+        );
       }
       payload.divisi = divisi;
+    }
 
+    // --- VALIDASI KHUSUS SPANDUK (dikunci di server, bukan hanya di UI) ---
+    if (adalahSpanduk(mintaKe)) {
       // Format lama saja; format baru dicek di siapkanFormatBaru
       if (!formatBaru) {
         const [spkRows] = await conn.query(
@@ -656,7 +720,7 @@ const saveMintaBahan = async (payload, user, isEdit = false) => {
     }
 
     // --- KUNCI QTY GARMEN: Keterangan BARU, qty ikut MKB ---
-    if (qtyTerkunciMkb(payload.cabang, payload.keterangan)) {
+    if (qtyTerkunciMkb(payload.cabang, mintaKe, payload.keterangan)) {
       await kunciQtyDariMkb(conn, payload);
     }
 
@@ -701,7 +765,7 @@ const saveMintaBahan = async (payload, user, isEdit = false) => {
       !bekukanDetail &&
       !dataLamaBaru &&
       ketBaru &&
-      adalahSpanduk(payload.cabang)
+      adalahSpanduk(mintaKe)
     ) {
       kunciSpk = (await kunciDariPemakaianSpk(
         conn,
@@ -721,7 +785,7 @@ const saveMintaBahan = async (payload, user, isEdit = false) => {
 
       const qUpdate = `
         UPDATE tmintabahan_hdr SET 
-          min_tanggal = ?, min_cab = ?, min_spk_nomor = ?, min_ket = ?, min_divisi = ?,
+          min_tanggal = ?, min_cab = ?, min_mintake = ?, min_spk_nomor = ?, min_ket = ?, min_divisi = ?,
           min_bhn_kode = IFNULL(?, min_bhn_kode), min_kunci_spk = ?,
           date_modified = NOW(), user_modified = ?
         WHERE min_nomor = ?
@@ -729,6 +793,7 @@ const saveMintaBahan = async (payload, user, isEdit = false) => {
       await conn.query(qUpdate, [
         payload.tanggal,
         payload.cabang,
+        mintaKe,
         formatBaru ? "" : payload.spk,
         payload.keterangan,
         payload.divisi,
@@ -780,13 +845,14 @@ const saveMintaBahan = async (payload, user, isEdit = false) => {
 
       const qInsert = `
         INSERT INTO tmintabahan_hdr 
-        (min_nomor, min_tanggal, min_cab, min_divisi, min_spk_nomor, min_bhn_kode, min_ket, min_apv, min_apvmgr, min_kunci_spk, date_create, user_create) 
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), ?)
+        (min_nomor, min_tanggal, min_cab, min_mintake, min_divisi, min_spk_nomor, min_bhn_kode, min_ket, min_apv, min_apvmgr, min_kunci_spk, date_create, user_create) 
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), ?)
       `;
       await conn.query(qInsert, [
         nomor,
         payload.tanggal,
         payload.cabang,
+        mintaKe,
         payload.divisi,
         formatBaru ? "" : payload.spk,
         formatBaru ? payload.bahan : null,
@@ -852,7 +918,8 @@ const getPrintData = async (nomor) => {
       DATE_FORMAT(h.min_tanggal, '%d %b %Y') AS Tanggal, 
       h.min_ket AS Keterangan, 
       h.min_cab AS Cabang, 
-      h.min_divisi AS Divisi, 
+      IF(IFNULL(h.min_mintake, '') <> '', h.min_mintake, h.min_cab) AS MintaKe,
+      h.min_divisi AS Divisi,
       h.min_spk_nomor AS SpkNomor, 
       h.min_bhn_kode AS BahanKode,
       IFNULL(s.spk_nama, m.Mspk_nama) AS SpkNama

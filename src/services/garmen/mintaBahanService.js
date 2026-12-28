@@ -54,7 +54,7 @@ const getBrowse = async (startDate, endDate, cabang, divisi) => {
 
   let query = `
     SELECT 
-      x.Nomor, x.Tanggal, x.Jam, x.Cab, x.Divisi, IFNULL(x.DivisiDtl, v.Divisi) AS DivisiSpk, 
+      x.Nomor, x.Tanggal, x.Jam, x.Cab, x.MintaKe, x.Divisi, IFNULL(x.DivisiDtl, v.Divisi) AS DivisiSpk,
       x.SPK, x.BahanKode, x.NamaSpk, x.JmlSpk, x.Keterangan,
       
       -- ⬅ FIX: Status transaksi asli TIDAK LAGI ditimpa oleh tutup buku.
@@ -85,6 +85,7 @@ const getBrowse = async (startDate, endDate, cabang, divisi) => {
         h.min_nomor AS Nomor, h.min_tanggal AS Tanggal, h.min_divisi AS Divisi,
         DATE_FORMAT(h.date_create, "%H:%i:%s") AS Jam, h.user_create AS Usr, 
         h.min_cab AS Cab,
+        IF(IFNULL(h.min_mintake, '') <> '', h.min_mintake, h.min_cab) AS MintaKe,
         IF(IFNULL(h.min_bhn_kode, '') <> '',
            IFNULL((SELECT GROUP_CONCAT(d.mind_spk_nomor ORDER BY d.mind_spk_nomor SEPARATOR ', ')
                      FROM tmintabahan_dtl d WHERE d.mind_nomor = h.min_nomor), ''),
@@ -92,8 +93,11 @@ const getBrowse = async (startDate, endDate, cabang, divisi) => {
         IFNULL(h.min_bhn_kode, '') AS BahanKode,
         IFNULL(s.spk_divisi, m.mspk_divisi) AS kddiv,
         IF(IFNULL(h.min_bhn_kode, '') <> '', sp.divisi, NULL) AS DivisiDtl,
-        -- Penanda dokumen Spanduk: kode divisi SPK/MAP diawali '1' (sama dengan isDivisiSpanduk di spkFormService)
-        LEFT(IFNULL(IF(IFNULL(h.min_bhn_kode, '') <> '', sp.kdiv, IFNULL(s.spk_divisi, m.mspk_divisi)), ''), 1) = '1' AS IsSpanduk,
+        -- Penanda dokumen Spanduk: kode divisi SPK/MAP diawali '1' (sama dengan isDivisiSpanduk di spkFormService),
+        -- atau format Spanduk (header = bahan) / Minta Ke P02 (mis. permintaan P05 ke gudang P02)
+        (LEFT(IFNULL(IF(IFNULL(h.min_bhn_kode, '') <> '', sp.kdiv, IFNULL(s.spk_divisi, m.mspk_divisi)), ''), 1) = '1'
+          OR IFNULL(h.min_bhn_kode, '') <> ''
+          OR IF(IFNULL(h.min_mintake, '') <> '', h.min_mintake, h.min_cab) = 'P02') AS IsSpanduk,
         IF(IFNULL(h.min_bhn_kode, '') <> '', sp.nama, IFNULL(s.spk_nama, m.Mspk_nama)) AS NamaSpk,
         IF(IFNULL(h.min_bhn_kode, '') <> '', sp.jml, IFNULL(s.spk_jumlah, m.Mspk_jumlah)) AS JmlSpk,
         h.min_ket AS Keterangan,
@@ -136,9 +140,10 @@ const getBrowse = async (startDate, endDate, cabang, divisi) => {
 
   const params = [startDate, endDate, startDate, endDate];
 
+  // Cabang peminta ATAU cabang tujuan (Minta Ke): gudang tujuan ikut melihat permintaan masuk
   if (cabang && cabang !== "ALL") {
-    query += ` AND h.min_cab = ?`;
-    params.push(cabang);
+    query += ` AND (h.min_cab = ? OR IF(IFNULL(h.min_mintake, '') <> '', h.min_mintake, h.min_cab) = ?)`;
+    params.push(cabang, cabang);
   }
 
   query += ` ORDER BY h.min_nomor ) x LEFT JOIN tdivisi v ON v.kode = x.kddiv`;
@@ -498,8 +503,8 @@ const getAllDetail = async (startDate, endDate, cabang) => {
   const params = [startDate, endDate];
 
   if (cabang && cabang !== "ALL") {
-    query += ` AND h.min_cab = ?`;
-    params.push(cabang);
+    query += ` AND (h.min_cab = ? OR IF(IFNULL(h.min_mintake, '') <> '', h.min_mintake, h.min_cab) = ?)`;
+    params.push(cabang, cabang);
   }
 
   query += ` ORDER BY h.min_tanggal DESC, h.min_nomor DESC, d.mind_bhn_kode ASC, d.mind_spk_nomor ASC`;

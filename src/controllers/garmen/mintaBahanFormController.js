@@ -19,7 +19,7 @@ const getKomponen = async (req, res) => {
 const getSpkInfo = async (req, res) => {
   try {
     const { spk } = req.params;
-    const { keterangan, isEdit } = req.query;
+    const { keterangan, isEdit, mintaKe } = req.query;
     const cabang = req.query.cabang || req.user.cabang;
 
     if (!cabangBoleh(req.user, cabang)) {
@@ -34,6 +34,7 @@ const getSpkInfo = async (req, res) => {
       cabang,
       keterangan,
       isEdit === "true",
+      mintaKe,
     );
     res.status(200).json({ success: true, data });
   } catch (error) {

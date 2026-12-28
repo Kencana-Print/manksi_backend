@@ -14,6 +14,39 @@ const adalahSpanduk = (cab) =>
 
 const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 
+const normCab = (cab) =>
+  String(cab || "")
+    .trim()
+    .toUpperCase();
+// Tata cara (Spanduk/Garmen) dan gudang bahan mengikuti "Minta Ke".
+// Dokumen sebelum kolom min_mintake ada: Minta Ke = cabang peminta.
+const mintaKeDari = (h) => normCab(h?.min_mintake) || normCab(h?.min_cab);
+
+// Gudang produksi tujuan mengikuti cabang PEMINTA (bukan cabang gudang bahan).
+// P02 dicari di master (tgudangproduksi.gdgp_cab); cabang lain di luar daftar
+// tetap GP001 seperti sebelumnya.
+const GUDANG_PRODUKSI_PEMINTA = { P01: "GP015", P04: "GP001", P05: "GPM" };
+
+const namaGudangProduksi = async (q, kode) => {
+  const [[gp]] = await q.query(
+    `SELECT gdgp_nama AS nama FROM tgudangproduksi WHERE gdgp_kode = ?`,
+    [kode],
+  );
+  if (gp?.nama) return gp.nama;
+  const [[g]] = await q.query(
+    `SELECT TRIM(gdg_nama) AS nama FROM tgudang WHERE gdg_kode = ?`,
+    [kode],
+  );
+  return g?.nama || "";
+};
+
+const ambilGudangProduksi = async (q, cabPeminta) => {
+  const cab = normCab(cabPeminta);
+  if (cab === "P02") return ambilGudangProduksiSpanduk(q, cab);
+  const kode = GUDANG_PRODUKSI_PEMINTA[cab] || "GP001";
+  return { kode, nama: await namaGudangProduksi(q, kode) };
+};
+
 /** Gudang produksi cabang spanduk (tgudangproduksi.gdgp_cab): harus tepat satu yang aktif. */
 const ambilGudangProduksiSpanduk = async (q, cab) => {
   const [rows] = await q.query(
@@ -229,7 +262,7 @@ const getPermintaanInfoBaru = async (nomorMinta, currentRealisasi = "") => {
   }
 
   const bahan = await ambilBahanBaru(db, h.min_bhn_kode);
-  const gdgProd = await ambilGudangProduksiSpanduk(db, h.min_cab);
+  const gdgProd = await ambilGudangProduksi(db, h.min_cab);
   const [[gdg]] = await db.query(
     `SELECT gdg_nama FROM tgudang WHERE gdg_kode = ?`,
     [GUDANG_BAHAN_SPANDUK],
@@ -326,12 +359,12 @@ const getSudah = async (nomorMinta, kodeBahan, currentNomorRealisasi = "") => {
 const getPermintaanInfo = async (nomorMinta, currentRealisasi = "", user) => {
   // Mode ditentukan cabang Permintaan (dari database), bukan cabang user
   const [[cabRow]] = await db.query(
-    `SELECT min_cab, IFNULL(min_bhn_kode, '') AS min_bhn_kode
+    `SELECT min_cab, min_mintake, IFNULL(min_bhn_kode, '') AS min_bhn_kode
      FROM tmintabahan_hdr WHERE min_nomor = ?`,
     [nomorMinta],
   );
   if (!cabRow) throw new Error("No. Permintaan tidak ditemukan.");
-  const spanduk = adalahSpanduk(cabRow.min_cab);
+  const spanduk = adalahSpanduk(mintaKeDari(cabRow));
   // Permintaan Spanduk format baru (header = bahan, detail = SPK/MAP)
   if (spanduk && String(cabRow.min_bhn_kode).trim() !== "") {
     return getPermintaanInfoBaru(nomorMinta, currentRealisasi);
@@ -342,6 +375,11 @@ const getPermintaanInfo = async (nomorMinta, currentRealisasi = "", user) => {
     ? GUDANG_BAHAN_SPANDUK
     : user.gudang.bahan.kode; // Contoh: 'GB001'
 
+  // Gudang produksi tujuan mengikuti cabang peminta (spanduk lama: tanpa gudang produksi)
+  const gdgProdMinta = spanduk
+    ? { kode: "", nama: "" }
+    : await ambilGudangProduksi(db, cabRow.min_cab);
+
   const query = `
     SELECT 
       h.min_nomor, h.min_tanggal, h.min_cab, h.min_spk_nomor, h.min_apv, h.min_close,
@@ -350,9 +388,9 @@ const getPermintaanInfo = async (nomorMinta, currentRealisasi = "", user) => {
       (SELECT gdg_nama FROM tgudang WHERE gdg_kode = ?) AS nama_gdg_bahan,
       (SELECT mkb_nomor FROM tmkb_hdr WHERE mkb_spk_nomor = h.min_spk_nomor LIMIT 1) AS mkb_nomor,
 
-      -- 2. Gudang Produksi (Ambil dari tgudangproduksi sesuai logic Delphi)
-      IF(h.min_cab = 'P01', 'GP015', 'GP001') AS kode_gdg_prod,
-      gp.gdgp_nama AS nama_gdg_prod,
+      -- 2. Gudang Produksi mengikuti cabang peminta (dihitung di atas)
+      ? AS kode_gdg_prod,
+      ? AS nama_gdg_prod,
 
       IFNULL(s.spk_nama, m.mspk_nama) AS namaspk,
       IFNULL(s.spk_jumlah, m.mspk_jumlah) AS jumlahspk,
@@ -361,7 +399,6 @@ const getPermintaanInfo = async (nomorMinta, currentRealisasi = "", user) => {
       IFNULL((SELECT SUM(mst_stok_in - mst_stok_out) FROM tmasterstok_bahan WHERE mst_aktif="Y" AND mst_brg_kode=b.Bhn_kode), 0) AS stok
     FROM tmintabahan_hdr h
     INNER JOIN tmintabahan_dtl d ON d.mind_nomor = h.min_nomor
-    LEFT JOIN tgudangproduksi gp ON gp.gdgp_kode = IF(h.min_cab = 'P01', 'GP015', 'GP001')
     LEFT JOIN tbahan b ON b.Bhn_kode = d.mind_bhn_kode
     LEFT JOIN tbahan_setting st ON st.bs_kode = SUBSTRING(d.mind_bhn_kode, 8, 2) AND LEFT(d.mind_bhn_kode, 2) <> 'SB'
     LEFT JOIN tspk s ON s.spk_nomor = h.min_spk_nomor
@@ -373,6 +410,8 @@ const getPermintaanInfo = async (nomorMinta, currentRealisasi = "", user) => {
   const [rows] = await db.query(query, [
     kodeGudangBahanUser,
     kodeGudangBahanUser,
+    gdgProdMinta.kode,
+    gdgProdMinta.nama,
     nomorMinta,
   ]);
   if (rows.length === 0) throw new Error("No. Permintaan tidak ditemukan.");
@@ -535,7 +574,7 @@ const getDetailRealisasi = async (nomor) => {
   const [barcodeRows] = await db.query(qDtlBarcode, [nomor]);
 
   const [[mintaHdr]] = await db.query(
-    `SELECT min_cab, IFNULL(min_bhn_kode, '') AS min_bhn_kode,
+    `SELECT min_cab, min_mintake, IFNULL(min_bhn_kode, '') AS min_bhn_kode,
             IFNULL(min_divisi, '') AS min_divisi
      FROM tmintabahan_hdr WHERE min_nomor = ?`,
     [hdrRows[0].promin_minta],
@@ -545,7 +584,7 @@ const getDetailRealisasi = async (nomor) => {
     [hdrRows[0].promin_gdg_asal],
   );
 
-  const spanduk = adalahSpanduk(mintaHdr?.min_cab);
+  const spanduk = adalahSpanduk(mintaKeDari(mintaHdr));
   const kodeBahanBaru = String(mintaHdr?.min_bhn_kode || "").trim();
   if (spanduk && kodeBahanBaru !== "") {
     const [alokRows] = await db.query(
@@ -561,14 +600,11 @@ const getDetailRealisasi = async (nomor) => {
       alokasi,
     );
     const totalMinta = round2(pemenuhan.reduce((s, r) => s + r.minta, 0));
-    const [[gdgProd]] = await db.query(
-      `SELECT gdgp_nama FROM tgudangproduksi WHERE gdgp_kode = ?`,
-      [hdrRows[0].promin_gdgp_kode],
-    );
+    const gdgpNama = await namaGudangProduksi(db, hdrRows[0].promin_gdgp_kode);
     return {
       header: {
         ...hdrRows[0],
-        gdgp_nama: gdgProd?.gdgp_nama || "",
+        gdgp_nama: gdgpNama,
         gdg_asal_nama: gdgAsal?.gdg_nama || "",
         spanduk: true,
         formatBaru: true,
@@ -732,7 +768,7 @@ const saveData = async (payload, user, isEdit = false) => {
 
     // Cabang Permintaan menentukan mode spanduk atau garmen (dari database)
     const [[mintaRow]] = await conn.query(
-      `SELECT min_cab, min_close, IFNULL(min_bhn_kode, '') AS min_bhn_kode
+      `SELECT min_cab, min_mintake, min_close, IFNULL(min_bhn_kode, '') AS min_bhn_kode
        FROM tmintabahan_hdr WHERE min_nomor = ?`,
       [payload.noMinta],
     );
@@ -743,16 +779,21 @@ const saveData = async (payload, user, isEdit = false) => {
       );
     }
 
-    const spanduk = adalahSpanduk(mintaRow.min_cab);
+    const spanduk = adalahSpanduk(mintaKeDari(mintaRow));
     if (spanduk) {
       payload.gudangAsal = GUDANG_BAHAN_SPANDUK;
       payload.gudangProduksi = "";
+    } else {
+      // Garmen: gudang produksi mengikuti cabang peminta, dikunci di server
+      payload.gudangProduksi = (
+        await ambilGudangProduksi(conn, mintaRow.min_cab)
+      ).kode;
     }
     // Format baru: satu bahan per dokumen, jatah per SPK/MAP disimpan di dtl3
     const formatBaru = spanduk && String(mintaRow.min_bhn_kode).trim() !== "";
     if (formatBaru) {
       payload.gudangProduksi = (
-        await ambilGudangProduksiSpanduk(conn, mintaRow.min_cab)
+        await ambilGudangProduksi(conn, mintaRow.min_cab)
       ).kode;
     }
     let alokasiBaru = [];
@@ -1058,11 +1099,12 @@ const getPrintData = async (nomor) => {
       h.promin_minta, DATE_FORMAT(t.min_tanggal, '%d-%m-%Y') AS tgl_minta,
       h.promin_spk_nomor, IFNULL(s.spk_nama, m.mspk_nama) AS spk_nama,
       h.promin_keterangan,
-      g.gdgp_nama AS tujuan,
-      t.min_cab
+      COALESCE(g.gdgp_nama, TRIM(gt.gdg_nama)) AS tujuan,
+      t.min_cab, t.min_mintake
     FROM tproduksiminta_hdr h
     LEFT JOIN tmintabahan_hdr t ON t.min_nomor = h.promin_minta
     LEFT JOIN tgudangproduksi g ON g.gdgp_kode = h.promin_gdgp_kode
+    LEFT JOIN tgudang gt ON gt.gdg_kode = h.promin_gdgp_kode
     LEFT JOIN tspk s ON s.spk_nomor = h.promin_spk_nomor
     LEFT JOIN tmemospk m ON m.mspk_nomor = h.promin_spk_nomor
     WHERE h.promin_nomor = ?
@@ -1097,7 +1139,7 @@ const getPrintData = async (nomor) => {
   );
 
   return {
-    header: { ...hdr[0], spanduk: adalahSpanduk(hdr[0].min_cab) },
+    header: { ...hdr[0], spanduk: adalahSpanduk(mintaKeDari(hdr[0])) },
     details,
     barcodes,
     totalBarcode,

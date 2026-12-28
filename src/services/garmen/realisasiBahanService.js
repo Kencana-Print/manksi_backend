@@ -170,6 +170,7 @@ const getBrowse = async (startDate, endDate, cabang) => {
       DATE_FORMAT(h.promin_tanggal, '%Y-%m-%d') AS Tanggal, 
       DATE_FORMAT(h.date_create, '%H:%i:%s') AS Jam,
       IFNULL(mh.min_cab, '') AS Cab,
+      IF(IFNULL(mh.min_mintake, '') <> '', mh.min_mintake, IFNULL(mh.min_cab, '')) AS MintaKe,
       h.promin_minta AS NoMinta,
       g.gdg_nama AS Gudang, 
       gp.gdgp_cab AS GdgProduksi, 
@@ -221,6 +222,7 @@ const getBrowse = async (startDate, endDate, cabang) => {
       DATE_FORMAT(h.min_tanggal, '%Y-%m-%d') AS Tanggal,
       DATE_FORMAT(h.date_create, '%H:%i:%s') AS Jam,
       h.min_cab AS Cab,
+      IF(IFNULL(h.min_mintake, '') <> '', h.min_mintake, h.min_cab) AS MintaKe,
       h.min_nomor AS NoMinta,
       '' AS Gudang,
       '' AS GdgProduksi,
@@ -246,8 +248,9 @@ const getBrowse = async (startDate, endDate, cabang) => {
   const params = [startDate, endDate, startDate, endDate];
   let filterCab = "";
   if (cabang && cabang !== "ALL") {
-    filterCab = " WHERE z.Cab = ?";
-    params.push(cabang);
+    // Cabang peminta (menyetujui realisasi) atau cabang tujuan / gudang (Minta Ke)
+    filterCab = " WHERE (z.Cab = ? OR z.MintaKe = ?)";
+    params.push(cabang, cabang);
   }
   const query = `SELECT * FROM (${qMaster} UNION ALL ${qOpenMinta}) z${filterCab} ORDER BY z.Nomor`;
   const [rows] = await db.query(query, params);
@@ -643,12 +646,27 @@ const ajukanPerubahan = async (payload, userKode) => {
 const MINGGU_NOTIF = 1;
 
 // Sama dengan baris RowType MINTA di getBrowse.
-const hitungBelumRealisasi = async () => {
+// Per cabang GUDANG tujuan (Minta Ke), karena gudang itulah yang merealisasi.
+// HO / ALL melihat semua. Dokumen lama (min_mintake kosong) dibaca sebagai cabang peminta.
+const hitungBelumRealisasi = async (cabang = "") => {
+  const cab = String(cabang || "")
+    .trim()
+    .toUpperCase();
+  const lihatSemua = !cab || cab === "ALL" || cab.startsWith("HO");
+  if (!lihatSemua && !/^[A-Z0-9-]{1,5}$/.test(cab)) {
+    throw new Error("Cabang tidak valid.");
+  }
+  const params = [MINGGU_NOTIF];
+  let filterCabang = "";
+  if (!lihatSemua) {
+    filterCabang = ` AND IF(IFNULL(min_mintake, '') <> '', min_mintake, min_cab) = ?`;
+    params.push(cab);
+  }
   const [[r]] = await db.query(
     `SELECT COUNT(*) AS n FROM tmintabahan_hdr
      WHERE min_close = 0
-       AND min_tanggal >= DATE_SUB(CURDATE(), INTERVAL (WEEKDAY(CURDATE()) + 7 * (? - 1)) DAY)`,
-    [MINGGU_NOTIF],
+       AND min_tanggal >= DATE_SUB(CURDATE(), INTERVAL (WEEKDAY(CURDATE()) + 7 * (? - 1)) DAY)${filterCabang}`,
+    params,
   );
   return Number(r.n);
 };

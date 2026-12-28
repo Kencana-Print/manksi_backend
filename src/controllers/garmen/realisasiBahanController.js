@@ -70,7 +70,7 @@ const ajukanPerubahan = async (req, res) => {
 
 const getJumlahBelumRealisasi = async (req, res) => {
   try {
-    const jumlah = await service.hitungBelumRealisasi();
+    const jumlah = await service.hitungBelumRealisasi(req.user.cabang);
     res.status(200).json({ success: true, data: { jumlah } });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
