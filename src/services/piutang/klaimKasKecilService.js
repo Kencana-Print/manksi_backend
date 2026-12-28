@@ -74,8 +74,11 @@ const getBrowse = async (startDate, endDate, cabang, jenis = "") => {
   const infoPjt = new Map(pjt.map((r) => [r.klaim, r]));
 
   return rows.map((r) => {
-    // P04 dibayar lewat Pengajuan Transfer; klaim pusat (ATM, PC) lewat BBK
-    const lewatPjt = JENIS_VIA_PJT.includes(kasByRek(r.RekTujuan)?.jenis);
+    // Klaim yang sudah dibayar lewat BBK selalu tampil "Dibayar", apa pun jenis kasnya.
+    // Selain itu, jenis di JENIS_VIA_PJT dibaca dari Pengajuan Transfer.
+    const sudahBbk = !!r.NomorBbk;
+    const lewatPjt =
+      !sudahBbk && JENIS_VIA_PJT.includes(kasByRek(r.RekTujuan)?.jenis);
     const p = infoPjt.get(r.Nomor);
     let statusTransfer = "-";
     let nomorBayar = "";
