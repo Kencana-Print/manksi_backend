@@ -48,6 +48,14 @@ const searchBahan = async (req, res) => {
     const limit = req.query.limit || 50;
     // Penyempit dari form (mis. PO Spanduk); hanya nilai yang dikenal
     const tipe = req.query.tipe === "SPANDUK" ? "SPANDUK" : undefined;
+    // Permintaan Bahan: bahan yang tampil ikut cabang gudang tujuan (Minta Ke),
+    // bukan cabang login. Hanya nilai yang dikenal.
+    const mintaKe = String(req.query.mintaKe || "")
+      .trim()
+      .toUpperCase();
+    const cabangBahan = ["P01", "P02", "P04", "P05"].includes(mintaKe)
+      ? mintaKe
+      : req.user.cabang;
 
     const data = await lookupService.searchBahan(
       keyword,
@@ -55,7 +63,7 @@ const searchBahan = async (req, res) => {
       mode,
       page,
       limit,
-      req.user.cabang, // pembatasan bahan per cabang
+      cabangBahan, // pembatasan bahan per cabang
       tipe,
     );
 
