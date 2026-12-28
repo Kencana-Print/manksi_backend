@@ -162,6 +162,7 @@ exports.savePengajuan = async (data, nomorToEdit, userLogin) => {
     UPDATE tpengajuan_permintaan_hdr SET 
     pp_tanggal = ?, 
     pp_jenis = ?, 
+    pp_priority = ?, 
     pp_keterangan = ?, 
     pp_to_user = ?, 
     pp_gdg_kode = ?, 
@@ -171,6 +172,7 @@ exports.savePengajuan = async (data, nomorToEdit, userLogin) => {
         [
           data.Tanggal,
           data.Jenis,
+          data.Priority,
           data.Keterangan,
           data.Kepada,
           data.GudangKode,
@@ -362,6 +364,7 @@ exports.getPengajuanByNomor = async (nomor) => {
                 t1.pp_nomor AS Nomor, 
                 t1.pp_tanggal AS Tanggal, 
                 t1.pp_jenis AS Jenis,
+                t1.pp_priority AS Priority,
                 t1.pp_keterangan AS Keterangan, 
                 t1.pp_to_user AS Ditujukan_Ke,
                 t1.pp_gdg_kode AS Gudang, 
@@ -423,16 +426,19 @@ exports.getPengajuanPermintaanForPrint = async (nomor) => {
                 t1.pp_to_user AS Kepada,
                 t1.pp_priority AS Priority,
                 t1.pp_keterangan AS Keterangan,
-                DATE_FORMAT(t1.pp_tanggal, '%d/%m/%Y') AS Tanggal,
+                DATE_FORMAT(t1.pp_tanggal, '%d-%m-%Y') AS Tanggal,
+                IFNULL(g.gdg_nama, t1.pp_gdg_kode) AS Gudang,
                 
                 -- Mapping Nama User (Pembuat & Pemeriksa)
                 IFNULL(u1.user_nama, t1.user_create) AS Dibuat,
-                IFNULL(u2.user_nama, 'EKAMMT') AS Diketahui, -- Sesuai request: ACC oleh EKAMMT
+                IFNULL(u2.user_nama, t1.pp_acc_req_user) AS Diketahui,
                 
-                t1.pp_acc_req AS Status_Acc
+                t1.pp_acc_req AS Status_Acc,
+                t1.pp_acc_req_user AS Acc_SPV
             FROM tpengajuan_permintaan_hdr t1
             LEFT JOIN tuser u1 ON t1.user_create = u1.user_kode
-            LEFT JOIN tuser u2 ON u2.user_kode = 'EKAMMT' -- Join manual untuk ambil nama EKAMMT
+            LEFT JOIN tuser u2 ON t1.pp_acc_req_user = u2.user_kode
+            LEFT JOIN tgudang g ON g.gdg_kode = t1.pp_gdg_kode
             WHERE t1.pp_nomor = ?;
         `;
 
@@ -447,11 +453,14 @@ exports.getPengajuanPermintaanForPrint = async (nomor) => {
             SELECT
                 ppd_nourut AS No,
                 ppd_spk_nomor AS SPK,
-                -- Gabungkan nama barang dengan dimensi jika ada
-                IF(b.brg_panjang IS NULL OR b.brg_panjang = 0, 
-                   TRIM(b.brg_nama), 
-                   CONCAT(TRIM(b.brg_nama), ' (', b.brg_panjang, ' x ', b.brg_lebar, ')')
-                ) AS Jenis,
+                d.ppd_brg_kode AS Kode,
+                TRIM(b.brg_nama) AS Nama,
+                b.brg_panjang AS Panjang,
+                b.brg_lebar AS Lebar,
+                (SELECT TRIM(spk_nama) FROM tspk WHERE spk_nomor = d.ppd_spk_nomor
+                 UNION ALL
+                 SELECT TRIM(mspk_nama) FROM tmemospk WHERE mspk_nomor = d.ppd_spk_nomor
+                 LIMIT 1) AS SpkNama,
                 ppd_keterangan AS Keterangan,
                 ppd_brg_satuan AS Satuan,
                 ppd_qty AS QTY
