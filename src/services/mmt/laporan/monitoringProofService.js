@@ -19,6 +19,7 @@ const lapMonProof = async (startDate, endDate) => {
       mspk.mspk_cab AS lokasi_proof,
       zz.mesin_proof, -- <--- PERBAIKAN: Diambil dari subquery 'zz'
       mspk.mspk_kain AS jenis_bahan,
+      mspk.mspk_gramasi AS gramasi,
       
       IFNULL(zz.lprd_jproof, 0) AS lprd_jproof,
       zz.lpr_tanggal,
@@ -72,8 +73,7 @@ const lapMonProof = async (startDate, endDate) => {
       AND mspk.mspk_aktif = 'Y'
       AND mspk.mspk_divisi = 5
 
-  ORDER BY mspk.mspk_tanggal ASC
-  LIMIT 500
+  ORDER BY mspk.mspk_tanggal ASC, mspk.mspk_nomor ASC, zz.lpr_tanggal ASC
 `;
   const params = [tglMulai, tglSelesai, tglMulai, tglSelesai];
 
