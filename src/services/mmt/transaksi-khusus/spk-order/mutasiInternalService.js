@@ -135,7 +135,7 @@ const resolveLhkDetail = async (connection, lhkNomor, row) => {
          AND lrd_spk_nomor = ?
          AND lrd_poid_size = ?
          AND (lrd_bahan = ? OR ? = '' OR COALESCE(lrd_bahan, '') = '')
-         AND lrd_jumlah = ?
+         AND (lrd_jumlah - COALESCE(lrd_qty_mutasi, 0)) = ?
        ORDER BY lrd_no_urut
        LIMIT 1`,
       [lhkNomor, spk, size, bhnKode, bhnKode, sisaStok],
@@ -149,7 +149,7 @@ const resolveLhkDetail = async (connection, lhkNomor, row) => {
      WHERE lrd_spk_nomor = ?
        AND lrd_poid_size = ?
        AND (lrd_bahan = ? OR ? = '' OR COALESCE(lrd_bahan, '') = '')
-       AND lrd_jumlah = ?
+       AND (lrd_jumlah - COALESCE(lrd_qty_mutasi, 0)) = ?
      ORDER BY lrd_lr_nomor DESC, lrd_no_urut DESC
      LIMIT 1`,
     [spk, size, bhnKode, bhnKode, sisaStok],
@@ -256,7 +256,7 @@ exports.saveMutasiInternal = async (data, isUpdate = false, userLogin) => {
         if (ref) {
           oldAffectedLhk.add(ref.lrd_lr_nomor);
           await connection.query(
-            "UPDATE tlhk_rtr_dtl SET lrd_jumlah = lrd_jumlah + ? WHERE lrd_lr_nomor = ? AND lrd_no_urut = ?",
+            "UPDATE tlhk_rtr_dtl SET lrd_qty_mutasi = GREATEST(COALESCE(lrd_qty_mutasi, 0) - ?, 0) WHERE lrd_lr_nomor = ? AND lrd_no_urut = ?",
             [oldItem.mutd_jumlah, ref.lrd_lr_nomor, ref.lrd_no_urut],
           );
           oldRefByKey.set(
@@ -338,10 +338,10 @@ exports.saveMutasiInternal = async (data, isUpdate = false, userLogin) => {
           if (lhkNomor !== "-") newAffectedLhk.add(lhkNomor);
 
           const [stokCheck] = await connection.query(
-            "SELECT lrd_jumlah FROM tlhk_rtr_dtl WHERE lrd_lr_nomor = ? AND lrd_no_urut = ?",
+            "SELECT lrd_jumlah - COALESCE(lrd_qty_mutasi, 0) AS sisa FROM tlhk_rtr_dtl WHERE lrd_lr_nomor = ? AND lrd_no_urut = ?",
             [lhkNomor, lhkNoUrut],
           );
-          const currentStok = stokCheck[0]?.lrd_jumlah || 0;
+          const currentStok = stokCheck[0]?.sisa || 0;
 
           await connection.query(
             `INSERT INTO tmutasi_dtl
@@ -363,7 +363,7 @@ exports.saveMutasiInternal = async (data, isUpdate = false, userLogin) => {
           );
 
           await connection.query(
-            "UPDATE tlhk_rtr_dtl SET lrd_jumlah = lrd_jumlah - ? WHERE lrd_lr_nomor = ? AND lrd_no_urut = ?",
+            "UPDATE tlhk_rtr_dtl SET lrd_qty_mutasi = COALESCE(lrd_qty_mutasi, 0) + ? WHERE lrd_lr_nomor = ? AND lrd_no_urut = ?",
             [item.qty_mutasi, lhkNomor, lhkNoUrut],
           );
           await connection.query(
@@ -428,7 +428,7 @@ exports.saveMutasiInternal = async (data, isUpdate = false, userLogin) => {
         if (ref) {
           oldAffectedLhk.add(ref.lrd_lr_nomor);
           await connection.query(
-            "UPDATE tlhk_rtr_dtl SET lrd_jumlah = lrd_jumlah + ? WHERE lrd_lr_nomor = ? AND lrd_no_urut = ?",
+            "UPDATE tlhk_rtr_dtl SET lrd_qty_mutasi = GREATEST(COALESCE(lrd_qty_mutasi, 0) - ?, 0) WHERE lrd_lr_nomor = ? AND lrd_no_urut = ?",
             [toNumber(oldItem.mpd_jumlah), ref.lrd_lr_nomor, ref.lrd_no_urut],
           );
         }
@@ -517,7 +517,8 @@ exports.saveMutasiInternal = async (data, isUpdate = false, userLogin) => {
 
       if (lhkNomor && lhkNoUrut) {
         const [rows] = await connection.query(
-          `SELECT lrd_lr_nomor, lrd_no_urut, lrd_jumlah, lrd_bahan,
+          `SELECT lrd_lr_nomor, lrd_no_urut,
+                  lrd_jumlah - COALESCE(lrd_qty_mutasi, 0) AS lrd_sisa, lrd_bahan,
                   lrd_komponen, lrd_panjang, lrd_lebar, lrd_spk_nomor,
                   lrd_poid_size, lrd_poi_nomor
            FROM tlhk_rtr_dtl
@@ -540,7 +541,7 @@ exports.saveMutasiInternal = async (data, isUpdate = false, userLogin) => {
         lhkRow?.lrd_poid_size || item.poi_size || item.Size || "";
       const spk =
         lhkRow?.lrd_spk_nomor || item.nomor_spk || item.Nomor_SPK || "-";
-      const stokLama = toNumber(lhkRow?.lrd_jumlah ?? item.stok_sublim ?? qty);
+      const stokLama = toNumber(lhkRow?.lrd_sisa ?? item.stok_sublim ?? qty);
       const panjang = toNumber(lhkRow?.lrd_panjang ?? item.panjang ?? 0);
       const lebar = toNumber(lhkRow?.lrd_lebar ?? item.lebar ?? 0);
 
@@ -567,7 +568,7 @@ exports.saveMutasiInternal = async (data, isUpdate = false, userLogin) => {
 
       if (lhkRow) {
         await connection.query(
-          "UPDATE tlhk_rtr_dtl SET lrd_jumlah = lrd_jumlah - ? WHERE lrd_lr_nomor = ? AND lrd_no_urut = ?",
+          "UPDATE tlhk_rtr_dtl SET lrd_qty_mutasi = COALESCE(lrd_qty_mutasi, 0) + ? WHERE lrd_lr_nomor = ? AND lrd_no_urut = ?",
           [qty, lhkNomor, lhkNoUrut],
         );
         await connection.query(
@@ -693,7 +694,7 @@ exports.getMutasiDetailByNomor = async (nomor) => {
                 OR d.mpd_bhn_kode IN ('', '-')
                 OR COALESCE(l.lrd_bahan, '') = ''
               )
-              AND l.lrd_jumlah = (d.mpd_lhk - d.mpd_jumlah)
+              AND (l.lrd_jumlah - COALESCE(l.lrd_qty_mutasi, 0)) = (d.mpd_lhk - d.mpd_jumlah)
             ORDER BY (l.lrd_lr_nomor = ?) DESC, l.lrd_lr_nomor DESC, l.lrd_no_urut DESC
             LIMIT 1
           ), CONCAT(COALESCE(?, ''), '_', 0)) AS Lhk_Detail_Id,
@@ -783,7 +784,7 @@ exports.deleteMutasiInternal = async (nomor) => {
         const ref = await resolveLhkDetail(connection, lhkNomor, item);
         if (ref) {
           await connection.query(
-            "UPDATE tlhk_rtr_dtl SET lrd_jumlah = lrd_jumlah + ? WHERE lrd_lr_nomor = ? AND lrd_no_urut = ?",
+            "UPDATE tlhk_rtr_dtl SET lrd_qty_mutasi = GREATEST(COALESCE(lrd_qty_mutasi, 0) - ?, 0) WHERE lrd_lr_nomor = ? AND lrd_no_urut = ?",
             [toNumber(item.mpd_jumlah), ref.lrd_lr_nomor, ref.lrd_no_urut],
           );
         }
@@ -822,7 +823,7 @@ exports.deleteMutasiInternal = async (nomor) => {
       if (ref) {
         affectedLhk.add(ref.lrd_lr_nomor);
         await connection.query(
-          "UPDATE tlhk_rtr_dtl SET lrd_jumlah = lrd_jumlah + ? WHERE lrd_lr_nomor = ? AND lrd_no_urut = ?",
+          "UPDATE tlhk_rtr_dtl SET lrd_qty_mutasi = GREATEST(COALESCE(lrd_qty_mutasi, 0) - ?, 0) WHERE lrd_lr_nomor = ? AND lrd_no_urut = ?",
           [item.mutd_jumlah, ref.lrd_lr_nomor, ref.lrd_no_urut],
         );
       }

@@ -134,6 +134,36 @@ const getBySales = async (tahun, bulanAwal, bulanAkhir) => {
   return rows;
 };
 
+// Pengganti baris "MO ALL": satu baris per MO. Target MO hanya ada di level tim,
+// jadi Target/Ach dikosongkan (target tim tetap terhitung di SUB TOTAL MO). Tidak bisa dari kpi.v_mkt_omset: view itu memberi
+// angka tim yang sama ke setiap MO. Batas 2026-08-06 (SPK -> SO) mengikuti view.
+const getRincianMo = async (tahun, bulanAwal, bulanAkhir) => {
+  const periode = (kolom) =>
+    `YEAR(${kolom}) = ? AND MONTH(${kolom}) BETWEEN ? AND ?`;
+  const sql = `
+    SELECT s.sal_kode AS SalKode, s.sal_nama AS SalNama, SUM(x.omset) AS Realisasi
+    FROM (
+      SELECT spk_sal_kode AS kode, IFNULL(spk_jumlah, 0) * IFNULL(spk_harga, 0) AS omset
+      FROM tspk
+      WHERE spk_aktif = 'Y' AND spk_divisi IN (1, 4, 5)
+        AND spk_tanggal < '2026-08-06' AND ${periode("spk_tanggal")}
+      UNION ALL
+      SELECT so_sal_kode, IFNULL(so_jumlah, 0) * IFNULL(so_harga, 0)
+      FROM tsalesorder
+      WHERE so_aktif = 'Y' AND so_divisi IN (1, 4, 5)
+        AND so_tanggal >= '2026-08-06' AND ${periode("so_tanggal")}
+    ) x
+    JOIN tsales s ON s.sal_kode = x.kode
+    WHERE s.sal_jabatan IN ('MO', 'CMO')
+    GROUP BY s.sal_kode, s.sal_nama
+    HAVING SUM(x.omset) <> 0
+    ORDER BY Realisasi DESC
+  `;
+  const p = [tahun, bulanAwal, bulanAkhir];
+  const [rows] = await db.query(sql, [...p, ...p]);
+  return rows;
+};
+
 // ─────────────────────────────────────────────────────────
 // TAB 3 — SALES PERFORMANCE
 // HANYA filter tahun (tidak ikut filter periode bulan). Styling
@@ -204,17 +234,102 @@ const updateProyeksi = async (tahun, bulan, pySales) => {
 };
 
 // ─────────────────────────────────────────────────────────
+// TAB 5 — NEW CUSTOMER: customer yang order pertamanya (seumur data) jatuh di
+// periode filter, beserta semua ordernya di bulan pertama itu.
+// SPK sampai 2026-08-05, lalu SO (batas yang sama dengan view omset).
+// ─────────────────────────────────────────────────────────
+const getNewCustomer = async (
+  tahun,
+  bulanAwal,
+  bulanAkhir,
+  canLihatCus = false,
+) => {
+  const order = `
+    SELECT spk_cus_kode AS cus, spk_tanggal AS tgl, spk_nomor AS nomor, spk_nama AS nama,
+      spk_sal_kode AS sales, user_create AS pembuat,
+      IFNULL(spk_jumlah, 0) * IFNULL(spk_harga, 0) AS nominal
+    FROM tspk
+    WHERE spk_aktif = 'Y' AND spk_divisi IN (1, 4, 5) AND spk_tanggal < '2026-08-06'
+    UNION ALL
+    SELECT so_cus_kode, so_tanggal, so_nomor, so_nama, so_sal_kode, user_create,
+      IFNULL(so_jumlah, 0) * IFNULL(so_harga, 0)
+    FROM tsalesorder
+    WHERE so_aktif = 'Y' AND so_divisi IN (1, 4, 5) AND so_tanggal >= '2026-08-06'
+  `;
+  const sql = `
+    SELECT o.cus AS CusKode, c.cus_nama AS CusNama,
+      DATE_FORMAT(o.tgl, '%Y-%m-%d') AS Tanggal, o.nomor AS Nomor, o.nama AS NamaSo,
+      o.nominal AS Nominal,
+      IFNULL(s.sal_nama, o.sales) AS Sales,
+      IFNULL(u.user_nama, o.pembuat) AS Pembuat
+    FROM (
+      SELECT cus, MIN(tgl) AS pertama FROM (${order}) a
+      WHERE IFNULL(cus, '') <> '' GROUP BY cus
+      HAVING YEAR(pertama) = ? AND MONTH(pertama) BETWEEN ? AND ?
+    ) f
+    JOIN (${order}) o ON o.cus = f.cus
+      AND o.tgl < LAST_DAY(f.pertama) + INTERVAL 1 DAY
+    LEFT JOIN tcustomer c ON c.cus_kode = o.cus
+    LEFT JOIN tsales s ON s.sal_kode = o.sales
+    LEFT JOIN tuser u ON u.user_kode = o.pembuat
+    ORDER BY o.tgl, o.nomor
+  `;
+  const [rows] = await db.query(sql, [tahun, bulanAwal, bulanAkhir]);
+
+  const perCustomer = new Map();
+  for (const { CusKode, CusNama, ...so } of rows) {
+    let c = perCustomer.get(CusKode);
+    if (!c) {
+      // baris pertama = order pertama (sudah urut tanggal, nomor)
+      c = {
+        CusKode,
+        CusNama: canLihatCus ? CusNama || CusKode : "",
+        ...so,
+        JmlSo: 0,
+        TotalBulan: 0,
+        Detail: [],
+      };
+      perCustomer.set(CusKode, c);
+    }
+    c.JmlSo += 1;
+    c.TotalBulan += Number(so.Nominal) || 0;
+    c.Detail.push(so);
+  }
+  return [...perCustomer.values()];
+};
+
+// ─────────────────────────────────────────────────────────
 // GABUNGAN — sesuai perilaku btnTampilClick Delphi: load ke-4
 // dataset sekaligus dalam satu request.
 // ─────────────────────────────────────────────────────────
-const getBrowse = async (tahun, bulanAwal, bulanAkhir) => {
-  const [byDivisi, bySales, salesPerformance, proyeksi] = await Promise.all([
+const getBrowse = async (tahun, bulanAwal, bulanAkhir, canLihatCus = false) => {
+  const [byDivisi, bySales, salesPerformance, proyeksi, newCustomer] = await Promise.all([
     getByDivisi(tahun, bulanAwal, bulanAkhir),
     getBySales(tahun, bulanAwal, bulanAkhir),
     getSalesPerformance(tahun),
     getProyeksi(tahun),
+    getNewCustomer(tahun, bulanAwal, bulanAkhir, canLihatCus),
   ]);
-  return { byDivisi, bySales, salesPerformance, proyeksi };
+  // Hanya untuk halaman laporan; getBySales tetap memakai "MO ALL" (dipakai dashboard).
+  const iMo = bySales.findIndex((r) => r.SalKode === "MO" && r.Urut == 1);
+  if (iMo >= 0) {
+    const { tahun: thn, Bulan, GroupSales } = bySales[iMo];
+    const rincian = await getRincianMo(tahun, bulanAwal, bulanAkhir);
+    if (rincian.length) bySales.splice(
+      iMo,
+      1,
+      ...rincian.map((r) => ({
+        ...r,
+        tahun: thn,
+        Bulan,
+        GroupSales,
+        Target: null,
+        Ach: null,
+        Urut: 1,
+      })),
+    );
+  }
+  return { byDivisi, bySales, salesPerformance, proyeksi, newCustomer };
 };
 
 module.exports = {

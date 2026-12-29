@@ -353,7 +353,8 @@ exports.getPermintaanBahanByNomor = async (nomor) => {
         b.brg_lebar AS Lebar,
         b.brg_satuan_harga,
         mbd.mbd_keterangan AS KeteranganItem,
-        mbd.mbd_acc AS Is_Acc
+        mbd.mbd_acc AS Is_Acc,
+        IFNULL(mbd.mbd_qty_po, 0) AS Qty_PO
       FROM tmintabahan_mmt_dtl mbd
       LEFT JOIN tbarang_mmt b ON mbd.mbd_brg_kode = b.brg_kode
       WHERE mbd.mbd_mb_nomor = ?
