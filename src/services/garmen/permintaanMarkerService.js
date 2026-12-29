@@ -387,12 +387,13 @@ const getStatusMarkerBySpk = async (spkList) => {
     hasil[kunci] = {
       StatusMarker: LABEL_STATUS_MARKER[h.status] || h.status,
       MarkerNomor: h.nomor,
-      PembuatMarker: "",
+      // Cadangan: PIC yang memegang permintaan (LHK belum ada saat Sedang Dikerjakan)
+      PembuatMarker: h.picNama || "",
     };
   }
 
-  // Pembuat Marker dari LHK Marker yang mengacu ke permintaan + SPK yang sama.
-  // Kosong kalau LHK belum dibuat. Beberapa LHK (beda bahan/setting) digabung.
+  // Kalau LHK Marker sudah ada, nama di LHK yang dipakai (PIC bisa berpindah
+  // tangan). Beberapa LHK (beda bahan/setting) digabung.
   const markerDipakai = [
     ...new Set(Object.values(hasil).map((v) => v.MarkerNomor)),
   ];
