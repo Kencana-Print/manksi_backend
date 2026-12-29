@@ -1283,6 +1283,17 @@ const cekBlokirTerima = async (
   );
   if (Number(lama.n) > 0) return;
 
+  // Tidak ada mutasi masuk dari lini sebelumnya untuk SPK ini
+  // (proses sebelumnya tidak lewat sistem): tidak ada yang dicek.
+  const [[adaMasuk]] = await conn.query(
+    `SELECT COUNT(*) AS n
+     FROM tmutasiproduksi_hdr h
+     INNER JOIN tmutasiproduksi_dtl d ON d.mpd_mph_nomor = h.mph_nomor
+     WHERE h.mph_spk_nomor = ? AND h.mph_gdgtujuan = ? AND d.MPD_jumlah > 0`,
+    [NomorSpk, GdgAsal],
+  );
+  if (Number(adaMasuk.n) === 0) return;
+
   const input = {};
   const nama = {};
   for (const d of Detail) {
