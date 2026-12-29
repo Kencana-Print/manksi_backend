@@ -415,6 +415,7 @@ const getSpkInfo = async (spkNomor) => {
     EstimasiKedatangan: sb ? sb.EstimasiKedatangan : "",
     StatusMarker: sm ? sm.StatusMarker : "",
     MarkerNomor: sm ? sm.MarkerNomor : "",
+    PembuatMarker: sm ? sm.PembuatMarker : "",
     WipBahan: w ? w.wip : 0,
     WipQty: w ? w.qty : 0,
     WipSatuan: w ? w.satuan : "",

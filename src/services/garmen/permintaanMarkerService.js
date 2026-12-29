@@ -387,7 +387,31 @@ const getStatusMarkerBySpk = async (spkList) => {
     hasil[kunci] = {
       StatusMarker: LABEL_STATUS_MARKER[h.status] || h.status,
       MarkerNomor: h.nomor,
+      PembuatMarker: "",
     };
+  }
+
+  // Pembuat Marker dari LHK Marker yang mengacu ke permintaan + SPK yang sama.
+  // Kosong kalau LHK belum dibuat. Beberapa LHK (beda bahan/setting) digabung.
+  const markerDipakai = [
+    ...new Set(Object.values(hasil).map((v) => v.MarkerNomor)),
+  ];
+  if (markerDipakai.length) {
+    const [lhk] = await db.query(
+      `SELECT d.ldm_pm_nomor AS pm, d.ldm_spk_nomor AS spk,
+              GROUP_CONCAT(DISTINCT h.lhkp_pembuat_marker
+                           ORDER BY h.lhkp_pembuat_marker SEPARATOR ', ') AS pembuat
+         FROM tlhkpola_marker_dtl d
+        INNER JOIN tlhkpola_hdr h ON h.lhkp_nomor = d.ldm_nomor
+        WHERE d.ldm_pm_nomor IN (?) AND d.ldm_spk_nomor IN (?)
+          AND IFNULL(h.lhkp_pembuat_marker, '') <> ''
+        GROUP BY d.ldm_pm_nomor, d.ldm_spk_nomor`,
+      [markerDipakai, spks],
+    );
+    for (const r of lhk) {
+      const item = hasil[String(r.spk).toUpperCase()];
+      if (item && item.MarkerNomor === r.pm) item.PembuatMarker = r.pembuat;
+    }
   }
   return hasil;
 };
@@ -401,6 +425,7 @@ const withStatusMarker = async (rows) => {
       ...r,
       StatusMarker: m ? m.StatusMarker : "",
       MarkerNomor: m ? m.MarkerNomor : "",
+      PembuatMarker: m ? m.PembuatMarker : "",
     };
   });
 };
