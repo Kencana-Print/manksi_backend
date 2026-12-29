@@ -40,6 +40,14 @@ const getBrowseList = async (filters) => {
     ? ` OR x.Cab IN (${extraCabs.map(() => "?").join(",")})`
     : "";
 
+  // User cabang Garmen (P01, P04) juga boleh melihat semua SPK divisi GARMEN,
+  // lepas dari cabang pembuat SPK-nya. Pakai nama divisi (tdivisi.divisi).
+  const CABANG_GARMEN = ["P01", "P04"];
+  const lihatSpkGarmen = CABANG_GARMEN.includes(
+    String(userCabang || "").toUpperCase(),
+  );
+  const garmenClause = lihatSpkGarmen ? ` OR UPPER(x.Divisi) = 'GARMEN'` : "";
+
   if (userKode && SPECIAL_SUBLIM_USERS.includes(userKode)) {
     // Bisa lihat SPK cabangnya sendiri, DITAMBAH SPK workshop manapun
     // yang statusnya sublim (spk_sublim = 'Y'), lepas dari cabang.
@@ -54,9 +62,9 @@ const getBrowseList = async (filters) => {
   ) {
     const isGudang = (userBagian || "").toUpperCase() === "GUDANG";
     if (isGudang) {
-      whereClause += ` AND (x.Cab = ? OR x.Cab = "" OR x.Cab IS NULL OR x.MO = ? OR x.Cab IN ('P01','P04')${extraCabClause})`;
+      whereClause += ` AND (x.Cab = ? OR x.Cab = "" OR x.Cab IS NULL OR x.MO = ? OR x.Cab IN ('P01','P04')${extraCabClause}${garmenClause})`;
     } else {
-      whereClause += ` AND (x.Cab = ? OR x.Cab = "" OR x.Cab IS NULL OR x.MO = ? OR x.CMO = ? OR x.Pembuat = ?${extraCabClause})`;
+      whereClause += ` AND (x.Cab = ? OR x.Cab = "" OR x.Cab IS NULL OR x.MO = ? OR x.CMO = ? OR x.Pembuat = ?${extraCabClause}${garmenClause})`;
     }
     params.push(
       userCabang,
