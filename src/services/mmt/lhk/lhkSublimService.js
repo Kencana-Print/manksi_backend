@@ -54,7 +54,7 @@ const getAllHeaders = async (startDate, endDate, keyword = "") => {
              WHERE lrd_lr_nomor = lr_nomor) AS total_meter,
             CASE
                 -- Tidak ada lagi stok tersisa di seluruh detail => sudah termutasi penuh.
-                WHEN COALESCE(SUM(GREATEST(COALESCE(lrd_jumlah, 0), 0)), 0) = 0 THEN 'close'
+                WHEN COALESCE(SUM(GREATEST(COALESCE(lrd_jumlah, 0) - COALESCE(lrd_qty_mutasi, 0), 0)), 0) = 0 THEN 'close'
                 -- Stok masih ada, tetapi pernah/sebagian sudah dimutasi.
                 WHEN COALESCE(lr_mutasi, 0) = 1 THEN 'progress'
                 ELSE 'open'
@@ -163,6 +163,17 @@ const saveLhk = async (data) => {
         header.user || "SYSTEM",
       ]);
     } else {
+      // Detail dihapus lalu disisipkan ulang: lrd_qty_mutasi akan hilang dan stok
+      // tampak penuh lagi. Tolak edit selama LHK masih dipakai dokumen mutasi.
+      const [[cek]] = await conn.query(
+        "SELECT lr_mutasi FROM tlhk_rtr_hdr WHERE lr_nomor = ? FOR UPDATE",
+        [nomorLhk],
+      );
+      if (cek && Number(cek.lr_mutasi) === 1) {
+        throw new Error(
+          "LHK sudah dimutasi, tidak dapat diubah. Hapus dokumen mutasinya dulu.",
+        );
+      }
       const sqlUpdHeader = `
                 UPDATE tlhk_rtr_hdr SET 
                     lr_tanggal = ?, lr_gdg_kode = ?, lr_date_modified = NOW(), lr_user_modified = ?

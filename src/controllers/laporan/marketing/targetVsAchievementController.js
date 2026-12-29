@@ -15,7 +15,8 @@ const getBrowse = async (req, res) => {
         message: "Periode awal tidak boleh lebih besar dari periode akhir.",
       });
     }
-    const data = await svc.getBrowse(tahun, bulanAwal, bulanAkhir);
+    const canLihatCus = Number(req.user?.flags?.lihatCus) === 1;
+    const data = await svc.getBrowse(tahun, bulanAwal, bulanAkhir, canLihatCus);
     res.json({ success: true, data });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });
