@@ -12,7 +12,13 @@ const TANGGAL_MULAI_KLAIM = "2026-11-01";
 //            ATM       = BKK/BBK langsung dari jurnal (sumber tjurnal)
 // Kode akun ATM harus berawalan A-112 (BBK header P01 dan BBM otomatis PJT).
 const KAS_KLAIM = [
-  { rek: "A-111103", cabang: "P04", sup: "S0000145", jenis: "KAS_KECIL" },
+  {
+    rek: "A-111103",
+    cabang: "P04",
+    sup: "S0000145",
+    jenis: "KAS_KECIL",
+    hanyaBon: true, // P04: hanya BKK ber-nomor BON
+  },
   { rek: "A-112421", cabang: "P01", sup: "S0000038", jenis: "ATM" }, // PAK JOKO
   { rek: "A-112422", cabang: "P01", sup: "S0000039", jenis: "ATM" }, // PAK RATNO
   { rek: "A-112423", cabang: "P01", sup: "S0000040", jenis: "ATM" }, // MAS ILHAM
@@ -35,7 +41,7 @@ const KAS_KLAIM = [
     sup: "S0000145", // pakai nilai sup yang sudah ada di entri ini
     jenis: "PC",
     jugaKasbon: true,
-    klaimTransferLaci: true, // transfer kas ke laci lain ikut bisa diklaim (isi saldo Finance)
+    hanyaBon: true, // P04: hanya BKK ber-nomor BON; BKK manual dan Transfer Kas Petty Cash tidak bisa diklaim
     sumber: ["A-111123", "A-111103"],
   },
   {
@@ -43,6 +49,7 @@ const KAS_KLAIM = [
     cabang: "P04",
     sup: "S0000145",
     jenis: "KAS_KECIL",
+    hanyaBon: true, // P04: hanya BKK ber-nomor BON
     sumber: ["A-111124", "A-111103"],
   },
 ];

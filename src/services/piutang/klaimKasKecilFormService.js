@@ -324,13 +324,11 @@ const cariBkkEligibleSatu = async (
     );
   } else if (kas.jenis === "MANUAL") {
     // BKK manual: dibuat langsung (bukan hasil kasbon / penyelesaian), kredit ke
-    // laci/akun kas klaim. Transfer antar laci (sisi debet ke kas) tidak ikut,
-    // kecuali kas dengan klaimTransferLaci (laci Finance): transfer keluar ke laci
-    // lain ikut bisa diklaim untuk mengisi saldo laci itu. Yang tetap ditolak
-    // hanya BKK yang debetnya ke kas klaim itu sendiri.
+    // laci/akun kas klaim. Transfer antar laci (sisi debet ke kas) tidak ikut.
+    // Kas bertanda hanyaBon (P04) tidak sampai ke cabang ini (lihat cariBkkEligible).
     const sumber = kas.sumber?.length ? kas.sumber : [kas.rek];
     const indukKas = [...new Set([KODE_INDUK_KAS, ...sumber])];
-    const tolakDebet = kas.klaimTransferLaci ? [kas.rek] : indukKas;
+    const tolakDebet = indukKas;
     sql = `
     SELECT '' AS bon,
       j.jur_no AS bkk,
@@ -449,7 +447,8 @@ const cariBkkEligible = async (args, conn = db) => {
       );
     }
   }
-  if (kas.jenis !== "ATM") {
+  // hanyaBon (P04): hanya BKK ber-nomor BON; BKK manual dan transfer antar laci dilewati
+  if (kas.jenis !== "ATM" && !kas.hanyaBon) {
     hasil.push(
       await cariBkkEligibleSatu(
         { ...args, kas: { ...kas, jenis: "MANUAL" } },
