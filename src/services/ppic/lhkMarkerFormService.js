@@ -26,7 +26,7 @@ const galat = (pesan, statusCode = 400) =>
 // ============================================================
 // SIZE & RASIO
 // ============================================================
-const MAKS_RASIO = 7;
+const MAKS_RASIO = 20;
 // Urutan tampil size; size di luar daftar menyusul menurut abjad
 const URUTAN_SIZE = ["XS", "S", "M", "L", "XL", "2XL", "3XL", "4XL", "5XL"];
 

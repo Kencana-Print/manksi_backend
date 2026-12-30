@@ -1,5 +1,5 @@
 const db = require("../../config/database");
-const { hitungStatus, getStatusBahan } = require("./permintaanMarkerService");
+const { hitungStatus } = require("./permintaanMarkerService");
 
 const bad = (message, statusCode = 400) =>
   Object.assign(new Error(message), { statusCode });
@@ -111,26 +111,6 @@ const statusSaatIni = async (
       jmlTtTerima: p.jmlTtTerima,
     }),
   };
-};
-
-const pesanBahanBelumReady = (belum) => {
-  const daftar = belum
-    .slice(0, 3)
-    .map((b) => `${b.kode}${b.nama ? ` (${b.nama})` : ""}`)
-    .join(", ");
-  const sisa = belum.length > 3 ? ` dan ${belum.length - 3} bahan lain` : "";
-  return `Semua bahan belum ready di gudang: ${daftar}${sisa}. Pekerjaan belum bisa diambil.`;
-};
-
-// Boleh diambil / diambil alih bila minimal satu bahan sudah ready
-const pastikanAdaBahanReady = async (conn, nomor) => {
-  const sb = (await getStatusBahan(conn, [nomor])).get(nomor);
-  if (!sb || sb.statusBahan !== "BELUM") return;
-  throw bad(
-    sb.jmlBahan === 0
-      ? "Permintaan tidak punya bahan."
-      : pesanBahanBelumReady(sb.belumReady),
-  );
 };
 
 const bahanDiMkb = async (conn, spk, kode) => {
@@ -522,7 +502,6 @@ const ambil = async (nomor, user) =>
     if (hdr.pm_pic) {
       throw bad(`Permintaan sudah dipegang ${hdr.pm_pic}.`);
     }
-    await pastikanAdaBahanReady(conn, nomor);
     await conn.query(
       `UPDATE tpermintaan_marker
           SET pm_pic = ?, pm_pic_asal = NULL, pm_tgl_ambil = NOW(),
@@ -549,7 +528,6 @@ const ambilAlih = async (nomor, user) =>
     if (hdr.pm_pic === kode) {
       throw bad("Permintaan ini sudah dipegang kamu.");
     }
-    await pastikanAdaBahanReady(conn, nomor);
     await conn.query(
       `UPDATE tpermintaan_marker
           SET pm_pic_asal = pm_pic, pm_pic = ?, pm_tgl_ambil = NOW(),
