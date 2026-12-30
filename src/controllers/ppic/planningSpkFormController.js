@@ -1,5 +1,6 @@
 // controllers/ppic/planningSpkFormController.js
 const svc = require("../../services/ppic/planningSpkFormService");
+const markerForm = require("../../services/garmen/permintaanMarkerFormService");
 
 const getFormDetail = async (req, res) => {
   try {
@@ -145,7 +146,35 @@ const getKelompok = async (req, res) => {
   }
 };
 
+const getPengerjaMarker = async (req, res) => {
+  try {
+    const data = await markerForm.getPengerjaMarker();
+    res.json({ success: true, data });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+};
+
+const tunjukPengerjaMarker = async (req, res) => {
+  try {
+    const { nomor, pengerja } = req.body || {};
+    if (!nomor) {
+      return res
+        .status(400)
+        .json({ success: false, message: "Nomor permintaan marker wajib." });
+    }
+    const data = await markerForm.tunjukPengerja(nomor, pengerja, req.user);
+    res.json({ success: true, data });
+  } catch (err) {
+    res
+      .status(err.statusCode || 500)
+      .json({ success: false, message: err.message });
+  }
+};
+
 module.exports = {
+  getPengerjaMarker,
+  tunjukPengerjaMarker,
   getFormDetail,
   getSpkInfo,
   getRiwayatSpk,

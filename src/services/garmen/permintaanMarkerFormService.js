@@ -583,6 +583,51 @@ const lepas = async (nomor, user) =>
     return { nomor };
   });
 
+// ─── Pengerja marker yang ditunjuk PPIC (dari Planning SPK) ───────────────
+// Daftar tetap sesuai permintaan user; ubah di sini kalau pengerja berganti.
+const PENGERJA_MARKER = ["FITRIA", "HIRO", "ISNA"];
+
+const getPengerjaMarker = async () => {
+  const [rows] = await db.query(
+    `SELECT user_kode AS kode, IFNULL(user_nama, user_kode) AS nama
+       FROM tuser WHERE user_kode IN (?) ORDER BY user_nama`,
+    [PENGERJA_MARKER],
+  );
+  return rows;
+};
+
+// Hanya mengisi pm_pic_rencana. pm_pic (pengambil) tidak disentuh, jadi status
+// dan antrean pengerja tidak berubah. pengerja kosong = batalkan penunjukan.
+const tunjukPengerja = async (nomor, pengerja, user) =>
+  dalamTransaksi(async (conn) => {
+    const kode = kodeUser(user);
+    const input = String(pengerja || "")
+      .trim()
+      .toUpperCase();
+    const target = PENGERJA_MARKER.find((k) => k === input) || "";
+    if (input && !target) throw bad("Pengerja marker tidak dikenali.");
+
+    const hdr = await lockHeader(conn, nomor);
+    const st = await statusSaatIni(conn, hdr, nomor);
+    if (st.status !== "OPEN" && st.status !== "PROSES") {
+      throw bad(
+        `Permintaan berstatus ${st.status}, pengerja tidak bisa diubah.`,
+      );
+    }
+    if (hdr.pm_pic) {
+      throw bad(
+        `Permintaan sudah diambil ${hdr.pm_pic}, penunjukan tidak bisa diubah.`,
+      );
+    }
+    await conn.query(
+      `UPDATE tpermintaan_marker
+          SET pm_pic_rencana = ?, pm_user_modified = ?, pm_date_modified = NOW()
+        WHERE pm_nomor = ?`,
+      [target || null, kode, nomor],
+    );
+    return { nomor, pengerja: target };
+  });
+
 // Close oleh Admin Cutting: hasil marker sudah diambil; hanya untuk permintaan DONE
 const closePermintaan = async (nomor, user) =>
   dalamTransaksi(async (conn) => {
@@ -615,4 +660,6 @@ module.exports = {
   ambilAlih,
   lepas,
   closePermintaan,
+  getPengerjaMarker,
+  tunjukPengerja,
 };

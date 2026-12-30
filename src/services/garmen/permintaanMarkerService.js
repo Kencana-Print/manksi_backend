@@ -30,6 +30,8 @@ const SELECT_HEADER = `
     IFNULL(u.user_nama, h.pm_pic) AS picNama,
     h.pm_pic_asal AS picAsal,
     IFNULL(ua.user_nama, h.pm_pic_asal) AS picAsalNama,
+    h.pm_pic_rencana AS picRencana,
+    IFNULL(ur.user_nama, h.pm_pic_rencana) AS picRencanaNama,
     DATE_FORMAT(h.pm_tgl_ambil, '%Y-%m-%d %H:%i') AS tglAmbil,
     DATE_FORMAT(h.pm_tgl_kerja, '%Y-%m-%d %H:%i') AS tglDikerjakan,
     DATE_FORMAT(lk.tglLhk, '%Y-%m-%d %H:%i') AS tglLhk,
@@ -62,6 +64,7 @@ const SELECT_HEADER = `
   FROM tpermintaan_marker h
   LEFT JOIN tuser u ON u.user_kode = CONVERT(h.pm_pic USING latin1)
   LEFT JOIN tuser ua ON ua.user_kode = CONVERT(h.pm_pic_asal USING latin1)
+  LEFT JOIN tuser ur ON ur.user_kode = CONVERT(h.pm_pic_rencana USING latin1)
   LEFT JOIN (
     SELECT pm2_pm_nomor,
            COUNT(*) AS jmlBaris,
@@ -384,11 +387,15 @@ const getStatusMarkerBySpk = async (spkList) => {
     if (h.status === "CANCEL") continue;
     const kunci = String(p.spk).toUpperCase();
     if (hasil[kunci]) continue;
+    // Prioritas nama: LHK (ditimpa di bawah) > PIC yang mengambil > pengerja yang ditunjuk PPIC
     hasil[kunci] = {
       StatusMarker: LABEL_STATUS_MARKER[h.status] || h.status,
       MarkerNomor: h.nomor,
-      // Cadangan: PIC yang memegang permintaan (LHK belum ada saat Sedang Dikerjakan)
-      PembuatMarker: h.picNama || "",
+      PembuatMarker: h.picNama || h.picRencanaNama || "",
+      PembuatSumber: h.pic ? "PIC" : h.picRencana ? "RENCANA" : "",
+      PicRencana: h.picRencana || "",
+      // PPIC boleh menunjuk selama belum diambil siapa pun dan belum ber-LHK
+      BisaDitunjuk: !h.pic && ["OPEN", "PROSES"].includes(h.status),
     };
   }
 
@@ -411,7 +418,11 @@ const getStatusMarkerBySpk = async (spkList) => {
     );
     for (const r of lhk) {
       const item = hasil[String(r.spk).toUpperCase()];
-      if (item && item.MarkerNomor === r.pm) item.PembuatMarker = r.pembuat;
+      if (item && item.MarkerNomor === r.pm) {
+        item.PembuatMarker = r.pembuat;
+        item.PembuatSumber = "LHK";
+        item.BisaDitunjuk = false;
+      }
     }
   }
   return hasil;
@@ -427,6 +438,9 @@ const withStatusMarker = async (rows) => {
       StatusMarker: m ? m.StatusMarker : "",
       MarkerNomor: m ? m.MarkerNomor : "",
       PembuatMarker: m ? m.PembuatMarker : "",
+      PembuatSumber: m ? m.PembuatSumber : "",
+      PicRencana: m ? m.PicRencana : "",
+      BisaDitunjuk: m ? m.BisaDitunjuk : false,
     };
   });
 };

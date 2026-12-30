@@ -55,6 +55,22 @@ router.post(
   ctrl.getSewingReferensi,
 );
 
+// GET  /api/ppic/planning-spk-form/pengerja-marker  (daftar pengerja)
+// POST /api/ppic/planning-spk-form/pengerja-marker  body: { nomor, pengerja }
+// Harus di atas /:nomor agar tidak terambil sebagai param
+router.get(
+  "/pengerja-marker",
+  verifyToken,
+  checkPermission(MENU_ID, "view"),
+  ctrl.getPengerjaMarker,
+);
+router.post(
+  "/pengerja-marker",
+  verifyToken,
+  checkPermission(MENU_ID, "edit"),
+  ctrl.tunjukPengerjaMarker,
+);
+
 // GET /api/ppic/planning-spk-form/:nomor
 router.get(
   "/:nomor",
