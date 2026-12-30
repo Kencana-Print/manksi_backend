@@ -416,6 +416,7 @@ const realisasiPengirimanMemoRoutes = require("./routes/laporan/marketing/realis
 const proyeksiBulananRoutes = require("./routes/laporan/marketing/proyeksiBulananRoutes");
 const kunjunganSalesRoutes = require("./routes/laporan/marketing/kunjunganSalesRoutes");
 const targetVsAchievementRoutes = require("./routes/laporan/marketing/targetVsAchievementRoutes");
+const achievementPoRoutes = require("./routes/laporan/marketing/achievementPoRoutes");
 
 // Laporan Piutang
 const detailPiutangRoutes = require("./routes/laporan/piutang/detailPiutangRoutes");
@@ -1251,6 +1252,7 @@ app.use(
   "/api/laporan/marketing/target-vs-achievement",
   targetVsAchievementRoutes,
 );
+app.use("/api/laporan/marketing/achievement-po", achievementPoRoutes);
 
 app.use("/api/laporan/piutang/detail-piutang", detailPiutangRoutes);
 app.use("/api/laporan/piutang/rekap-piutang", rekapPiutangRoutes);
