@@ -528,11 +528,15 @@ const searchBahan = async (
   const isBordirFlag =
     isBordir === true || isBordir === "true" || isBordir === "1";
 
-  // Penyempit dari form PO Spanduk: hanya mempersempit hasil filter cabang
-  const batasSpanduk =
-    tipe === "SPANDUK" ? " AND LEFT(b.bhn_kode, 2) = 'SB'" : "";
+  // tipe=SPANDUK dari form (PO Spanduk, Permintaan Pembelian Bahan Spanduk):
+  // bahan SB selalu tampil, tidak dikunci cabang login (P04/P05 juga boleh).
+  // Tanpa tipe, bahan tetap dibatasi sesuai cabang login.
+  const batasCabang =
+    tipe === "SPANDUK"
+      ? " AND LEFT(b.bhn_kode, 2) = 'SB'"
+      : filterTipe(cabang, "b.bhn_kode");
 
-  let whereClause = `WHERE b.bhn_aktif = 0${filterTipe(cabang, "b.bhn_kode")}${batasSpanduk}`;
+  let whereClause = `WHERE b.bhn_aktif = 0${batasCabang}`;
   const params = [];
 
   if (mode === "komponen") {
