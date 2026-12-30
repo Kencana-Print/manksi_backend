@@ -89,9 +89,13 @@ const linesSql = (where) => `
   FROM tpermintaan_desain h
   JOIN (
     SELECT l.lhk_pd_nomor, l.lhk_pd_userdesain AS dk,
-           GREATEST(l.lhk_pd_jml - SUM(COALESCE(s.lsm_jml, l.lhk_pd_jml)), 0) AS batal
+           IF(COUNT(s.lsm_lhk_nomor) = 0,
+              IF(MAX(p.pd_status) = 'CLOSE' AND MAX(p.pd_status_klien) = 'ACC',
+                 l.lhk_pd_jml, 0),
+              GREATEST(l.lhk_pd_jml - SUM(COALESCE(s.lsm_jml, l.lhk_pd_jml)), 0)) AS batal
     FROM tlhk_desain l
-    JOIN tlhk_desain_somap s ON s.lsm_lhk_nomor = l.lhk_nomor
+    JOIN tpermintaan_desain p ON p.pd_nomor = l.lhk_pd_nomor
+    LEFT JOIN tlhk_desain_somap s ON s.lsm_lhk_nomor = l.lhk_nomor
     GROUP BY l.lhk_nomor, l.lhk_pd_nomor, l.lhk_pd_userdesain, l.lhk_pd_jml
   ) b ON b.lhk_pd_nomor = h.pd_nomor
   ${where} AND b.batal > 0

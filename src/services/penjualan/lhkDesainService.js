@@ -64,6 +64,7 @@ const getOutstanding = async ({
        WHERE NOT EXISTS (
                SELECT 1 FROM tlhk_desain_somap s WHERE s.lsm_lhk_nomor = l.lhk_nomor
              )
+         AND h.pd_status <> 'CLOSE'
          AND (h.pd_status_klien IS NULL
               OR h.pd_status_klien NOT IN ('CANCEL', 'CANCEL_ALT', 'CEK_SAJA'))
          ${filter}

@@ -264,16 +264,46 @@ const getDetail = async (nomor) => {
      ORDER BY s.lsm_lhk_nomor, s.lsm_so_map_nomor`,
     [nomor],
   );
+  // Nomor urut desain = urutan baris detail PD (pd2_id); dipakai untuk mengunci
+  // urutan LHK dan menampilkan desain apa saja yang ada di tiap LHK.
+  const urutDesain = new Map(items.map((d, i) => [Number(d.pd2_id), i + 1]));
+  const namaDesain = new Map(
+    items.map((d) => [Number(d.pd2_id), d.pd2_pd_desain]),
+  );
+  const sudahAcc =
+    header.pd_status === "CLOSE" && header.pd_status_klien === "ACC";
+
   const lhk = lhkRows.map((l) => {
     const links = linkRows.filter((s) => s.lsm_lhk_nomor === l.lhk_nomor);
     const acc = links.reduce((sum, s) => sum + Number(s.jml), 0);
+
+    const perDesain = new Map();
+    for (const k of kerja) {
+      if (k.kerja_lhk_nomor !== l.lhk_nomor) continue;
+      const id = Number(k.kerja_pd2_id);
+      perDesain.set(id, (perDesain.get(id) || 0) + Number(k.kerja_jml));
+    }
+    const desain = [...perDesain.entries()]
+      .map(([id, jml]) => ({
+        urut: urutDesain.get(id) ?? 0,
+        nama: namaDesain.get(id) ?? "",
+        jml,
+      }))
+      .sort((a, b) => a.urut - b.urut);
+
     return {
       nomor: l.lhk_nomor,
       jml: Number(l.lhk_pd_jml),
       tanggal: l.lhk_tanggal,
       path: l.lhk_path_desain || "",
-      // sisa yang tidak di-ACC (dibatalkan otomatis saat ACC); 0 selama belum di-ACC
-      batal: links.length ? Math.max(Number(l.lhk_pd_jml) - acc, 0) : 0,
+      desain,
+      // sisa yang tidak di-ACC (dibatalkan otomatis saat ACC); 0 selama belum di-ACC.
+      // LHK tanpa link pada PD yang sudah di-ACC = dibatalkan seluruhnya.
+      batal: links.length
+        ? Math.max(Number(l.lhk_pd_jml) - acc, 0)
+        : sudahAcc
+          ? Number(l.lhk_pd_jml)
+          : 0,
       somap: links.map((s) => ({
         nomor: s.lsm_so_map_nomor,
         tipe: s.lsm_tipe,
@@ -712,8 +742,11 @@ const closePD = async (nomor, payload, user) => {
         if (it.soMapNomor.length === 1)
           daftar = [{ soMapNomor: it.soMapNomor[0], jml: jmlLhk }];
       }
-      if (!daftar.length)
-        throw new Error(`Nomor SO/MAP LHK ${lhkNomor} wajib diisi.`);
+      // LHK tanpa SO/MAP = tidak di-ACC (dibatalkan seluruhnya); path tidak wajib
+      if (!daftar.length) {
+        rencana.push({ lhkNomor, path: "", jmlLhk, totalAcc: 0, targets: [] });
+        continue;
+      }
 
       const targets = new Map();
       let totalAcc = 0;
@@ -759,6 +792,11 @@ const closePD = async (nomor, payload, user) => {
         targets: [...targets.values()],
       });
     }
+
+    if (!rencana.some((r) => r.targets.length))
+      throw new Error(
+        "Minimal satu LHK harus punya SO/MAP. Bila semua desain tidak dipakai, gunakan status Cancel.",
+      );
 
     for (const r of rencana) {
       await conn.query(
