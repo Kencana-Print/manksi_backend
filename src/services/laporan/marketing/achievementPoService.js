@@ -24,6 +24,24 @@ const NAMA_HARI = [
   "Sabtu",
 ];
 
+// Sales yang sudah tidak dipakai: tidak muncul di daftar, tidak boleh diinput PO
+const SALES_NONAKTIF = ["108"]; // SALES ONLINE
+// Target digabung ke sales lain: { kodeTujuan: [kodeSumber, ...] }
+const GABUNG_TARGET = { "037": ["004"] }; // target ZAKI digabung ke PUJI
+const SALES_TIDAK_TAMPIL = [
+  ...SALES_NONAKTIF,
+  ...Object.values(GABUNG_TARGET).flat(),
+];
+
+const pastikanSalesBoleh = (salKode) => {
+  if (!salKode) throw new Error("Sales wajib dipilih.");
+  if (SALES_TIDAK_TAMPIL.includes(String(salKode))) {
+    throw new Error(
+      "Sales ini sudah tidak dipakai atau targetnya digabung ke sales lain.",
+    );
+  }
+};
+
 const pad2 = (n) => String(n).padStart(2, "0");
 const round2 = (n) => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
 
@@ -85,8 +103,8 @@ const jumlahHariKerja = (y, m, libur) => {
 // ─────────────────────────────────────────────────────────
 // Target bulanan sales = garmen_premium + garmen_medium + spanduk_kain + digital_print
 // (kpi.ttarget_mkt, baris minggu = 0 → satu baris per sales per bulan)
-// ─────────────────────────────────────────────────────────
 const getTargetBulan = async (salKode, tahun, bulan) => {
+  const kodeList = [salKode, ...(GABUNG_TARGET[salKode] || [])];
   const [rows] = await db.query(
     `SELECT kode_sales, MAX(\`user\`) AS nama, MAX(kode) AS tipe,
             SUM(garmen_premium) AS garmen_premium,
@@ -94,46 +112,43 @@ const getTargetBulan = async (salKode, tahun, bulan) => {
             SUM(spanduk_kain)   AS spanduk_kain,
             SUM(digital_print)  AS digital_print
      FROM kpi.ttarget_mkt
-     WHERE kode_sales = ? AND tahun = ? AND bulan = ? AND minggu = 0
+     WHERE kode_sales IN (?) AND tahun = ? AND bulan = ? AND minggu = 0
      GROUP BY kode_sales`,
-    [salKode, tahun, bulan],
+    [kodeList, tahun, bulan],
   );
 
-  if (rows.length === 0) {
-    // Bulan ini belum ada target: tetap tampilkan, nama diambil dari periode lain
+  const utama = rows.find((r) => r.kode_sales === salKode);
+  let nama = utama?.nama;
+  let tipe = utama?.tipe;
+  if (!nama) {
+    // Bulan ini belum ada target: nama diambil dari periode lain
     const [nm] = await db.query(
       `SELECT MAX(\`user\`) AS nama, MAX(kode) AS tipe
        FROM kpi.ttarget_mkt WHERE kode_sales = ?`,
       [salKode],
     );
-    return {
-      ada: false,
-      nama: nm[0]?.nama || salKode,
-      tipe: nm[0]?.tipe || "",
-      rincian: {
-        garmen_premium: 0,
-        garmen_medium: 0,
-        spanduk_kain: 0,
-        digital_print: 0,
-      },
-      bulanan: 0,
-    };
+    nama = nm[0]?.nama || salKode;
+    tipe = nm[0]?.tipe || "";
   }
 
-  const r = rows[0];
   const rincian = {
-    garmen_premium: Number(r.garmen_premium || 0),
-    garmen_medium: Number(r.garmen_medium || 0),
-    spanduk_kain: Number(r.spanduk_kain || 0),
-    digital_print: Number(r.digital_print || 0),
+    garmen_premium: 0,
+    garmen_medium: 0,
+    spanduk_kain: 0,
+    digital_print: 0,
   };
+  for (const r of rows) {
+    for (const k of Object.keys(rincian)) rincian[k] += Number(r[k] || 0);
+  }
   const bulanan = Object.values(rincian).reduce((a, b) => a + b, 0);
+
   return {
-    ada: true,
-    nama: r.nama || salKode,
-    tipe: r.tipe || "",
+    ada: rows.length > 0,
+    nama,
+    tipe: tipe || "",
     rincian,
     bulanan,
+    gabungDari: rows.filter((r) => r.kode_sales !== salKode).map((r) => r.nama),
   };
 };
 
@@ -151,16 +166,27 @@ const getSalesList = async (tahun, bulan) => {
      FROM kpi.ttarget_mkt
      WHERE tahun = ? AND bulan = ? AND minggu = 0
        AND kode_sales IS NOT NULL AND kode_sales <> ''
-     GROUP BY kode_sales
-     ORDER BY nama`,
+     GROUP BY kode_sales`,
     [th, bl],
   );
-  return rows.map((r) => ({
-    kode: r.kode,
-    nama: r.nama,
-    tipe: r.tipe,
-    target: Math.round(Number(r.target || 0)),
-  }));
+  const targetPer = new Map(rows.map((r) => [r.kode, Number(r.target || 0)]));
+
+  return rows
+    .filter((r) => !SALES_TIDAK_TAMPIL.includes(String(r.kode)))
+    .map((r) => {
+      let target = Number(r.target || 0);
+      for (const src of GABUNG_TARGET[r.kode] || []) {
+        target += targetPer.get(src) || 0;
+      }
+      return {
+        kode: r.kode,
+        nama: r.nama,
+        tipe: r.tipe,
+        target: Math.round(target),
+      };
+    })
+    .filter((s) => s.target > 0)
+    .sort((a, b) => String(a.nama).localeCompare(String(b.nama)));
 };
 
 // ─────────────────────────────────────────────────────────
@@ -171,7 +197,8 @@ const getSalesList = async (tahun, bulan) => {
 const getBrowse = async ({ startDate, endDate, salKode }) => {
   const s = parseTanggal(startDate, "Tanggal awal");
   const e = parseTanggal(endDate, "Tanggal akhir");
-  if (!salKode) throw new Error("Sales wajib dipilih.");
+  pastikanSalesBoleh(salKode);
+  const kodeSales = [salKode, ...(GABUNG_TARGET[salKode] || [])];
   if (s.y !== e.y || s.m !== e.m) {
     throw new Error("Filter tanggal harus dalam satu bulan yang sama.");
   }
@@ -195,9 +222,9 @@ const getBrowse = async ({ startDate, endDate, salKode }) => {
     `SELECT DATE_FORMAT(ap_tanggal, '%Y-%m-%d') AS tgl,
             SUM(ap_nominal) AS po, COUNT(*) AS jml
      FROM tmkt_achievement_po
-     WHERE ap_sal_kode = ? AND ap_tanggal BETWEEN ? AND ?
+     WHERE ap_sal_kode IN (?) AND ap_tanggal BETWEEN ? AND ?
      GROUP BY ap_tanggal`,
-    [salKode, s.ymd, e.ymd],
+    [kodeSales, s.ymd, e.ymd],
   );
   const poMap = new Map(poRows.map((r) => [r.tgl, r]));
 
@@ -232,9 +259,9 @@ const getBrowse = async ({ startDate, endDate, salKode }) => {
             ap_po_nomor AS poNomor, ap_nominal AS nominal,
             user_create AS userCreate
      FROM tmkt_achievement_po
-     WHERE ap_sal_kode = ? AND ap_tanggal BETWEEN ? AND ?
+     WHERE ap_sal_kode IN (?) AND ap_tanggal BETWEEN ? AND ?
      ORDER BY ap_tanggal, ap_id`,
-    [salKode, s.ymd, e.ymd],
+    [kodeSales, s.ymd, e.ymd],
   );
 
   return {
@@ -249,6 +276,7 @@ const getBrowse = async ({ startDate, endDate, salKode }) => {
     },
     target: {
       ada: target.ada,
+      gabungDari: target.gabungDari,
       bulanan: Math.round(target.bulanan),
       rincian: target.rincian,
       hariKerja,
@@ -309,7 +337,7 @@ const pastikanSalesAda = async (salKode) => {
 };
 
 const tambahPo = async ({ salKode, tanggal, poNomor, nominal }, user) => {
-  if (!salKode) throw new Error("Sales wajib dipilih.");
+  pastikanSalesBoleh(salKode);
   const { tgl, nomor, nilai } = validasiInput({ tanggal, poNomor, nominal });
   await pastikanSalesAda(salKode);
   await pastikanNomorBelumAda(nomor);
