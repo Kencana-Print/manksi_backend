@@ -6,9 +6,8 @@ const PREFIX = "MBB";
 const LOCK_NAME = "mbb_nomor";
 const BAGIAN_INPUT = "GUDANG";
 const BAGIAN_SUPER = ["EDP", "DIR", "DIREKSI", "AUDIT"];
-// P02/P05 hanya bahan SB; HO- boleh SB dan non-SB; cabang lain hanya non-SB
-const CAB_SPANDUK = ["P02", "P05"];
-const CAB_SEMUA_JENIS = ["HO-"];
+// Divisi dokumen menentukan jenis bahan: SPANDUK = hanya bahan SB, GARMEN = bukan SB
+const DIVISI_VALID = ["GARMEN", "SPANDUK"];
 const MAX_JUMLAH = 999999.99; // double(8,2)
 
 const bagianUser = (user) => String(user?.bagian || "").toUpperCase();
@@ -43,6 +42,14 @@ const normalTeks = (v, maks, label) => {
   return s;
 };
 
+const normalDivisi = (v) => {
+  const d = String(v || "GARMEN")
+    .trim()
+    .toUpperCase();
+  if (!DIVISI_VALID.includes(d)) throw new Error("Divisi tidak valid.");
+  return d;
+};
+
 const normalBuffer = (v) => {
   if (typeof v !== "boolean") throw new Error("Status buffer tidak valid.");
   return v;
@@ -57,7 +64,7 @@ const cekTutupBuku = async (tanggal) => {
 
 // Validasi dan lengkapi detail dari master bahan (satuan dari master, bukan dari klien).
 // buffer = true: SPK dikosongkan; buffer = false: tiap baris wajib SPK yang ada di tspk.
-const siapkanDetail = async (conn, cab, items, buffer) => {
+const siapkanDetail = async (conn, divisi, items, buffer) => {
   if (!Array.isArray(items) || items.length === 0) {
     throw new Error("Detail bahan wajib diisi minimal 1 baris.");
   }
@@ -108,8 +115,7 @@ const siapkanDetail = async (conn, cab, items, buffer) => {
   const peta = new Map(
     master.map((m) => [String(m.Bhn_kode).toUpperCase(), m]),
   );
-  const spandukCab = CAB_SPANDUK.includes(cab);
-  const semuaJenis = CAB_SEMUA_JENIS.includes(cab);
+  const spandukDivisi = divisi === "SPANDUK";
 
   return items.map((it, i) => {
     const m = peta.get(kodeList[i].toUpperCase());
@@ -117,9 +123,9 @@ const siapkanDetail = async (conn, cab, items, buffer) => {
       throw new Error(`Bahan ${kodeList[i]} tidak ditemukan atau tidak aktif.`);
 
     const isSB = String(m.Bhn_kode).startsWith("SB");
-    if (!semuaJenis && isSB !== spandukCab) {
+    if (isSB !== spandukDivisi) {
       throw new Error(
-        `Bahan ${m.Bhn_kode} tidak sesuai jenis bahan cabang ${cab}.`,
+        `Bahan ${m.Bhn_kode} tidak sesuai divisi ${divisi} (Spanduk hanya bahan SB).`,
       );
     }
 
@@ -200,7 +206,7 @@ const getForEdit = async (nomor, user) => {
   const [hdr] = await db.query(
     `SELECT mbb_nomor AS Nomor, DATE_FORMAT(mbb_tanggal, "%Y-%m-%d") AS Tanggal,
             mbb_ket AS Keterangan, mbb_cab AS Cab, mbb_bagian AS Bagian,
-            mbb_status AS Status, mbb_buffer AS Buffer
+            mbb_status AS Status, mbb_buffer AS Buffer, mbb_divisi AS Divisi
        FROM tmintabelibahan_hdr WHERE mbb_nomor = ?`,
     [nomor],
   );
@@ -223,6 +229,7 @@ const create = async (payload, user) => {
   const tanggal = normalTanggal(payload?.tanggal);
   const ket = normalTeks(payload?.keterangan, 200, "Keterangan");
   const buffer = normalBuffer(payload?.buffer);
+  const divisi = normalDivisi(payload?.divisi);
   const cab = cabangUser(user);
 
   const conn = await db.getConnection();
@@ -240,19 +247,20 @@ const create = async (payload, user) => {
 
     await conn.beginTransaction();
 
-    const rows = await siapkanDetail(conn, cab, payload?.items, buffer);
+    const rows = await siapkanDetail(conn, divisi, payload?.items, buffer);
     const nomor = await buatNomor(conn, tanggal);
 
     await conn.query(
       `INSERT INTO tmintabelibahan_hdr
-         (mbb_nomor, mbb_tanggal, mbb_ket, mbb_buffer, mbb_cab, mbb_bagian, mbb_status,
+         (mbb_nomor, mbb_tanggal, mbb_ket, mbb_buffer, mbb_divisi, mbb_cab, mbb_bagian, mbb_status,
           date_create, user_create)
-       VALUES (?, ?, ?, ?, ?, ?, '', NOW(), ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, '', NOW(), ?)`,
       [
         nomor,
         tanggal,
         ket,
         buffer ? "Y" : "",
+        divisi,
         cab,
         bagianUser(user).substring(0, 15),
         user.kode,
@@ -288,7 +296,7 @@ const update = async (nomor, payload, user) => {
     await conn.beginTransaction();
 
     const [hdr] = await conn.query(
-      `SELECT DATE_FORMAT(mbb_tanggal, "%Y-%m-%d") AS tanggal, mbb_cab, mbb_status
+      `SELECT DATE_FORMAT(mbb_tanggal, "%Y-%m-%d") AS tanggal, mbb_cab, mbb_status, mbb_divisi
          FROM tmintabelibahan_hdr WHERE mbb_nomor = ? FOR UPDATE`,
       [nomor],
     );
@@ -313,9 +321,10 @@ const update = async (nomor, payload, user) => {
       );
     }
 
+    // Divisi dokumen tidak bisa diubah saat edit
     const rows = await siapkanDetail(
       conn,
-      hdr[0].mbb_cab,
+      hdr[0].mbb_divisi,
       payload?.items,
       buffer,
     );

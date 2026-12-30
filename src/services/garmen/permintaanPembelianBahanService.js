@@ -28,7 +28,9 @@ const SQL_ALOK = `GREATEST(IF(
     LEAST(d.mbbd_jumlah, IFNULL(p.dipesan, 0) - ${SQL_PREV})), 0)`;
 const SQL_SISA = `GREATEST(ROUND(d.mbbd_jumlah - ${SQL_ALOK}, 2), 0)`;
 
-const getBrowse = async (startDate, endDate, cabang) => {
+const DIVISI_BROWSE = ["GARMEN", "SPANDUK"];
+
+const getBrowse = async (startDate, endDate, cabang, divisi) => {
   const params = [startDate, endDate];
   // Status: DICLOSE tersimpan; PROSES/CLOSE dihitung dari PO. CLOSE = semua baris
   // sudah terpesan penuh (pesanan boleh melebihi sisa).
@@ -72,6 +74,11 @@ const getBrowse = async (startDate, endDate, cabang) => {
     params.push(cabang);
   }
 
+  if (DIVISI_BROWSE.includes(divisi)) {
+    query += ` AND h.mbb_divisi = ?`;
+    params.push(divisi);
+  }
+
   query += ` ORDER BY h.mbb_nomor DESC`;
 
   const [rows] = await db.query(query, params);
@@ -107,7 +114,7 @@ const getBrowseDetail = async (nomor) => {
   return rows;
 };
 
-const getBrowseDetailRange = async (startDate, endDate, cabang) => {
+const getBrowseDetailRange = async (startDate, endDate, cabang, divisi) => {
   const params = [startDate, endDate];
   let query = `
     SELECT
@@ -139,6 +146,10 @@ const getBrowseDetailRange = async (startDate, endDate, cabang) => {
   if (cabang && cabang !== "ALL") {
     query += ` AND h.mbb_cab = ?`;
     params.push(cabang);
+  }
+  if (DIVISI_BROWSE.includes(divisi)) {
+    query += ` AND h.mbb_divisi = ?`;
+    params.push(divisi);
   }
   query += ` ORDER BY d.mbbd_nomor, d.mbbd_nourut`;
 

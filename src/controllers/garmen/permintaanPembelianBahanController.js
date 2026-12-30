@@ -2,8 +2,8 @@ const service = require("../../services/garmen/permintaanPembelianBahanService")
 
 const getBrowse = async (req, res) => {
   try {
-    const { startDate, endDate, cabang } = req.query;
-    const data = await service.getBrowse(startDate, endDate, cabang);
+    const { startDate, endDate, cabang, divisi } = req.query;
+    const data = await service.getBrowse(startDate, endDate, cabang, divisi);
     res.status(200).json({ success: true, data });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
@@ -22,8 +22,13 @@ const getBrowseDetail = async (req, res) => {
 
 const getBrowseDetailRange = async (req, res) => {
   try {
-    const { startDate, endDate, cabang } = req.query;
-    const data = await service.getBrowseDetailRange(startDate, endDate, cabang);
+    const { startDate, endDate, cabang, divisi } = req.query;
+    const data = await service.getBrowseDetailRange(
+      startDate,
+      endDate,
+      cabang,
+      divisi,
+    );
     res.status(200).json({ success: true, data });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
