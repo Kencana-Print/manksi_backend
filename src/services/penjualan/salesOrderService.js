@@ -1035,6 +1035,12 @@ const ajukanGantiQtyKain = async (nomor, alasan, userKode, isCmo3 = false) => {
   return { urut };
 };
 
+// Workshop tambahan yang boleh dilihat per cabang di lookup SO untuk SPK,
+// di luar SO cabangnya sendiri. [KONFIRMASI] P02 memproduksi lewat MITRA LUAR.
+const WORKSHOP_TAMBAHAN_SPK = {
+  P02: ["MITRA LUAR"],
+};
+
 // --- SEARCH SO UNTUK PEMBUATAN SPK PPIC (dipakai SalesOrderSearchModal) ---
 // Filter WAJIB: Aktif='Y', sudah di-approve CMO (CMO<>''), dan BELUM
 // ada SPK PPIC turunannya (spk_is_so=0 yang spk_so_ref-nya = nomor SO
@@ -1082,8 +1088,14 @@ const searchAvailableForSpk = async (
   const params = [startDate, endDate, like, like, like];
 
   if (userCab && userCab !== "HO-") {
-    source += ` AND s.so_cab = ?`;
-    params.push(userCab);
+    const workshopTambahan = WORKSHOP_TAMBAHAN_SPK[userCab] || [];
+    if (workshopTambahan.length) {
+      source += ` AND (s.so_cab = ? OR TRIM(s.so_workshop) IN (?))`;
+      params.push(userCab, workshopTambahan);
+    } else {
+      source += ` AND s.so_cab = ?`;
+      params.push(userCab);
+    }
   }
 
   const [[{ total }]] = await db.query(
