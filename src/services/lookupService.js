@@ -1854,6 +1854,61 @@ const searchPermintaanBarangGarmen = async (
   };
 };
 
+// --- SEARCH PERMINTAAN BARANG GARMEN (Untuk BPB) ---
+// Hanya yang sudah punya Permintaan Pembelian aktif (PR/Petty Cash/PO) dan belum CLOSE/DICLOSE
+const searchPermintaanBarangBpb = async (
+  keyword,
+  jenis,
+  page = 1,
+  limit = 50,
+) => {
+  const limitNum = Number(limit);
+  const offset = (Number(page) - 1) * limitNum;
+  const params = [jenis];
+
+  let whereClause = `WHERE h.min_jenis = ? AND h.min_close NOT IN (1, 9)
+    AND EXISTS (SELECT 1 FROM tgarmenmintabeli_hdr m
+                 WHERE m.mb_minta_nomor = h.min_nomor
+                   AND m.mb_status NOT IN ('CLOSE','DICLOSE'))`;
+
+  if (keyword && keyword.trim() !== "") {
+    whereClause += ` AND (h.min_nomor LIKE ? OR h.min_spk_nomor LIKE ? OR h.min_ket LIKE ?)`;
+    params.push(`%${keyword}%`, `%${keyword}%`, `%${keyword}%`);
+  }
+
+  const [countResult] = await db.query(
+    `SELECT COUNT(*) AS total FROM tgarmenminta_hdr h ${whereClause}`,
+    params,
+  );
+  const total = countResult[0].total;
+
+  let query = `
+    SELECT h.min_nomor AS Nomor,
+           DATE_FORMAT(h.min_tanggal, "%d-%m-%Y") AS Tanggal,
+           h.min_cab AS CabMinta,
+           h.user_create AS Peminta,
+           h.min_spk_nomor AS SPK,
+           IF(LEFT(h.min_gp,1)="K", g.gdgp_nama, RIGHT(g.gdgp_nama, LENGTH(g.gdgp_nama)-6)) AS GudangProduksi,
+           h.min_ket AS Keterangan,
+           h.min_tahap AS Tahap,
+           (SELECT GROUP_CONCAT(m.mb_nomor ORDER BY m.mb_nomor SEPARATOR ', ')
+              FROM tgarmenmintabeli_hdr m
+             WHERE m.mb_minta_nomor = h.min_nomor
+               AND m.mb_status NOT IN ('CLOSE','DICLOSE')) AS PermintaanPembelian
+    FROM tgarmenminta_hdr h
+    LEFT JOIN tgudangproduksi g ON g.gdgp_kode = h.min_gp
+    ${whereClause}
+    ORDER BY h.min_nomor DESC
+  `;
+  if (limitNum > 0) {
+    query += ` LIMIT ? OFFSET ?`;
+    params.push(limitNum, offset);
+  }
+
+  const [rows] = await db.query(query, params);
+  return { items: rows, total, page: Number(page), limit: limitNum };
+};
+
 const searchBarangInvProforma = async (
   perushKode,
   cusKode,
@@ -3549,6 +3604,7 @@ module.exports = {
   searchGudangProduksi,
   searchBarangGarmen,
   searchPermintaanBarangGarmen,
+  searchPermintaanBarangBpb,
   searchBarangInvProforma,
   searchBarangJadi,
   getWorkshops,

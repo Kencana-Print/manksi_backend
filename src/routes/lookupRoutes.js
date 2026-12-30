@@ -107,6 +107,13 @@ router.get("/gudang-produksi", verifyToken, controller.searchGudangProduksi);
 
 router.get("/barang-garmen", verifyToken, controller.searchBarangGarmen);
 
+// Endpoint: /api/lookups/permintaan-barang-bpb (khusus BPB Non Bahan)
+router.get(
+  "/permintaan-barang-bpb",
+  verifyToken,
+  controller.searchPermintaanBarangBpb,
+);
+
 // Endpoint: /api/lookups/permintaan-barang-garmen
 // Digunakan di PermintaanBarangSearchModal.vue (Menerima param ?jenis=)
 router.get(

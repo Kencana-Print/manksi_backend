@@ -1148,25 +1148,42 @@ const closeKerja = async (kerjaIds, user) => {
         throw new Error("Ada pengerjaan milik desainer lain.");
     }
 
-    const jmlLhk = rows.reduce((s, r) => s + Number(r.kerja_jml), 0);
-    const lhkNomor = await generateLhkNomor(new Date(), conn);
-
-    await conn.query(
-      `INSERT INTO tlhk_desain
-         (lhk_nomor, lhk_pd_nomor, lhk_pd_status, lhk_pd_jml, lhk_pd_userdesain,
-          lhk_tanggal, lhk_tgl_selesai, lhk_user_create, lhk_date_create)
-       VALUES (?, ?, 'SELESAI', ?, ?, CURDATE(), NOW(), ?, NOW())`,
-      [lhkNomor, nomor, jmlLhk, kode, kode],
+    // Satu LHK per baris pengerjaan (per desain). Diurutkan menurut urutan
+    // desain di PD supaya nomor LHK naik mengikuti urutan detail.
+    const [urut] = await conn.query(
+      `SELECT kerja_id, kerja_jml FROM tpermintaan_desain_kerja
+       WHERE kerja_id IN (?) ORDER BY kerja_pd2_id, kerja_id`,
+      [ids],
     );
-    await conn.query(
-      `UPDATE tpermintaan_desain_kerja
-       SET kerja_status = 'CLOSE', kerja_lhk_nomor = ?, kerja_tgl_close = NOW()
-       WHERE kerja_id IN (?)`,
-      [lhkNomor, ids],
-    );
+    const terbit = [];
+    let jmlTotal = 0;
+    for (const r of urut) {
+      const lhkNomor = await generateLhkNomor(new Date(), conn);
+      await conn.query(
+        `INSERT INTO tlhk_desain
+           (lhk_nomor, lhk_pd_nomor, lhk_pd_status, lhk_pd_jml, lhk_pd_userdesain,
+            lhk_tanggal, lhk_tgl_selesai, lhk_user_create, lhk_date_create)
+         VALUES (?, ?, 'SELESAI', ?, ?, CURDATE(), NOW(), ?, NOW())`,
+        [lhkNomor, nomor, Number(r.kerja_jml), kode, kode],
+      );
+      await conn.query(
+        `UPDATE tpermintaan_desain_kerja
+         SET kerja_status = 'CLOSE', kerja_lhk_nomor = ?, kerja_tgl_close = NOW()
+         WHERE kerja_id = ?`,
+        [lhkNomor, r.kerja_id],
+      );
+      terbit.push(lhkNomor);
+      jmlTotal += Number(r.kerja_jml);
+    }
 
     const hasil = await hitungUlangHeader(conn, nomor, { user: kode });
-    return { lhkNomor, pdNomor: nomor, jml: jmlLhk, statusPd: hasil.status };
+    return {
+      lhkNomor: terbit.join(", "),
+      lhkList: terbit,
+      pdNomor: nomor,
+      jml: jmlTotal,
+      statusPd: hasil.status,
+    };
   });
 };
 

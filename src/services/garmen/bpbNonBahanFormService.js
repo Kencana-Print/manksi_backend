@@ -296,9 +296,9 @@ const getPoDetail = async (poNomor, bpbNomor = "") => {
 };
 
 // --- SIMPAN / UPDATE DATA (Replikasi: simpandata) ---
-const saveData = async (payload, user) => {
-  const conn = await db.getConnection();
-  await conn.beginTransaction();
+const simpanSatuBpb = async (payload, user, extConn = null) => {
+  const conn = extConn || (await db.getConnection());
+  if (!extConn) await conn.beginTransaction();
   try {
     let {
       isEdit,
@@ -306,6 +306,7 @@ const saveData = async (payload, user) => {
       bpb_jenis,
       bpb_tanggal,
       bpb_mb_nomor,
+      bpb_min_nomor,
       bpb_po_nomor,
       bpb_sup_kode,
       bpb_ket,
@@ -524,12 +525,13 @@ const saveData = async (payload, user) => {
       );
     } else {
       await conn.query(
-        `INSERT INTO tgarmenbpb_hdr (bpb_jenis, bpb_nomor, bpb_tanggal, bpb_mb_nomor, bpb_po_nomor, bpb_sup_kode, bpb_ket, bpb_cab, bpb_bagian, date_create, user_create) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), ?)`,
+        `INSERT INTO tgarmenbpb_hdr (bpb_jenis, bpb_nomor, bpb_tanggal, bpb_mb_nomor, bpb_min_nomor, bpb_po_nomor, bpb_sup_kode, bpb_ket, bpb_cab, bpb_bagian, date_create, user_create) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), ?)`,
         [
           bpb_jenis,
           bpb_nomor,
           bpb_tanggal,
           bpb_mb_nomor || "",
+          bpb_po_nomor ? "" : bpb_min_nomor || "",
           bpb_po_nomor || "",
           bpb_sup_kode || "",
           bpb_ket || "",
@@ -580,11 +582,170 @@ const saveData = async (payload, user) => {
       );
     }
 
-    await conn.commit();
+    if (!extConn) await conn.commit();
     return { bpb_nomor };
+  } catch (error) {
+    if (!extConn) await conn.rollback();
+    throw error;
+  } finally {
+    if (!extConn) conn.release();
+  }
+};
+
+// --- SIMPAN: dari Minta Barang dipecah per Permintaan Pembelian (MB) ---
+// Satu transaksi: kalau satu MB gagal (mis. qty melebihi sisa), semua dibatalkan.
+const saveData = async (payload, user) => {
+  const { isEdit, bpb_po_nomor, bpb_min_nomor } = payload;
+  // Edit, jalur PO, atau jalur Minta Beli (satu MB): proses lama
+  if (isEdit || bpb_po_nomor || !bpb_min_nomor) {
+    return simpanSatuBpb(payload, user);
+  }
+
+  const conn = await db.getConnection();
+  await conn.beginTransaction();
+  try {
+    const minNomor = String(bpb_min_nomor).trim().toUpperCase();
+    const [[min]] = await conn.query(
+      `SELECT min_nomor, min_jenis, min_close
+       FROM tgarmenminta_hdr WHERE min_nomor = ? FOR UPDATE`,
+      [minNomor],
+    );
+    if (!min) throw new Error("No. Permintaan Barang tsb tidak ada.");
+    if (min.min_jenis !== payload.bpb_jenis) {
+      throw new Error("Jenis Permintaan Barang tidak sama dengan jenis BPB.");
+    }
+    if ([1, 9].includes(Number(min.min_close))) {
+      throw new Error("Permintaan Barang tsb sudah CLOSE/DICLOSE.");
+    }
+
+    const [mbRows] = await conn.query(
+      `SELECT mb_nomor FROM tgarmenmintabeli_hdr
+       WHERE mb_minta_nomor = ? AND mb_status NOT IN ('CLOSE','DICLOSE')`,
+      [minNomor],
+    );
+    if (mbRows.length === 0) {
+      throw new Error(
+        "Permintaan Barang tsb belum dipanggil di Permintaan Pembelian atau Petty Cash. BPB belum bisa dibuat.",
+      );
+    }
+    const mbSet = new Set(mbRows.map((r) => r.mb_nomor));
+
+    // Kelompokkan baris per MB; setiap baris wajib membawa MB yang valid
+    const grup = new Map();
+    for (const d of payload.detail || []) {
+      if (Number(d.jumlah || 0) === 0) continue;
+      if (!mbSet.has(d.mb)) {
+        throw new Error(
+          `Barang ${d.Kode} tidak punya Permintaan Pembelian aktif dari Permintaan Barang ${minNomor}.`,
+        );
+      }
+      if (!grup.has(d.mb)) grup.set(d.mb, []);
+      grup.get(d.mb).push(d);
+    }
+    if (grup.size === 0) {
+      throw new Error("Jumlah kosong semua, belum bisa disimpan.");
+    }
+
+    const hasil = [];
+    for (const [mb, rows] of grup) {
+      const r = await simpanSatuBpb(
+        {
+          ...payload,
+          bpb_min_nomor: minNomor,
+          bpb_mb_nomor: mb,
+          bpb_po_nomor: "",
+          detail: rows,
+        },
+        user,
+        conn,
+      );
+      hasil.push(r.bpb_nomor);
+    }
+
+    await conn.commit();
+    return { bpb_nomor: hasil.join(", "), daftar: hasil };
   } catch (error) {
     await conn.rollback();
     throw error;
+  } finally {
+    conn.release();
+  }
+};
+
+// --- LOAD DATA DARI NO. PERMINTAAN BARANG (baris per MB) ---
+// Sisa = qty MB - qty sudah di-PO - qty BPB langsung (aturan sama dengan jalur Minta Beli).
+const getPermintaanBarangDetail = async (minNomor, jenis = "") => {
+  const conn = await db.getConnection();
+  try {
+    const [[min]] = await conn.query(
+      `SELECT min_nomor, min_jenis, min_close,
+              DATE_FORMAT(min_tanggal, '%Y-%m-%d') AS tglminta
+       FROM tgarmenminta_hdr WHERE min_nomor = ?`,
+      [minNomor],
+    );
+    if (!min) throw new Error("No. Permintaan Barang tsb tidak ada.");
+    if (jenis && min.min_jenis !== jenis) {
+      throw new Error("Jenis Permintaan Barang tidak sama dengan jenis BPB.");
+    }
+    if ([1, 9].includes(Number(min.min_close))) {
+      throw new Error("Permintaan Barang tsb sudah CLOSE/DICLOSE.");
+    }
+
+    const [mbs] = await conn.query(
+      `SELECT mb_nomor, mb_tujuan_turun FROM tgarmenmintabeli_hdr
+       WHERE mb_minta_nomor = ? AND mb_status NOT IN ('CLOSE','DICLOSE')
+       ORDER BY mb_nomor`,
+      [minNomor],
+    );
+    if (mbs.length === 0) {
+      throw new Error(
+        "Permintaan Barang tsb belum dipanggil di Permintaan Pembelian atau Petty Cash. BPB belum bisa dibuat.",
+      );
+    }
+
+    const [rows] = await conn.query(
+      `SELECT d.mbd_nomor AS mb, d.mbd_brg_kode AS Kode,
+              IF(b.brg_note="", b.brg_nama, CONCAT(b.brg_nama, " - ", b.brg_note)) AS Nama,
+              b.brg_satuan AS Satuan, d.mbd_jumlah AS minta,
+              COALESCE((SELECT SUM(p.pod_jumlah) FROM tgarmenpo_dtl p
+                        WHERE p.pod_mb_nomor = d.mbd_nomor
+                          AND p.pod_brg_kode = d.mbd_brg_kode), 0) AS qty_po,
+              COALESCE((SELECT SUM(bd.bpbd_jumlah)
+                        FROM tgarmenbpb_hdr bh
+                        JOIN tgarmenbpb_dtl bd ON bd.bpbd_nomor = bh.bpb_nomor
+                        WHERE bh.bpb_mb_nomor = d.mbd_nomor
+                          AND bh.bpb_po_nomor = ''
+                          AND bd.bpbd_brg_kode = d.mbd_brg_kode), 0) AS qty_langsung
+       FROM tgarmenmintabeli_dtl d
+       LEFT JOIN tgarmen_brg b ON b.brg_kode = d.mbd_brg_kode
+       WHERE d.mbd_nomor IN (?)
+       ORDER BY d.mbd_nomor, d.mbd_nourut`,
+      [mbs.map((m) => m.mb_nomor)],
+    );
+
+    for (const r of rows) {
+      r.minta = Number(r.minta || 0);
+      r.sudah = Number(r.qty_po) + Number(r.qty_langsung);
+      r.kurang = Math.max(0, r.minta - r.sudah);
+      r.jumlah = 0;
+      r.harga = 0;
+      r.spk = "";
+      r.namaspk = "";
+      r.ket = "";
+      r.kegunaan = "";
+      delete r.qty_po;
+      delete r.qty_langsung;
+    }
+
+    return {
+      header: {
+        min_nomor: min.min_nomor,
+        tglminta: min.tglminta,
+        tujuanTurun: mbs[0].mb_tujuan_turun || "",
+        mb_daftar: mbs.map((m) => m.mb_nomor).join(", "),
+      },
+      detail: rows,
+    };
   } finally {
     conn.release();
   }
@@ -631,6 +792,7 @@ const getSpkByNomor = async (nomor) => {
 module.exports = {
   getDetailForm,
   getPermintaanDetail,
+  getPermintaanBarangDetail,
   getPoDetail,
   saveData,
   getSupplierByKode,

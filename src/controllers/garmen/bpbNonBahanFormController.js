@@ -23,6 +23,20 @@ const getPermintaanDetail = async (req, res) => {
   }
 };
 
+const getPermintaanBarangDetail = async (req, res) => {
+  try {
+    const { minNomor } = req.params;
+    const { jenis } = req.query;
+    const data = await bpbNonBahanFormService.getPermintaanBarangDetail(
+      minNomor,
+      jenis || "",
+    );
+    res.status(200).json({ success: true, data });
+  } catch (error) {
+    res.status(400).json({ success: false, message: error.message });
+  }
+};
+
 const getPoDetail = async (req, res) => {
   try {
     const { poNomor } = req.params;
@@ -70,6 +84,7 @@ const getSpkByNomor = async (req, res) => {
 module.exports = {
   getDetailForm,
   getPermintaanDetail,
+  getPermintaanBarangDetail,
   getPoDetail,
   saveData,
   getSupplierByKode,

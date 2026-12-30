@@ -33,6 +33,12 @@ router.get(
   controller.getPermintaanDetail,
 );
 router.get(
+  "/permintaan-barang/:minNomor",
+  verifyToken,
+  checkPermission(menuId, "view"),
+  controller.getPermintaanBarangDetail,
+);
+router.get(
   "/po/:poNomor",
   verifyToken,
   checkPermission(menuId, "view"),

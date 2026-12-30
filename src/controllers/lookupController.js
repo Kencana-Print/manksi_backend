@@ -512,6 +512,27 @@ const searchPermintaanBarangGarmen = async (req, res) => {
   }
 };
 
+const searchPermintaanBarangBpb = async (req, res) => {
+  try {
+    const { q, jenis, page, limit } = req.query;
+    if (!jenis) {
+      return res.status(400).json({
+        success: false,
+        message: "Parameter jenis wajib dikirim.",
+      });
+    }
+    const data = await lookupService.searchPermintaanBarangBpb(
+      q,
+      jenis,
+      page,
+      limit,
+    );
+    res.status(200).json({ success: true, data });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
 const searchBarangInvProforma = async (req, res) => {
   try {
     const { perushKode, cusKode, q, page, limit } = req.query;
@@ -1104,6 +1125,7 @@ module.exports = {
   searchGudangProduksi,
   searchBarangGarmen,
   searchPermintaanBarangGarmen,
+  searchPermintaanBarangBpb,
   searchBarangInvProforma,
   searchBarangJadi,
   getWorkshops,
