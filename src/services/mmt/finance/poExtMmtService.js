@@ -194,9 +194,10 @@ const getLookupPoForBpb = async (keyword) => {
     let sql = `
             SELECT 
                 h.poe_nomor AS Nomor, 
-                h.poe_tanggal AS Tanggal, 
+                DATE_FORMAT(h.poe_tanggal, '%d-%m-%Y') AS Tanggal, 
                 h.poe_sup AS KodeSup, 
                 u.Sup_nama AS Supplier,
+                h.poe_spk_nomor AS Spk,
                 h.poe_status AS Status,
                 h.poe_jumlah AS TotalQtyPO,
                 (SELECT IFNULL(SUM(bpe_jumlah), 0) FROM tbpbpoexternal_hdr WHERE bpe_po = h.poe_nomor) AS TotalQtyBPB
@@ -207,8 +208,8 @@ const getLookupPoForBpb = async (keyword) => {
 
     const params = [];
     if (keyword) {
-      sql += ` AND (h.poe_nomor LIKE ? OR u.Sup_nama LIKE ?)`;
-      params.push(`%${keyword}%`, `%${keyword}%`);
+      sql += ` AND (h.poe_nomor LIKE ? OR u.Sup_nama LIKE ? OR h.poe_spk_nomor LIKE ?)`;
+      params.push(`%${keyword}%`, `%${keyword}%`, `%${keyword}%`);
     }
 
     sql += ` ORDER BY h.poe_nomor DESC LIMIT 100`;
