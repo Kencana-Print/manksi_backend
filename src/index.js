@@ -581,6 +581,15 @@ app.use(compression());
 app.use(express.json());
 app.use("/file-gambar", express.static("/mnt/image"));
 app.use("/images", express.static(path.join(process.cwd(), "public/images")));
+// Lokal saja (isi IMAGE_FALLBACK_URL di .env): gambar yang tidak ada di komputer
+// ini diambil dari server. Cek hostname mencegah server me-redirect ke dirinya.
+const IMAGE_FALLBACK_URL = process.env.IMAGE_FALLBACK_URL;
+if (IMAGE_FALLBACK_URL) {
+  app.use("/images", (req, res, next) => {
+    if (req.hostname === new URL(IMAGE_FALLBACK_URL).hostname) return next();
+    res.redirect(`${IMAGE_FALLBACK_URL}/images${req.url}`);
+  });
+}
 app.use("/uploads", express.static(path.join(process.cwd(), "public/uploads")));
 const RETAIL_HOST = "retail.kaosanofficial.com";
 const CERT_PATH =

@@ -2,6 +2,7 @@
 
 const pool = require("../../../config/database");
 const { format, parseISO } = require("date-fns");
+const tutupBukuService = require("../../tutupBukuService");
 const { normalizeSatuanHarga, hitungTotalBaris } = require("../transaksi-khusus/satuan-harga/satuanHarga");
 
 // Kolom pod_harga_inc (harga include yang diketik user) baru ada setelah
@@ -625,12 +626,38 @@ const deletePoMmt = async (nomor) => {
   try {
     await connection.beginTransaction();
     const [rows] = await connection.query(
-      "SELECT po_isclosed FROM tpo_mmt_hdr WHERE po_nomor = ?",
+      "SELECT po_isclosed, po_tanggal FROM tpo_mmt_hdr WHERE po_nomor = ?",
       [nomor],
     );
     if (rows.length === 0) return false;
     if (rows[0].po_isclosed === 1)
       throw new Error("PO sudah di-CLOSE dan tidak dapat dihapus.");
+
+    const alasan = [];
+    const zdtClose = await tutupBukuService.getTanggalTutupBuku();
+    if (zdtClose && new Date(rows[0].po_tanggal) < zdtClose) {
+      alasan.push("periode PO sudah tutup buku");
+    }
+    const [voucher] = await connection.query(
+      "SELECT DISTINCT voud_vou_nomor AS nomor FROM tvoucher_dtl WHERE voud_nota = ?",
+      [nomor],
+    );
+    if (voucher.length > 0) {
+      alasan.push(`sudah ada voucher ${voucher.map((r) => r.nomor).join(", ")}`);
+    }
+    // Penerimaan bahan MMT menyimpan nomor PO di rec_memo
+    const [terima] = await connection.query(
+      "SELECT rec_nomor AS nomor FROM trec_mmt_hdr WHERE TRIM(rec_memo) = ?",
+      [nomor],
+    );
+    if (terima.length > 0) {
+      alasan.push(
+        `sudah ada penerimaan barang ${terima.map((r) => r.nomor).join(", ")}`,
+      );
+    }
+    if (alasan.length > 0) {
+      throw new Error(`PO ${nomor} tidak bisa dihapus: ${alasan.join("; ")}.`);
+    }
     const [mbRows] = await connection.query(
       "SELECT DISTINCT pod_mb_nomor FROM tpo_mmt_dtl WHERE pod_po_nomor = ? AND pod_mb_nomor IS NOT NULL",
       [nomor],

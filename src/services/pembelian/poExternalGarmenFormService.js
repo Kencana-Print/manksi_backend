@@ -18,6 +18,12 @@ const IMAGE_BASE_PATH = "/mnt/image";
 const checkGambarExists = (spkNomor, cab) => {
   if (!spkNomor) return false;
   try {
+    if (String(spkNomor).startsWith("MPB.")) {
+      const dir = path.join(process.cwd(), "public", "images", "mppb");
+      return [".jpg", "-doc.jpg"].some((s) =>
+        fs.existsSync(path.join(dir, `${spkNomor}${s}`)),
+      );
+    }
     const cabFolder = cab || "HO-";
     const newPath = path.join(
       process.cwd(),
