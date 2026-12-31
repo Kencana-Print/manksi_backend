@@ -193,6 +193,8 @@ const ambilNonBahan = async ({
   const where = ["IFNULL(h.po_status, '') NOT LIKE '%CLOSE%'"];
 
   if (!bolehAset) where.push("h.po_jenis <> 'ASET'");
+  // PO Pekerjaan tidak diterima lewat BPB, jadi tidak ikut Outstanding
+  where.push("h.po_jenis <> 'PEKERJAAN'");
   if (startDate) {
     where.push("h.po_tanggal >= ?");
     params.push(startDate);

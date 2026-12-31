@@ -13,14 +13,26 @@ const resolveKecab = (cabMinta, jenis) =>
 const GUDANG_GARMEN = ["P02", "P04"]; // gudang penerima BPB; Tujuan Turun lain hanya referensi supplier
 const MAX_KET_PO = 200; // harus sama dengan panjang kolom tgarmenpo_dtl.pod_ket
 
-const JENIS_PO = ["ACCESORIES", "OBAT", "SPAREPART", "ATK/RTK", "ASET"];
+const JENIS_PEKERJAAN = "PEKERJAAN";
+const JENIS_PO = [
+  "ACCESORIES",
+  "OBAT",
+  "SPAREPART",
+  "ATK/RTK",
+  "ASET",
+  JENIS_PEKERJAAN,
+];
 const PREFIX_PO = {
   ACCESORIES: "POA",
   OBAT: "POO",
   SPAREPART: "POS",
   "ATK/RTK": "POK",
   ASET: "POI",
+  [JENIS_PEKERJAAN]: "POP",
 };
+// Jenis yang hanya boleh dilihat/diproses bagian tertentu (daftar bagian di bawah)
+const JENIS_TERBATAS = ["ASET", JENIS_PEKERJAAN];
+const MAX_URAIAN_PEKERJAAN = 100; // sama dengan panjang kolom tgarmenpo_dtl.pod_namaext
 // Boleh melihat PO Aset (browse)
 const BAGIAN_PO_ASET_LIHAT = [
   "GA",
@@ -482,18 +494,6 @@ const saveData = async (payload, user) => {
     if (!(ppnHeader >= 0 && ppnHeader <= 100))
       throw new Error("PPN harus antara 0 sampai 100.");
 
-    if (!po_tujuan_turun) {
-      throw new Error("Tujuan Penurunan Bahan wajib dipilih.");
-    }
-    // Aturan sama dengan lookupService.getCabangPabrik type "po-tujuan-turun"
-    const [[tujuan]] = await conn.query(
-      `SELECT pab_kode FROM tpabrik
-       WHERE pab_kode = ?
-         AND (pab_kode IN ('HO-', 'P01', 'P02', 'P04') OR pab_kode REGEXP '^K[0-9]{2}$')`,
-      [po_tujuan_turun],
-    );
-    if (!tujuan) throw new Error("Tujuan Penurunan Bahan tidak valid.");
-
     const zdtClose = await tutupBukuService.getTanggalTutupBuku();
     let pinStatus = "";
     let pinUrut = 0;
@@ -591,10 +591,32 @@ const saveData = async (payload, user) => {
 
     // Dicek SETELAH po_jenis diambil dari database (mode edit), bukan dari payload
     if (
-      po_jenis === "ASET" &&
+      JENIS_TERBATAS.includes(po_jenis) &&
       !BAGIAN_PO_ASET_PROSES.includes(String(user.bagian || "").toUpperCase())
     ) {
-      throw new Error("PO Aset hanya untuk bagian Pembelian atau GA.");
+      throw new Error(
+        `PO ${po_jenis === "ASET" ? "Aset" : "Pekerjaan"} hanya untuk bagian Pembelian, Finance, atau GA.`,
+      );
+    }
+
+    // PO Pekerjaan: tanpa permintaan pembelian (selalu bertanda Permintaan Direksi),
+    // tanpa Tujuan Penurunan dan cabang tujuan. Penerimaan tidak lewat BPB.
+    const pekerjaan = po_jenis === JENIS_PEKERJAAN;
+    if (pekerjaan) {
+      direksi = true;
+      po_tujuan_turun = "";
+    } else {
+      if (!po_tujuan_turun) {
+        throw new Error("Tujuan Penurunan Bahan wajib dipilih.");
+      }
+      // Aturan sama dengan lookupService.getCabangPabrik type "po-tujuan-turun"
+      const [[tujuan]] = await conn.query(
+        `SELECT pab_kode FROM tpabrik
+         WHERE pab_kode = ?
+           AND (pab_kode IN ('HO-', 'P01', 'P02', 'P04') OR pab_kode REGEXP '^K[0-9]{2}$')`,
+        [po_tujuan_turun],
+      );
+      if (!tujuan) throw new Error("Tujuan Penurunan Bahan tidak valid.");
     }
 
     // Mata uang: USD hanya untuk PO OBAT. Mode edit: mata uang tidak bisa diganti.
@@ -636,7 +658,58 @@ const saveData = async (payload, user) => {
     }
 
     // 3. Validasi detail grid (tiap baris membawa nomor permintaannya)
-    const baris = detail.filter((d) => d.Nama && Number(d.jumlah || 0) !== 0);
+    const baris = pekerjaan
+      ? detail.filter(
+          (d) =>
+            String(d.Nama || "").trim() !== "" ||
+            Number(d.jumlah) ||
+            Number(d.harga) ||
+            String(d.satuan || "").trim() !== "",
+        )
+      : detail.filter((d) => d.Nama && Number(d.jumlah || 0) !== 0);
+
+    // PO Pekerjaan: barang free text (belum ada master). Pemetaan ke kolom yang ada:
+    // Uraian -> pod_namaext, VOL -> pod_jumlah + pod_qty_ext, SAT -> pod_satuan_ext,
+    // HARGA -> pod_harga_ext (harga satuan = harga external karena VOL sama).
+    // Kode baris dibuat server (PKJ001, PKJ002, ...) supaya kunci unik detail tetap terpenuhi.
+    if (pekerjaan) {
+      baris.forEach((d, i) => {
+        const no = i + 1;
+        const uraian = String(d.Nama || "").trim();
+        if (!uraian) throw new Error(`Baris ${no}: Uraian harus diisi.`);
+        if (uraian.length > MAX_URAIAN_PEKERJAAN) {
+          throw new Error(
+            `Baris ${no}: Uraian terlalu panjang (maks. ${MAX_URAIAN_PEKERJAAN} karakter, sekarang ${uraian.length}). Sisanya tulis di Keterangan.`,
+          );
+        }
+        const vol = Math.round(Number(d.jumlah) * 10000) / 10000;
+        if (!(vol > 0)) throw new Error(`Baris ${no}: VOL harus lebih dari 0.`);
+        const sat = String(d.satuan || "").trim();
+        if (!sat) throw new Error(`Baris ${no}: SAT harus diisi.`);
+        if (sat.length > 30) {
+          throw new Error(`Baris ${no}: SAT maksimal 30 karakter.`);
+        }
+        const hargaRaw = d.harga;
+        if (
+          hargaRaw === null ||
+          hargaRaw === undefined ||
+          hargaRaw === "" ||
+          !Number.isFinite(Number(hargaRaw)) ||
+          Number(hargaRaw) < 0
+        ) {
+          throw new Error(
+            `Baris ${no}: HARGA harus diisi (isi 0 bila gratis).`,
+          );
+        }
+        d.Kode = `PKJ${String(no).padStart(3, "0")}`;
+        d.mbNomor = "";
+        d.namaExt = uraian;
+        d.jumlah = vol;
+        d.qtyExt = vol;
+        d.satuanExt = sat;
+        d.hargaExt = Number(hargaRaw);
+      });
+    }
     const totalQty = baris.reduce((s, d) => s + Number(d.jumlah || 0), 0);
     if (!baris.length || totalQty === 0)
       throw new Error("Jumlah kosong semua, belum bisa disimpan.");
@@ -816,7 +889,9 @@ const saveData = async (payload, user) => {
 
     // 3c. PO permintaan direksi: barang harus ada di master dan sejenis dengan PO;
     // cabang penerima: Tujuan Turun bila gudang garmen (P02/P04), selain itu dan Aset selalu P04
-    if (direksi) {
+    if (pekerjaan) {
+      po_kecab = ""; // tidak ada cabang tujuan
+    } else if (direksi) {
       const kodeUnik = [...new Set(baris.map((d) => d.Kode))];
       const [brg] = await conn.query(
         `SELECT brg_kode FROM tgarmen_brg WHERE brg_kode IN (?) AND brg_jenis = ?`,
@@ -1154,5 +1229,6 @@ module.exports = {
   refreshStatusBpb,
   getQtyBpbPerMinta,
   BAGIAN_PO_ASET_LIHAT,
+  JENIS_TERBATAS,
   KECAB_ASET,
 };

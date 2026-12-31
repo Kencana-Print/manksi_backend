@@ -405,6 +405,11 @@ const simpanSatuBpb = async (payload, user, extConn = null) => {
         [bpb_po_nomor],
       );
       if (!po) throw new Error("NO PO tsb tidak ada.");
+      if (po.po_jenis === "PEKERJAAN") {
+        throw new Error(
+          "PO Pekerjaan tidak diterima lewat BPB. Pembayarannya langsung lewat Voucher Pembayaran (tipe PON).",
+        );
+      }
       if (po.po_jenis !== bpb_jenis) {
         throw new Error("Jenis PO tidak sama dengan jenis BPB.");
       }

@@ -1,6 +1,9 @@
 const db = require("../../config/database");
 const tutupBukuService = require("../tutupBukuService");
-const { BAGIAN_PO_ASET_LIHAT } = require("./poNonBahanFormService");
+const {
+  BAGIAN_PO_ASET_LIHAT,
+  JENIS_TERBATAS,
+} = require("./poNonBahanFormService");
 const { refreshTahapDariPr } = require("./tahapMintaService");
 
 // --- GET BROWSE MASTER DETAIL ---
@@ -13,8 +16,10 @@ const getBrowse = async (startDate, endDate, jenis, cabang, user) => {
 
   // Filter Jenis & Bagian (Logic Delphi FormCreate)
   if (jenis) {
-    if (jenis === "ASET" && !bolehAset) {
-      throw new Error("Bagian Anda tidak berhak melihat PO Aset.");
+    if (JENIS_TERBATAS.includes(jenis) && !bolehAset) {
+      throw new Error(
+        `Bagian Anda tidak berhak melihat PO ${jenis === "ASET" ? "Aset" : "Pekerjaan"}.`,
+      );
     }
     whereClause += ` AND h.po_jenis = ?`;
     params.push(jenis);
@@ -26,11 +31,12 @@ const getBrowse = async (startDate, endDate, jenis, cabang, user) => {
       }
     }
   } else if (!bolehAset) {
-    whereClause += ` AND h.po_jenis <> 'ASET'`;
+    whereClause += ` AND h.po_jenis NOT IN ('ASET', 'PEKERJAAN')`;
   }
 
   // Filter Cabang
-  if (cabang && cabang !== "ALL") {
+  // PO Pekerjaan tidak punya cabang tujuan, jadi tidak ikut filter cabang
+  if (cabang && cabang !== "ALL" && jenis !== "PEKERJAAN") {
     whereClause += ` AND h.po_kecab = ?`;
     params.push(cabang);
   }
@@ -71,7 +77,10 @@ const getBrowse = async (startDate, endDate, jenis, cabang, user) => {
 
   // --- DETAIL QUERY ---
   let selectSpesifikasi =
-    jenis === "SPAREPART" || jenis === "ATK/RTK" || jenis === "ASET"
+    jenis === "SPAREPART" ||
+    jenis === "ATK/RTK" ||
+    jenis === "ASET" ||
+    jenis === "PEKERJAAN"
       ? `d.pod_ket AS Spesifikasi, d.pod_kegunaan AS Kegunaan,`
       : `"" AS Spesifikasi, "" AS Kegunaan,`;
 
@@ -89,9 +98,10 @@ const getBrowse = async (startDate, endDate, jenis, cabang, user) => {
   const queryDetail = `
     SELECT 
       d.pod_nomor AS Nomor, IF(h.po_direksi = 1, 'DIREKSI', d.pod_mb_nomor) AS NoMinta, d.pod_brg_kode AS Kode,
-      IF(b.brg_note="", b.brg_nama, CONCAT(b.brg_nama, " - ", b.brg_note)) AS Nama,
+      IF(h.po_jenis = 'PEKERJAAN', d.pod_namaext,
+        IF(b.brg_note="", b.brg_nama, CONCAT(b.brg_nama, " - ", b.brg_note))) AS Nama,
       d.pod_namaext AS NamaExt,
-      b.brg_satuan AS Satuan,
+      IF(h.po_jenis = 'PEKERJAAN', d.pod_satuan_ext, b.brg_satuan) AS Satuan,
       ${selectSpesifikasi}
       d.pod_jumlah AS Jumlah,
       IFNULL((
