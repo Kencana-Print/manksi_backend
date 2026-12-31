@@ -544,8 +544,9 @@ const kunciDariPemakaianSpk = async (conn, payload, nomorSendiri) => {
 
 /**
  * Spanduk format baru: header = bahan, detail = SPK/MAP (satu bahan, banyak SPK).
- * Semua dicek di server. Mengembalikan 1 bila ada baris yang qty-nya dikunci
- * dari pemakaian bahan SPK (min_kunci_spk), selain itu 0.
+ * Semua dicek di server. Keterangan BARU: qty tidak dikunci, tetapi tidak boleh
+ * kurang dari kebutuhan SPK (Butuh Yard); kelebihan sementara masih boleh.
+ * Mengembalikan 0 (format baru tidak memakai kunci qty, min_kunci_spk).
  */
 const siapkanFormatBaru = async (conn, payload, nomorSendiri) => {
   const bahan = String(payload.bahan || "").trim();
@@ -570,7 +571,6 @@ const siapkanFormatBaru = async (conn, payload, nomorSendiri) => {
   if (baris.length === 0) throw new Error("Isi minimal satu SPK/MAP.");
 
   const sudah = new Set();
-  let adaKunci = 0;
   for (const d of baris) {
     d.spk = String(d.spk).trim();
     if (sudah.has(d.spk))
@@ -595,8 +595,14 @@ const siapkanFormatBaru = async (conn, payload, nomorSendiri) => {
         );
       }
       d.pcs = p.pcs;
-      d.jumlah = p.jumlah;
-      adaKunci = 1;
+      // Batas minimum = Butuh Yard SPK; di atas itu sementara masih boleh
+      const jumlahForm = bulatkanQty(d.jumlah);
+      if (jumlahForm < p.jumlah) {
+        throw new Error(
+          `Qty SPK ${d.spk} (${jumlahForm}) kurang dari kebutuhan SPK (${p.jumlah}).\nUntuk Keterangan BARU qty minimal sama dengan Butuh Yard pada SPK.`,
+        );
+      }
+      d.jumlah = jumlahForm;
     } else {
       d.pcs = Number(d.pcs) || Number(info.spkInfo.Jumlah) || 0;
       d.jumlah = bulatkanQty(d.jumlah);
@@ -621,7 +627,7 @@ const siapkanFormatBaru = async (conn, payload, nomorSendiri) => {
   }
 
   payload.details = baris;
-  return adaKunci;
+  return 0;
 };
 
 /**
