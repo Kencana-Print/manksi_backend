@@ -35,7 +35,7 @@ const getPoExternalBrowse = async (startDate, endDate, userCab, search) => {
   let searchFilter = "";
   if (search && String(search).trim()) {
     searchFilter =
-      "AND (h.poe_nomor LIKE ? OR u.Sup_nama LIKE ? OR h.poe_spk_nomor LIKE ? OR s.spk_nama LIKE ?)";
+      "AND (h.poe_nomor LIKE ? OR u.Sup_nama LIKE ? OR h.poe_spk_nomor LIKE ? OR IFNULL(s.spk_nama, mp.mpb_nama) LIKE ?)";
     const kw = `%${String(search).trim()}%`;
     params.push(kw, kw, kw, kw);
   }
@@ -56,7 +56,7 @@ const getPoExternalBrowse = async (startDate, endDate, userCab, search) => {
         FROM (
             SELECT 
                 h.poe_nomor AS Nomor, h.poe_tanggal AS Tanggal, h.poe_dateline AS DateLinePO,
-                h.poe_cab AS Cab, h.poe_spk_nomor AS SPK, s.spk_nama AS NamaSPK,
+                h.poe_cab AS Cab, h.poe_spk_nomor AS SPK, IFNULL(s.spk_nama, mp.mpb_nama) AS NamaSPK,
                 h.poe_sup AS KdSup, u.Sup_nama AS Supplier, h.poe_jumlah AS QtyPO,
                 (SELECT IFNULL(SUM(hh.bpe_jumlah), 0) FROM tbpbpoexternal_hdr hh WHERE hh.bpe_po = h.poe_nomor) AS QtyBPB,
                 h.poe_total AS Nominal,
@@ -65,6 +65,7 @@ const getPoExternalBrowse = async (startDate, endDate, userCab, search) => {
                 h.poe_status AS Status, h.user_create AS Usr, h.date_create AS Created
             FROM tpoexternal_hdr h
             LEFT JOIN tspk s ON s.spk_nomor = h.poe_spk_nomor
+            LEFT JOIN tmpb mp ON mp.mpb_nomor = h.poe_spk_nomor
             LEFT JOIN tsupplier u ON u.Sup_kode = h.poe_sup
             WHERE 1=1
             ${dateConds.length ? "AND " + dateConds.join(" AND ") : ""}
@@ -189,6 +190,24 @@ const ajukanPerubahan = async (nomor, alasan, currentUser) => {
   return { status: "WAIT", urut };
 };
 
+// Referensi alternatif SPK: MPPB yang sudah di-approve, disaring per divisi
+const getLookupMppb = async (divisi = "", keyword = "") => {
+  const kw = `%${keyword}%`;
+  const [rows] = await pool.query(
+    `SELECT m.mpb_nomor AS SPK, m.mpb_nama AS Nama, d.divisi AS Divisi,
+            m.mpb_divisi AS KodeDivisi,
+            DATE_FORMAT(m.mpb_tanggal, '%Y-%m-%d') AS Tanggal,
+            m.mpb_jmlorder AS Jumlah, m.mpb_bahan AS Bahan, m.mpb_ukuran AS Ukuran
+     FROM tmpb m
+     LEFT JOIN tdivisi d ON d.kode = m.mpb_divisi
+     WHERE m.mpb_approve = 'Y' AND (? = '' OR m.mpb_divisi = ?)
+       AND (m.mpb_nomor LIKE ? OR m.mpb_nama LIKE ?)
+     ORDER BY m.mpb_nomor DESC LIMIT 100`,
+    [divisi, divisi, kw, kw],
+  );
+  return rows;
+};
+
 const getLookupPoForBpb = async (keyword) => {
   try {
     let sql = `
@@ -231,8 +250,10 @@ const getPoDetailForBpb = async (noPo, sebelumBpb = "") => {
   try {
     const sql = `
             SELECT h.*, 
-                   s.spk_nama, s.spk_kain, s.spk_ukuran, s.spk_jumlah, s.spk_jo_kode, 
-                   s.spk_divisi, s.spk_panjang, s.spk_lebar,
+                   IFNULL(s.spk_nama, mp.mpb_nama) AS spk_nama, IFNULL(s.spk_kain, mp.mpb_bahan) AS spk_kain,
+                   IFNULL(s.spk_ukuran, mp.mpb_ukuran) AS spk_ukuran,
+                   IFNULL(s.spk_jumlah, mp.mpb_jmlorder) AS spk_jumlah, s.spk_jo_kode,
+                   IFNULL(s.spk_divisi, mp.mpb_divisi) AS spk_divisi, s.spk_panjang, s.spk_lebar,
                    v.divisi AS nama_divisi, 
                    j.jo_nama,
                    u.Sup_nama, u.Sup_alamat, u.Sup_kota,
@@ -244,7 +265,8 @@ const getPoDetailForBpb = async (noPo, sebelumBpb = "") => {
                      WHERE bh.bpe_po = h.poe_nomor AND (? = '' OR bh.bpe_nomor < ?)) AS totalFinishing
             FROM tpoexternal_hdr h
             LEFT JOIN tspk s ON s.spk_nomor = h.poe_spk_nomor
-            LEFT JOIN tdivisi v ON v.kode = s.spk_divisi
+            LEFT JOIN tmpb mp ON mp.mpb_nomor = h.poe_spk_nomor
+            LEFT JOIN tdivisi v ON v.kode = IFNULL(s.spk_divisi, mp.mpb_divisi)
             LEFT JOIN tjenisorder j ON j.jo_kode = s.spk_jo_kode
             LEFT JOIN tsupplier u ON u.Sup_kode = h.poe_sup
             WHERE h.poe_nomor = ?
@@ -554,12 +576,12 @@ const getPoExternalById = async (nomorPo) => {
             SELECT h.*,
                    -- NULLIF(..., ''): field SPK bisa string kosong (bukan NULL),
                    -- mis. spk_ukuran='' padahal ukuran ada di memo/MAP (m.mspk_ukuran).
-                   IFNULL(NULLIF(s.spk_nama, ''), m.mspk_nama) AS spk_nama,
-                   IFNULL(NULLIF(s.spk_kain, ''), m.mspk_kain) AS spk_kain,
-                   IFNULL(NULLIF(s.spk_ukuran, ''), m.mspk_ukuran) AS spk_ukuran,
+                   COALESCE(NULLIF(s.spk_nama, ''), m.mspk_nama, mp.mpb_nama) AS spk_nama,
+                   COALESCE(NULLIF(s.spk_kain, ''), m.mspk_kain, mp.mpb_bahan) AS spk_kain,
+                   COALESCE(NULLIF(s.spk_ukuran, ''), m.mspk_ukuran, mp.mpb_ukuran) AS spk_ukuran,
                    IFNULL(NULLIF(s.spk_memo, ''), m.mspk_nomor) AS spk_memo,
-                   s.spk_jumlah, s.spk_jo_kode,
-                   s.spk_divisi, s.spk_panjang, s.spk_lebar,
+                   IFNULL(s.spk_jumlah, mp.mpb_jmlorder) AS spk_jumlah, s.spk_jo_kode,
+                   IFNULL(s.spk_divisi, mp.mpb_divisi) AS spk_divisi, s.spk_panjang, s.spk_lebar,
                    s.spk_cab, s.spk_so_ref, s.spk_invdc, s.spk_image, s.spk_perush_kode,
                    s.spk_nomormemo, s.spk_repeat,
                    m.mspk_cab, m.mspk_referensi, m.mspk_mh_nomor,
@@ -570,7 +592,8 @@ const getPoExternalById = async (nomorPo) => {
             LEFT JOIN tspk s ON s.spk_nomor = h.poe_spk_nomor
             -- PO bisa dibuat langsung dari MAP: poe_spk_nomor berisi nomor MAP
             LEFT JOIN tmemospk m ON m.MSPK_Nomor = IFNULL(NULLIF(s.spk_memo, ''), h.poe_spk_nomor)
-            LEFT JOIN tdivisi v ON v.kode = s.spk_divisi
+            LEFT JOIN tmpb mp ON mp.mpb_nomor = h.poe_spk_nomor
+            LEFT JOIN tdivisi v ON v.kode = IFNULL(s.spk_divisi, mp.mpb_divisi)
             LEFT JOIN tjenisorder j ON j.jo_kode = s.spk_jo_kode
             LEFT JOIN tsupplier u ON u.Sup_kode = h.poe_sup
             WHERE h.poe_nomor = ?
@@ -623,6 +646,7 @@ module.exports = {
   deletePoExternal,
   ajukanPerubahan,
   getLookupPoForBpb,
+  getLookupMppb,
   getPoDetailForBpb,
   getSudahTerima,
   savePoExternal,

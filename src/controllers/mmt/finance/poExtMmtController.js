@@ -93,6 +93,19 @@ const getLookupBpb = async (req, res) => {
   }
 };
 
+const getLookupMppb = async (req, res) => {
+  try {
+    const { divisi, keyword } = req.query;
+    const data = await poService.getLookupMppb(
+      String(divisi || ""),
+      String(keyword || ""),
+    );
+    res.json({ success: true, data });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
 const getDetailForBpb = async (req, res) => {
   try {
     const { nomor } = req.params;
@@ -231,6 +244,7 @@ module.exports = {
   submitPin,
   checkPin,
   getLookupBpb,
+  getLookupMppb,
   getDetailForBpb,
   getSudahTerima,
 };

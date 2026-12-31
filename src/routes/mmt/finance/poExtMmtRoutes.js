@@ -24,6 +24,7 @@ router.post(
 );
 router.post("/submit-pin", cabNomor((r) => r.body?.pin_nomor), poCtrl.submitPin);
 router.get("/lookup-bpb", poCtrl.getLookupBpb);
+router.get("/lookup-mppb", poCtrl.getLookupMppb);
 router.get("/date-close", poCtrl.getDateClose);
 router.get("/date-close/:modul", poCtrl.getDateClose);
 
