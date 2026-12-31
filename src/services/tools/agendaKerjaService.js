@@ -1,4 +1,5 @@
 const db = require("../../config/database");
+const hariLiburService = require("../hariLiburService");
 
 const isUserHo = (cab) => !cab || cab === "HO-";
 
@@ -23,6 +24,22 @@ const isPicAgenda = async (userKode, bagian, cabang) => {
   return !!row;
 };
 
+// Hari libur (data HRD) sebagai entri read-only untuk kalender
+const getHariLibur = async (startDate, endDate) => {
+  const rows = await hariLiburService.getHariLibur(startDate, endDate);
+  return rows.map((r) => ({
+    Nomor: `LIBUR-${r.tgl}`,
+    Tanggal: r.tgl,
+    Judul: r.ket,
+    Keterangan: "Hari libur (HRD)",
+    Bagian: "",
+    Cabang: "",
+    Status: "LIBUR",
+    UserCreate: "",
+    Sumber: "LIBUR",
+  }));
+};
+
 const getBrowse = async (startDate, endDate, userBagian, userCab) => {
   const ho = isUserHo(userCab);
   let query = `
@@ -40,7 +57,8 @@ const getBrowse = async (startDate, endDate, userBagian, userCab) => {
   }
   query += ` ORDER BY ag_tanggal ASC, ag_nomor ASC`;
   const [rows] = await db.query(query, params);
-  return rows.map((r) => ({ ...r, Sumber: "MANUAL" }));
+  const libur = await getHariLibur(startDate, endDate);
+  return [...libur, ...rows.map((r) => ({ ...r, Sumber: "MANUAL" }))];
 };
 
 const getBadgeCount = async (userBagian, userCab) => {

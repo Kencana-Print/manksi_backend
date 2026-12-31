@@ -1,4 +1,5 @@
 const db = require("../../../config/database");
+const hariLiburService = require("../../hariLiburService");
 
 const NAMA_BULAN = [
   "Januari",
@@ -72,22 +73,12 @@ const hariKe = (y, m, d) => new Date(Date.UTC(y, m - 1, d)).getUTCDay(); // 0 = 
 const getHariLiburBulan = async (y, m) => {
   const awal = `${y}-${pad2(m)}-01`;
   const akhir = `${y}-${pad2(m)}-${pad2(new Date(Date.UTC(y, m, 0)).getUTCDate())}`;
-  const [rows] = await db.query(
-    `SELECT DATE_FORMAT(hl_tanggal, '%Y-%m-%d') AS tgl, hl_keterangan AS ket
-     FROM thari_libur WHERE hl_tanggal BETWEEN ? AND ?`,
-    [awal, akhir],
-  );
-  return new Map(rows.map((r) => [r.tgl, r.ket || "Libur"]));
+  const rows = await hariLiburService.getHariLibur(awal, akhir);
+  return new Map(rows.map((r) => [r.tgl, r.ket]));
 };
 
-// Sudah adakah baris kalender libur untuk tahun tsb (dasar peringatan di layar)
-const kalenderLiburAda = async (y) => {
-  const [[r]] = await db.query(
-    `SELECT COUNT(*) AS n FROM thari_libur WHERE hl_tanggal BETWEEN ? AND ?`,
-    [`${y}-01-01`, `${y}-12-31`],
-  );
-  return Number(r.n) > 0;
-};
+// Sudah adakah data libur HRD untuk tahun tsb (dasar peringatan di layar)
+const kalenderLiburAda = (y) => hariLiburService.adaKalender(y);
 
 // Pembagi target per hari: hari dalam sebulan penuh, tanpa Minggu dan tanpa libur
 const jumlahHariKerja = (y, m, libur) => {
