@@ -9,6 +9,12 @@ const {
 const MENU_ID = 2003;
 
 router.post(
+  "/pratinjau",
+  verifyToken,
+  checkPermission(MENU_ID, "insert"),
+  controller.pratinjau,
+);
+router.post(
   "/",
   verifyToken,
   checkPermission(MENU_ID, "insert"),

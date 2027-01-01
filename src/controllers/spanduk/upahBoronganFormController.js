@@ -15,6 +15,15 @@ const getById = async (req, res) => {
   }
 };
 
+const pratinjau = async (req, res) => {
+  try {
+    const data = await service.pratinjau(req.body, req.user);
+    res.status(200).json({ success: true, data });
+  } catch (e) {
+    kirimGalat(res, e);
+  }
+};
+
 const create = async (req, res) => {
   try {
     const data = await service.create(req.body, req.user);
@@ -93,6 +102,7 @@ const salinPotongan = async (req, res) => {
 
 module.exports = {
   getById,
+  pratinjau,
   create,
   update,
   hitungUlang,

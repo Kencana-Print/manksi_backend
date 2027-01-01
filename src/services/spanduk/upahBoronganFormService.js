@@ -809,17 +809,145 @@ const jalankanTransaksi = async (fn) => {
 
 // ── Aksi ────────────────────────────────────────────────────────────────────
 
-const create = async (body, user) => {
+// Divisi dan cabang periode baru. Superadmin boleh memilih cabang (default
+// cabang pertama yang tersedia); user lain memakai cabangnya sendiri.
+const bacaDivisiCabang = (body, user) => {
   const divisi = norm(body?.divisi || "CETAK");
   if (!DIVISI_TERSEDIA.includes(divisi)) {
     throw galat("Divisi ini belum tersedia. Saat ini hanya Cetak");
   }
-  const cabang = adalahSuperadmin(user) ? norm(body?.cabang) : cabangUser(user);
-  if (!/^[A-Z0-9]{2,10}$/.test(cabang)) {
-    throw galat("Cabang wajib diisi");
+  const diizinkan = CABANG_TERSEDIA[divisi];
+  const cabang = adalahSuperadmin(user)
+    ? norm(body?.cabang) || diizinkan[0]
+    : cabangUser(user);
+  if (!diizinkan.includes(cabang)) {
+    throw galat(
+      `Cabang ${cabang || "-"} tidak tersedia untuk divisi ${divisi} (${diizinkan.join(", ")})`,
+      403,
+    );
   }
-  const { tglAwal, tglAkhir, keterangan } = bacaPeriode(body);
+  return { divisi, cabang };
+};
 
+// Bentuk hasil hitung sama dengan getDetail, tetapi tanpa menyimpan apa pun
+const petakanPaket = (paket, h) => {
+  const { tarif, lhk, hasil } = paket;
+  const totalBruto = hasil.orang.reduce((a, o) => a + o.totalBruto, 0);
+  return {
+    Id: 0,
+    Nomor: "",
+    Divisi: h.divisi,
+    Cabang: h.cabang,
+    TglAwal: h.tglAwal,
+    TglAkhir: h.tglAkhir,
+    Status: "DRAFT",
+    TarifId: tarif.id,
+    HariKerja: hasil.hariKerja,
+    TotalMeter: hasil.totalMeter,
+    BonusPool: hasil.bonusPool,
+    TotalBruto: totalBruto,
+    TotalPotongan: 0,
+    TotalNetto: totalBruto,
+    Keterangan: null,
+    DihitungUser: null,
+    DihitungDate: null,
+    PotonganUser: null,
+    PotonganDate: null,
+    FinalUser: null,
+    FinalDate: null,
+    UserCreate: null,
+    DateCreate: null,
+    Lhk: lhk.map((l) => ({ Nomor: l.nomor, Tanggal: l.tgl })),
+    Orang: hasil.orang.map((o) => ({
+      Nik: o.nik,
+      Nama: o.nama,
+      TglMasuk: o.tglMasuk,
+      StatusKaryawan: o.statusBaru,
+      FaktorBorong: o.faktorBorong,
+      FaktorSubsidi: o.faktorSubsidi,
+      MasaKerjaBulan: o.masaKerjaBulan,
+      HariHadir: o.hariHadir,
+      PremiBerhak: o.premiBerhak,
+      UpahBorong: o.upahBorong,
+      UpahSisa: o.upahSisa,
+      UpahSubsidi: o.upahSubsidi,
+      Bonus: o.bonus,
+      LemburJamBiasa: o.lemburJamBiasa,
+      LemburJamLibur: o.lemburJamLibur,
+      UpahLembur: o.upahLembur,
+      HariUangMakan: o.hariUangMakan,
+      UangMakan: o.uangMakan,
+      PremiTarif: o.premiTarif,
+      Premi: o.premi,
+      TotalBruto: o.totalBruto,
+      TotalPotongan: 0,
+      Netto: o.totalBruto,
+      Catatan: o.catatan,
+    })),
+    Hari: hasil.hari.map((x) => ({
+      Tanggal: x.tanggal,
+      Libur: x.libur,
+      TotalMeter: x.totalMeter,
+      Pengali: x.pengali,
+      Pool: x.pool,
+      JmlHadir: x.jmlHadir,
+      PerOrang: x.perOrang,
+    })),
+    Baris: hasil.baris.map((b) => ({
+      Tanggal: b.tanggal,
+      Lhk: b.lhk,
+      Spk: b.spk,
+      QtyCetak: b.qtyCetak,
+      Panjang: b.panjang ?? 0,
+      JmlOrder: b.jumlahOrder ?? 0,
+      Plangkan: b.plangkan,
+      Lebar: b.lebar ?? 0,
+      KelasLebar: b.kelasLebar,
+      Meter: b.meter,
+      TarifDasar: b.tarifDasar,
+      Pendek: b.pendek,
+      Tarif: b.tarif,
+      Nilai: b.nilai,
+      Catatan: b.catatan,
+    })),
+  };
+};
+
+// Pratinjau periode baru: tarik LHK dan hitung, tanpa menulis ke database.
+// Masalah data (belum ada LHK, tarif, periode beririsan, LHK sudah dipakai)
+// dikembalikan sebagai Pesan, bukan error, karena dipanggil setiap tanggal
+// berubah.
+const pratinjau = async (body, user) => {
+  const { divisi, cabang } = bacaDivisiCabang(body, user);
+  const { tglAwal, tglAkhir } = bacaPeriode(body);
+  const h = {
+    id: 0,
+    divisi,
+    cabang,
+    tglAwal,
+    tglAkhir,
+    status: "DRAFT",
+    snapshot: null,
+  };
+  try {
+    await cekBentrokPeriode(db, divisi, cabang, tglAwal, tglAkhir, 0);
+    const paket = await kumpulkan(db, h, { segarkanTarif: true });
+    return {
+      Pesan: null,
+      Peringatan: paket.hasil.peringatan,
+      Detail: petakanPaket(paket, h),
+    };
+  } catch (e) {
+    if (e.statusCode && e.statusCode < 500) {
+      return { Pesan: e.message, Peringatan: [], Detail: null };
+    }
+    throw e;
+  }
+};
+
+const create = async (body, user) => {
+  const { divisi, cabang } = bacaDivisiCabang(body, user);
+  const { tglAwal, tglAkhir, keterangan } = bacaPeriode(body);
   return jalankanTransaksi(async (conn) => {
     const [[pab]] = await conn.query(
       "SELECT 1 AS ada FROM tpabrik WHERE pab_kode = ? LIMIT 1",
@@ -1248,6 +1376,7 @@ const getDetail = async (id, user) => {
 
 module.exports = {
   JENIS_POTONGAN,
+  pratinjau,
   create,
   update,
   hitungUlang,
