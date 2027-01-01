@@ -38,7 +38,7 @@ const getDetailForm = async (nomor) => {
     SELECT 
       mpb_nomor, mpb_tanggal, mpb_divisi, mpb_nama, mpb_ukuran, 
       mpb_bahan, mpb_gramasi, mpb_jmlorder, mpb_ket, mpb_dokumen,
-      mpb_pen_nomor, mpb_pen_id,
+      mpb_pen_nomor, mpb_pen_id, mpb_approve,
       date_create, user_create
     FROM tmpb 
     WHERE mpb_nomor = ?
@@ -95,6 +95,19 @@ const getMintaHargaDetail = async (nomorMintaHarga) => {
 };
 
 // --- SIMPAN DATA FORM ---
+// MPPB yang sudah di-approve hanya boleh dilihat
+const pastikanBelumApprove = async (nomor, conn = db) => {
+  const [rows] = await conn.query(
+    "SELECT mpb_approve FROM tmpb WHERE mpb_nomor = ?",
+    [nomor],
+  );
+  if (rows[0]?.mpb_approve === "Y") {
+    throw new Error(
+      `MPPB ${nomor} sudah di-approve. Perubahan tidak bisa disimpan.`,
+    );
+  }
+};
+
 const saveData = async (payload, user) => {
   const conn = await db.getConnection();
   await conn.beginTransaction();
@@ -138,6 +151,7 @@ const saveData = async (payload, user) => {
     let pinInfo = { status: "MINTA", urut: 0 };
 
     if (isEdit) {
+      await pastikanBelumApprove(nomor, conn);
       pinInfo = await checkPinStatus(nomor, conn);
     }
     const zdtClose = await tutupBukuService.getTanggalTutupBuku();
@@ -217,4 +231,5 @@ const saveData = async (payload, user) => {
   }
 };
 
-module.exports = { getDetailForm, saveData, getMintaHargaDetail };
+module.exports = {
+  pastikanBelumApprove, getDetailForm, saveData, getMintaHargaDetail };

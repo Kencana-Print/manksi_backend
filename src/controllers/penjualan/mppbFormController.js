@@ -42,6 +42,8 @@ const uploadGambar = [
           .json({ success: false, message: "Nomor MPPB tidak valid." });
       }
 
+      await mppbFormService.pastikanBelumApprove(nomor);
+
       const finalName =
         tipe === "dokumen" ? `${nomor}-doc.jpg` : `${nomor}.jpg`;
       const uploadDir = path.join(process.cwd(), "public", "images", "mppb");

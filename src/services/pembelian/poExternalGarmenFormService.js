@@ -18,6 +18,12 @@ const IMAGE_BASE_PATH = "/mnt/image";
 const checkGambarExists = (spkNomor, cab) => {
   if (!spkNomor) return false;
   try {
+    if (String(spkNomor).startsWith("MPB.")) {
+      const dir = path.join(process.cwd(), "public", "images", "mppb");
+      return [".jpg", "-doc.jpg"].some((s) =>
+        fs.existsSync(path.join(dir, `${spkNomor}${s}`)),
+      );
+    }
     const cabFolder = cab || "HO-";
     const newPath = path.join(
       process.cwd(),
@@ -110,17 +116,18 @@ const getFormInit = async (userCabang) => {
 const getForm = async (nomor) => {
   const query = `
     SELECT h.*,
-      IFNULL(s.spk_nama, m.mspk_nama) AS NamaSPK,
-      IFNULL(s.spk_kain, m.mspk_kain) AS Bahan,
-      IFNULL(s.spk_gramasi, m.mspk_gramasi) AS Gramasi,
+      COALESCE(s.spk_nama, m.mspk_nama, mp.mpb_nama) AS NamaSPK,
+      COALESCE(s.spk_kain, m.mspk_kain, mp.mpb_bahan) AS Bahan,
+      COALESCE(s.spk_gramasi, m.mspk_gramasi, mp.mpb_gramasi) AS Gramasi,
       IFNULL(s.spk_finishing, m.mspk_finishing) AS Finishing,
-      IFNULL(s.spk_ukuran, m.mspk_ukuran) AS Ukuran,
-      IFNULL(s.spk_jumlah, m.mspk_jumlah) AS JumlahSpk,
-      IFNULL(s.spk_cab, m.mspk_cab) AS SpkCab
+      COALESCE(s.spk_ukuran, m.mspk_ukuran, mp.mpb_ukuran) AS Ukuran,
+      COALESCE(s.spk_jumlah, m.mspk_jumlah, mp.mpb_jmlorder) AS JumlahSpk,
+      IFNULL(s.spk_cab, m.mspk_cab) AS SpkCab,
       u.sup_nama AS SupNama, u.sup_alamat AS SupAlamat, u.sup_kota AS SupKota
     FROM tpoexternal_hdr h
     LEFT JOIN tspk s ON s.spk_nomor = h.poe_spk_nomor
     LEFT JOIN tmemospk m ON m.mspk_nomor = h.poe_spk_nomor
+    LEFT JOIN tmpb mp ON mp.mpb_nomor = h.poe_spk_nomor
     LEFT JOIN tsupplier u ON u.sup_kode = h.poe_sup
     WHERE h.poe_cab IN (${CAB_LIST.map(() => "?").join(",")}) AND h.poe_nomor = ?
   `;
@@ -200,6 +207,45 @@ const getForm = async (nomor) => {
 // itu TIDAK di-overwrite walau SPK diganti.
 // ─────────────────────────────────────────────
 const getSpkDetail = async (spkNomor, isNewMode) => {
+  // Referensi MPPB (divisi garmen): tanpa MKB, ukuran per size, maupun gambar
+  if (String(spkNomor).toUpperCase().startsWith("MPB.")) {
+    const [[m]] = await db.query(
+      `SELECT * FROM tmpb
+       WHERE mpb_nomor = ? AND mpb_approve = "Y" AND mpb_divisi IN (3,4,6)`,
+      [spkNomor],
+    );
+    if (!m) {
+      const err = new Error(
+        "Nomor MPPB tsb tidak ada, belum di-approve, atau bukan divisi Garmen.",
+      );
+      err.code = "SPK_NOT_FOUND";
+      throw err;
+    }
+    const mppb = {
+      NamaSPK: m.mpb_nama,
+      Bahan: m.mpb_bahan,
+      Ukuran: m.mpb_ukuran,
+      JumlahSpk: m.mpb_jmlorder,
+      NomorMkb: "",
+      AdaGambar: false,
+      SpkCab: "HO-",
+      BahanSendiri: false,
+      Komponen: [],
+    };
+    if (isNewMode) {
+      mppb.Gramasi = m.mpb_gramasi;
+      mppb.Finishing = "";
+      mppb.Ket = m.mpb_ket;
+      mppb.DetailPo = (await getMasterSizeList()).map((sz) => ({
+        Size: sz,
+        Jumlah: 0,
+        Tarif: 0,
+        Total: 0,
+      }));
+    }
+    return mppb;
+  }
+
   const [[spk]] = await db.query(
     `SELECT s.*, IFNULL(h.mkb_nomor, "") AS mkb
      FROM tspk s
@@ -208,7 +254,7 @@ const getSpkDetail = async (spkNomor, isNewMode) => {
     [spkNomor],
   );
   if (!spk) {
-    const err = new Error("Nomor Spk tsb tidak ada.");
+    const err = new Error("Nomor Dokumen tsb tidak ada.");
     err.code = "SPK_NOT_FOUND";
     throw err;
   }
@@ -354,7 +400,7 @@ const save = async (data, isNewMode, userKode) => {
   }
   // 3) SPK wajib
   if (!NomorSPK || !NomorSPK.trim()) {
-    throw new Error("Nomor SPK harus diisi.");
+    throw new Error("Nomor Dokumen harus diisi.");
   }
   // 4) Supplier wajib
   if (!SupKode || !SupKode.trim()) {
@@ -483,15 +529,16 @@ const save = async (data, isNewMode, userKode) => {
 const getCetak = async (nomor) => {
   const [[header]] = await db.query(
     `SELECT h.*,
-        IFNULL(s.spk_nama, m.mspk_nama) AS NamaSPK,
+        COALESCE(s.spk_nama, m.mspk_nama, mp.mpb_nama) AS NamaSPK,
         IFNULL(s.spk_cab, m.mspk_cab) AS SpkCab,
-        IFNULL(s.spk_kain, m.mspk_kain) AS Bahan,
+        COALESCE(s.spk_kain, m.mspk_kain, mp.mpb_bahan) AS Bahan,
         IFNULL(s.spk_finishing, m.mspk_finishing) AS Finishing,
-        IFNULL(s.spk_gramasi, m.mspk_gramasi) AS Gramasi,
+        COALESCE(s.spk_gramasi, m.mspk_gramasi, mp.mpb_gramasi) AS Gramasi,
         u.sup_nama AS SupNama, u.sup_alamat AS SupAlamat, u.sup_kota AS SupKota
      FROM tpoexternal_hdr h
      LEFT JOIN tspk s ON s.spk_nomor = h.poe_spk_nomor
      LEFT JOIN tmemospk m ON m.mspk_nomor = h.poe_spk_nomor
+     LEFT JOIN tmpb mp ON mp.mpb_nomor = h.poe_spk_nomor
      LEFT JOIN tsupplier u ON u.sup_kode = h.poe_sup
      WHERE h.poe_nomor = ?`,
     [nomor],

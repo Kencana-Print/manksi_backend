@@ -54,7 +54,7 @@ const getBrowse = async (filters) => {
         h.poe_nomor AS Nomor, h.poe_tanggal AS Tanggal,
         h.poe_dateline AS DatelinePO, h.poe_cab AS Cab,
         h.poe_spk_nomor AS SPK,
-        IFNULL(s.spk_nama, m.mspk_nama) AS NamaSPK,
+        COALESCE(s.spk_nama, m.mspk_nama, mp.mpb_nama) AS NamaSPK,
         h.poe_sup AS KdSup, u.sup_nama AS Supplier,
         h.poe_total AS Nominal,
         IFNULL((
@@ -69,6 +69,7 @@ const getBrowse = async (filters) => {
       FROM tpoexternal_hdr h
       LEFT JOIN tspk s ON s.spk_nomor = h.poe_spk_nomor
       LEFT JOIN tmemospk m ON m.mspk_nomor = h.poe_spk_nomor
+      LEFT JOIN tmpb mp ON mp.mpb_nomor = h.poe_spk_nomor
       LEFT JOIN tsupplier u ON u.sup_kode = h.poe_sup
       WHERE h.poe_tanggal >= ?
         -- [FIX] endDate pakai < DATE_ADD(?, INTERVAL 1 DAY), bukan

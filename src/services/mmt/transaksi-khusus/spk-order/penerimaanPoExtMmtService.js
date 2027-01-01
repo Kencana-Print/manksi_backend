@@ -14,12 +14,13 @@ exports.getBrowseData = async (start, end, cab) => {
     }
     let sql = `
         SELECT h.bpe_nomor AS Nomor, h.bpe_tanggal AS Tanggal, h.bpe_po AS NomorPO, 
-               h.bpe_cab AS Cab, h.bpe_spk_nomor AS SPK, s.spk_nama AS NamaSPK,
+               h.bpe_cab AS Cab, h.bpe_spk_nomor AS SPK, IFNULL(s.spk_nama, mp.mpb_nama) AS NamaSPK,
                h.bpe_sup AS Kdsup, u.Sup_nama AS Supplier, h.bpe_jumlah AS Jumlah,
                h.bpe_finishing AS Finishing,
                h.bpe_ket AS Keterangan
         FROM tbpbpoexternal_hdr h
         LEFT JOIN tspk s ON s.spk_nomor = h.bpe_spk_nomor
+        LEFT JOIN tmpb mp ON mp.mpb_nomor = h.bpe_spk_nomor
         LEFT JOIN tsupplier u ON u.Sup_kode = h.bpe_sup
         WHERE ${dateConds.length ? dateConds.join(" AND ") : "1=1"}
     `;
@@ -75,13 +76,15 @@ exports.getDetailByNomor = async (nomor) => {
 exports.getPrintData = async (nomor) => {
     const [headerRows] = await pool.query(
         `SELECT h.*,
-                s.spk_nama AS NamaSPK, s.spk_kain AS Bahan, s.spk_ukuran AS Ukuran,
+                IFNULL(s.spk_nama, mp.mpb_nama) AS NamaSPK, IFNULL(s.spk_kain, mp.mpb_bahan) AS Bahan,
+                IFNULL(s.spk_ukuran, mp.mpb_ukuran) AS Ukuran,
                 u.Sup_nama AS Supplier, u.Sup_alamat AS SupAlamat, u.Sup_kota AS SupKota,
                 poe.poe_jumlah AS TotalPO, poe.poe_tanggal AS TanggalPO,
                 poe.poe_dateline AS DatelinePO, poe.poe_finishing AS FinishingPO,
                 poe.poe_ket AS KetPO
          FROM tbpbpoexternal_hdr h
          LEFT JOIN tspk s ON s.spk_nomor = h.bpe_spk_nomor
+         LEFT JOIN tmpb mp ON mp.mpb_nomor = h.bpe_spk_nomor
          LEFT JOIN tsupplier u ON u.Sup_kode = h.bpe_sup
          LEFT JOIN tpoexternal_hdr poe ON poe.poe_nomor = h.bpe_po
          WHERE h.bpe_nomor = ?`,

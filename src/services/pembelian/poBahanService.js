@@ -192,15 +192,14 @@ const deleteData = async (nomor) => {
     if (headers.length === 0) throw new Error("Data tidak ditemukan.");
     const header = headers[0];
 
-    const zdtClose = await tutupBukuService.getTanggalTutupBuku();
-    if (zdtClose && new Date(header.po_tanggal) < zdtClose) {
-      throw new Error(
-        "Transaksi tersebut sudah close (Tutup Buku). Tidak bisa dihapus.",
-      );
-    }
-
     if (header.po_close === 1 || header.po_close === 9) {
       throw new Error("PO Sudah di-Close. Tidak bisa dihapus.");
+    }
+
+    const alasan = [];
+    const zdtClose = await tutupBukuService.getTanggalTutupBuku();
+    if (zdtClose && new Date(header.po_tanggal) < zdtClose) {
+      alasan.push("periode PO sudah tutup buku");
     }
 
     // PO yang sudah divoucher (POB/POL) tidak boleh diubah: nilai PO jadi tidak
@@ -214,9 +213,27 @@ const deleteData = async (nomor) => {
       [nomor],
     );
     if (cekVoucher.length > 0) {
-      throw new Error(
-        `PO ini sudah dibayar di Voucher ${cekVoucher[0].voud_vou_nomor}, tidak bisa dihapus.`,
+      alasan.push(`sudah ada voucher ${cekVoucher[0].voud_vou_nomor}`);
+    }
+
+    // Trigger tpo_hdr_before_delete ikut menghapus BPB milik PO (termasuk PO
+    // greige), jadi penerimaan harus ditolak di sini sebelum DELETE.
+    const nomorPo = [nomor];
+    if (header.po_jenis === 2 && header.po_greige) nomorPo.push(header.po_greige);
+    const [cekBpb] = await conn.query(
+      `SELECT bpb_nomor AS nomor FROM tbpb_hdr WHERE bpb_po_nomor IN (?)
+       UNION
+       SELECT bpbd2_bpb_nomor FROM tbpb_dtl2 WHERE bpbd2_po_nomor IN (?)`,
+      [nomorPo, nomorPo],
+    );
+    if (cekBpb.length > 0) {
+      alasan.push(
+        `sudah ada penerimaan barang ${cekBpb.map((r) => r.nomor).join(", ")}`,
       );
+    }
+
+    if (alasan.length > 0) {
+      throw new Error(`PO ${nomor} tidak bisa dihapus: ${alasan.join("; ")}.`);
     }
 
     if (header.po_jenis === 2 && header.po_greige) {

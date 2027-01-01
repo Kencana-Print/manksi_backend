@@ -110,7 +110,7 @@ exports.deletePO = async (req, res) => {
         }
 
     } catch (error) {
-        return res.status(500).json({ message: "Gagal menghapus PO.", error: error.message });
+        return res.status(400).json({ message: error.message });
     }
 };
 
