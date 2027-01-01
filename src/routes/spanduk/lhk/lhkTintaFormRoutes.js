@@ -43,6 +43,12 @@ router.get(
   controller.getInfoProof,
 );
 router.get(
+  "/harga/:bulan",
+  verifyToken,
+  checkPermission(4, "view"),
+  controller.getHargaBulan,
+);
+router.get(
   "/:nomor",
   verifyToken,
   checkPermission(4, "view"),

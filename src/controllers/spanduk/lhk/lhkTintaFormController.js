@@ -108,7 +108,17 @@ const update = async (req, res) => {
   }
 };
 
+const getHargaBulan = async (req, res) => {
+  try {
+    const data = await service.getHargaBulan(req.params.bulan);
+    res.status(200).json({ success: true, data });
+  } catch (error) {
+    kirimError(res, error, 400);
+  }
+};
+
 module.exports = {
+  getHargaBulan,
   getById,
   getInfoCetak,
   getLookupCetak,

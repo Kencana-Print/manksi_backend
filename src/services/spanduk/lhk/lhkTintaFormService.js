@@ -14,6 +14,7 @@ const {
   cekTutupBuku,
   pastikanPabrik,
 } = require("./lhkTintaShared");
+const { ambilHargaBerlaku } = require("../daftar/hargaObatService");
 const {
   KODE_OBAT_PROOF,
   BARIS_RESEP_PROOF,
@@ -1256,7 +1257,27 @@ const updateLhkTinta = async (nomor, body, user) => {
   }
 };
 
+// Harga obat yang berlaku untuk bulan LHK ('YYYY-MM'): per obat, harga terakhir
+// dari periode <= bulan itu. Dipakai form untuk biaya pemakaian (dihitung di
+// layar saat mengetik); obat tanpa harga tidak ada di daftar.
+const getHargaBulan = async (bulanMentah) => {
+  const bulan = teks(bulanMentah);
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(bulan)) {
+    throw galat("Bulan tidak valid (format YYYY-MM)");
+  }
+  const peta = await ambilHargaBerlaku(db, bulan);
+  return {
+    Bulan: bulan,
+    Harga: [...peta].map(([Kode, v]) => ({
+      Kode,
+      Harga: v.harga,
+      Periode: v.periode,
+    })),
+  };
+};
+
 module.exports = {
+  getHargaBulan,
   getLhkTintaById,
   getInfoCetak,
   getLookupCetak,

@@ -148,6 +148,12 @@ const getMonitoringPemakaianObat = async (tglAwal, tglAkhir) => {
     hasil.Biaya_Per_M = biaya.Biaya_Per_M;
     hasil.Harga_Kurang = biaya.Harga_Kurang + (r.Lainnya ? 1 : 0);
     hasil.Harga_Lama = biaya.Harga_Lama;
+    hasil.Ket_Harga =
+      hasil.Harga_Kurang > 0
+        ? "Harga belum lengkap"
+        : hasil.Harga_Lama
+          ? "Pakai harga bulan lalu"
+          : "";
     return hasil;
   });
 
