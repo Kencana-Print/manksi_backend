@@ -8,6 +8,7 @@ const {
   filterCabang,
   pastikanLhkDiCabang,
   pastikanBelumDipakai,
+  pastikanTidakTerkunciUpah,
   cekTutupBuku,
 } = require("./lhkCetakShared");
 
@@ -192,6 +193,7 @@ const deleteLhkCetak = async (nomor, user) => {
     }
     await pastikanLhkDiCabang(conn, no, user);
     await pastikanBelumDipakai(conn, no, user);
+    await pastikanTidakTerkunciUpah(conn, no);
     const [maklon] = await conn.query(
       `SELECT 1 FROM tdtf_maklon WHERE lini = 'CETAK' AND lhk_nomor = ? LIMIT 1`,
       [no],

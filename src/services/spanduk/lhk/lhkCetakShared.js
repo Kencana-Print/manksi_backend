@@ -191,6 +191,29 @@ const TABEL_PEMAKAI_LHK = [
   },
 ];
 
+// LHK yang sudah masuk periode Upah Borongan berstatus POTONGAN atau FINAL tidak
+// boleh diubah atau dihapus: hasil hitung upah mengacu ke isinya.
+// Periode DRAFT tidak mengunci; penanda "Hitung ulang" di browse Upah Borongan
+// yang mengingatkan.
+const pastikanTidakTerkunciUpah = async (q, nomor) => {
+  const [rows] = await q.query(
+    `SELECT p.upr_nomor, p.upr_status
+     FROM tupah_periode_lhk l
+     JOIN tupah_periode p ON p.upr_id = l.upl_upr_id
+     WHERE l.upl_divisi = 'CETAK' AND l.upl_lhk_nomor = ?
+       AND p.upr_status IN ('POTONGAN', 'FINAL')
+     LIMIT 1`,
+    [nomor],
+  );
+  if (rows.length > 0) {
+    throw galat(
+      `LHK ${nomor} terkunci: sudah masuk periode Upah Borongan ` +
+        `${rows[0].upr_nomor} (${rows[0].upr_status}). ` +
+        `Kembalikan periode ke DRAFT bila LHK perlu diubah`,
+    );
+  }
+};
+
 const pembantu = buatPembantuLhk({
   T,
   kolomNomorHdr: "lch_nomor",
@@ -213,6 +236,7 @@ module.exports = {
   filterCabang: pembantu.filterCabang,
   pastikanLhkDiCabang: pembantu.pastikanLhkDiCabang,
   pastikanBelumDipakai: pembantu.pastikanBelumDipakai,
+  pastikanTidakTerkunciUpah,
   ambilInfoSpk: pembantu.ambilInfoSpk,
   periksaSumber: pembantu.periksaSumber,
   pastikanPabrik: pembantu.pastikanPabrik,

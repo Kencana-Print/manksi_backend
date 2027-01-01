@@ -42,6 +42,8 @@ const jenisOrderRoutes = require("./routes/master/jenisOrderRoutes");
 const smvRoutes = require("./routes/master/smvRoutes");
 const uomRoutes = require("./routes/master/uomRoutes");
 const uomFormRoutes = require("./routes/master/uomFormRoutes");
+const tarifUpahRoutes = require("./routes/master/tarifUpahRoutes");
+const tarifUpahFormRoutes = require("./routes/master/tarifUpahFormRoutes");
 const kapasitasMingguanRoutes = require("./routes/master/kapasitasMingguanRoutes");
 const salesRoutes = require("./routes/master/salesRoutes");
 const masterCostCenterRoutes = require("./routes/master/costCenterRoutes");
@@ -103,6 +105,8 @@ const mutasiMarketingSpandukRoutes = require("./routes/spanduk/mutasiMarketingSp
 const mutasiMarketingSpandukFormRoutes = require("./routes/spanduk/mutasiMarketingSpandukFormRoutes");
 const spandukPemakaianBahanRoutes = require("./routes/spanduk/pemakaianBahanRoutes");
 const spandukPemakaianBahanFormRoutes = require("./routes/spanduk/pemakaianBahanFormRoutes");
+const upahBoronganRoutes = require("./routes/spanduk/upahBoronganRoutes");
+const upahBoronganFormRoutes = require("./routes/spanduk/upahBoronganFormRoutes");
 
 // Garmen Routes
 const mintaBahanRoutes = require("./routes/garmen/mintaBahanRoutes");
@@ -702,6 +706,8 @@ app.use("/api/master/smv", smvRoutes);
 app.use("/api/master/kapasitas-mingguan", kapasitasMingguanRoutes);
 app.use("/api/master/uom", uomRoutes);
 app.use("/api/master/uom-form", uomFormRoutes);
+app.use("/api/master/tarif-upah", tarifUpahRoutes);
+app.use("/api/master/tarif-upah-form", tarifUpahFormRoutes);
 app.use("/api/master/sales", salesRoutes);
 app.use("/api/master/cost-center", masterCostCenterRoutes);
 app.use("/api/master/account", masterAccountRoutes);
@@ -779,6 +785,8 @@ app.use("/api/spanduk/mutasi-marketing", mutasiMarketingSpandukRoutes);
 app.use("/api/spanduk/mutasi-marketing-form", mutasiMarketingSpandukFormRoutes);
 app.use("/api/spanduk/pemakaian-bahan", spandukPemakaianBahanRoutes);
 app.use("/api/spanduk/pemakaian-bahan-form", spandukPemakaianBahanFormRoutes);
+app.use("/api/upah-borongan", upahBoronganRoutes);
+app.use("/api/upah-borongan-form", upahBoronganFormRoutes);
 
 app.use("/api/garmen/bahan-baku/minta-bahan", mintaBahanRoutes);
 app.use("/api/garmen/bahan-baku/realisasi-minta", realisasiBahanRoutes);
