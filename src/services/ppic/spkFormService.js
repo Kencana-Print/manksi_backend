@@ -869,19 +869,52 @@ const simpanBahan = async (conn, nomor, kodeBaru) => {
   );
 };
 
+// Lajur (divisi Spanduk): 2 = lebar 0,55 dicetak dua lajur pada plangkan 1,15,
+// sehingga meter dan bahan dibagi 2. Hanya 1 atau 2, dan 2 hanya untuk lebar 0,55.
+const LEBAR_DUA_LAJUR = 0.55;
+
+const simpanLajur = async (conn, nomor, lajurBaru) => {
+  // undefined = payload tidak mengirim lajur: pakai yang sudah tersimpan
+  if (lajurBaru === undefined) return;
+  const [[spk]] = await conn.query(
+    `SELECT spk_divisi, spk_lebar, spk_lajur FROM tspk WHERE spk_nomor = ?`,
+    [nomor],
+  );
+  if (!isDivisiSpanduk(spk?.spk_divisi)) return;
+
+  const lajur = Number(lajurBaru);
+  if (lajur !== 1 && lajur !== 2) {
+    throw new Error("Lajur hanya boleh 1 atau 2.");
+  }
+  if (
+    lajur === 2 &&
+    Math.abs((Number(spk.spk_lebar) || 0) - LEBAR_DUA_LAJUR) > 0.0001
+  ) {
+    throw new Error("Lajur 2 hanya untuk SPK dengan lebar 0,55.");
+  }
+  if (lajur === Number(spk.spk_lajur)) return;
+
+  await conn.query(`UPDATE tspk SET spk_lajur = ? WHERE spk_nomor = ?`, [
+    lajur,
+    nomor,
+  ]);
+};
+
 // Toleransi per jenis order (meter) dan faktor meter -> yard.
 // HARUS sama dengan TOLERANSI_JO dan FAKTOR_YARD di SpkTabOrder.vue.
 const TOLERANSI_JO = { LT: 0.08, VB: 0.14, BD: 0.01, UU: 0.06, SP: 0.14 };
 const METER_PER_YARD = 0.9; // pembulatan lapangan, bukan 0,9144
 
-const hitungButuhYard = (panjang, jumlah, joKode) => {
+const hitungButuhYard = (panjang, jumlah, joKode, lajur = 1) => {
   const tol =
     TOLERANSI_JO[
       String(joKode || "")
         .trim()
         .toUpperCase()
     ] ?? 0;
-  const mentah = ((Number(panjang) || 0) + tol) * (Number(jumlah) || 0);
+  const mentah =
+    (((Number(panjang) || 0) + tol) * (Number(jumlah) || 0)) /
+    (Number(lajur) || 1);
   return Math.round((mentah / METER_PER_YARD) * 1000) / 1000;
 };
 
@@ -889,14 +922,20 @@ const hitungButuhYard = (panjang, jumlah, joKode) => {
 // Dipanggil setelah simpanBahan, di transaksi yang sama.
 const simpanButuhBahan = async (conn, nomor) => {
   const [[spk]] = await conn.query(
-    `SELECT spk_divisi, spk_bhn_kode, spk_jo_kode, spk_panjang, spk_jumlah
+    `SELECT spk_divisi, spk_bhn_kode, spk_jo_kode, spk_panjang, spk_jumlah,
+            spk_lajur
        FROM tspk WHERE spk_nomor = ?`,
     [nomor],
   );
   if (!isDivisiSpanduk(spk?.spk_divisi)) return;
 
   const butuh = spk.spk_bhn_kode
-    ? hitungButuhYard(spk.spk_panjang, spk.spk_jumlah, spk.spk_jo_kode)
+    ? hitungButuhYard(
+        spk.spk_panjang,
+        spk.spk_jumlah,
+        spk.spk_jo_kode,
+        spk.spk_lajur,
+      )
     : null;
   await conn.query(
     `UPDATE tspk SET spk_bhn_butuh_yard = ? WHERE spk_nomor = ?`,
@@ -1089,6 +1128,7 @@ const saveData = async (payload, user) => {
 
     // Urutan penting: bahan dulu (reset status bila bahan berubah), baru status.
     await simpanBahan(conn, nomor, payload.bahanKode);
+    await simpanLajur(conn, nomor, payload.lajur);
     if (payload.bahanStatus !== undefined) {
       await simpanStatusBahan(conn, nomor, payload.bahanStatus);
     }

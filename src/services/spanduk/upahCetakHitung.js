@@ -87,7 +87,7 @@ const kelasLebarTarif = (tarif, lebar) => {
  * Satu baris LHK: meter, tarif, nilai. Baris yang tarifnya tidak bisa
  * ditentukan tetap ikut total meter, nilainya 0, dan diberi catatan.
  */
-const hitungBaris = (b, tarif) => {
+const hitungBarisDasar = (b, tarif, lajur) => {
   const panjang = bacaAngka(b.panjang);
   const lebar = bacaAngka(b.lebar);
   const jumlahOrder = bacaAngka(b.jumlahOrder);
@@ -116,13 +116,13 @@ const hitungBaris = (b, tarif) => {
     hasil.catatan = "Panjang SPK/MAP kosong";
     return hasil;
   }
-  hasil.meter = round2(panjang * qtyCetak);
+  hasil.meter = round2((panjang * qtyCetak) / lajur);
 
   if (lebar === null || lebar <= 0) {
     hasil.catatan = "Lebar bahan SPK/MAP kosong";
     return hasil;
   }
-  const kelas = kelasLebarTarif(tarif, lebar);
+  const kelas = kelasLebarTarif(tarif, lebar * lajur);
   hasil.kelasLebar = kelas;
   const baris = tarif.plangkan.find(
     (r) => r.lebar === kelas && r.jumlah === plangkan,
@@ -135,13 +135,28 @@ const hitungBaris = (b, tarif) => {
   hasil.tarifDasar = baris.tarif;
   if (jumlahOrder === null || jumlahOrder <= 0) {
     hasil.catatan = "Jumlah order kosong, tarif order pendek tidak dicek";
-  } else if (panjang * jumlahOrder < tarif.hdr.ambangPendekM) {
+  } else if ((panjang * jumlahOrder) / lajur < tarif.hdr.ambangPendekM) {
     hasil.pendek = 1;
   }
   hasil.tarif = hasil.pendek
     ? round2(baris.tarif * tarif.hdr.faktorPendek)
     : baris.tarif;
   hasil.nilai = round2(hasil.meter * hasil.tarif);
+  return hasil;
+};
+
+/**
+ * Lajur (UMBUL 0,55 dicetak 2 lajur di plangkan 1,15): meter, order pendek
+ * dan kelas tarif dihitung per lajur. Qty dan plangkan tetap apa adanya.
+ */
+const hitungBaris = (b, tarif) => {
+  const lajur = Math.max(Number(b.lajur) || 1, 1);
+  const hasil = hitungBarisDasar(b, tarif, lajur);
+  if (lajur > 1) {
+    hasil.catatan = [hasil.catatan, `Lajur ${lajur}: meter dan order ÷${lajur}`]
+      .filter(Boolean)
+      .join("; ");
+  }
   return hasil;
 };
 
@@ -383,7 +398,12 @@ const hitungCetak = (p) => {
     const st = infoOrang.get(nik);
     const t = total.get(nik);
     const premiTarif = premiMasaKerja(tarif, st.bulanKerja);
-    const berhakPremi = t.hadir >= tarif.hdr.minHadirPremi ? 1 : 0;
+    // Premi: hari hadir dari absensi (scan) seluruh periode, termasuk hari tanpa
+    // LHK (Minggu/libur). Pembagian pool harian tetap hanya LHK + scan.
+    const hariAbsensi = tanggalList.filter((tgl) =>
+      p.scan.has(`${nik}|${tgl}`),
+    ).length;
+    const berhakPremi = hariAbsensi >= tarif.hdr.minHadirPremi ? 1 : 0;
     const premi = berhakPremi ? premiTarif : 0;
     const bonusOrang =
       totalBorong > 0 ? Math.round((bonus.pool * t.borong) / totalBorong) : 0;
@@ -401,6 +421,11 @@ const hitungCetak = (p) => {
       catatan.push(`Ada di LHK tanpa scan: ${t.tanpaScan.join(", ")}`);
       peringatan.push(
         `${k.nama} (${nik}) ada di LHK tanpa scan pada ${t.tanpaScan.join(", ")}, hari itu tidak dibayar`,
+      );
+    }
+    if (berhakPremi && t.hadir < tarif.hdr.minHadirPremi) {
+      catatan.push(
+        `Premi dari absensi ${hariAbsensi} hari (hadir LHK ${t.hadir} hari)`,
       );
     }
     if (t.hadir === 0) {

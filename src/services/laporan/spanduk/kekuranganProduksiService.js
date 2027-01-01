@@ -28,7 +28,8 @@ const getKekuranganProduksi = async ({ tglAwal, tglAkhir, perusahaan }) => {
             s.spk_nama AS Nama,
             s.spk_panjang AS Panjang,
             s.spk_lebar AS Lebar,
-            s.spk_jumlah AS Jml_Order
+            s.spk_jumlah AS Jml_Order,
+            GREATEST(IFNULL(s.spk_lajur, 1), 1) AS Lajur
      FROM tspk s
      WHERE s.spk_divisi = ?
        AND s.spk_aktif = 'Y'
@@ -82,6 +83,7 @@ const getKekuranganProduksi = async ({ tglAwal, tglAkhir, perusahaan }) => {
   return master.map((m) => {
     const k = String(m.Nomor).toUpperCase();
     const panjang = angka(m.Panjang);
+    const lajur = angka(m.Lajur) || 1;
     const order = angka(m.Jml_Order);
     const kurangCetak = order - angka(pCetak.get(k)) - angka(pDtf.get(k));
     const kurangJahit = order - angka(pJahit.get(k));
@@ -95,7 +97,7 @@ const getKekuranganProduksi = async ({ tglAwal, tglAkhir, perusahaan }) => {
       Kurang_Cetak: dua(kurangCetak),
       Kurang_Jahit: dua(kurangJahit),
       Kurang_Lipat: dua(kurangLipat),
-      Kurang_Cetak_M: dua(kurangCetak * panjang),
+      Kurang_Cetak_M: dua((kurangCetak * panjang) / lajur),
       Kurang_Jahit_M: dua(kurangJahit * panjang),
       Kurang_Lipat_M: dua(kurangLipat * panjang),
     };

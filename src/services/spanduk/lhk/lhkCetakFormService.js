@@ -883,17 +883,19 @@ const getLhkCetakById = async (nomor, user) => {
             x.spk_jumlah AS Jumlah_Order,
             x.spk_panjang AS Panjang,
             x.spk_lebar AS Lebar,
+            x.spk_lajur AS Lajur,
             IFNULL(d.lcd_qty_cetak, 0) AS Qty_Cetak,
             IFNULL(d.lcd_qty_plangkan, 0) AS Jml_Plangkan
      FROM ${T.dtl} d
      LEFT JOIN (
        SELECT spk_nomor, spk_nama, spk_jumlah,
               IFNULL(spk_panjang, 0) AS spk_panjang,
-              IFNULL(spk_lebar, 0) AS spk_lebar
+              IFNULL(spk_lebar, 0) AS spk_lebar,
+              IFNULL(spk_lajur, 1) AS spk_lajur
        FROM ${T.spk}
        UNION ALL
        SELECT mspk_nomor, mspk_nama, mspk_jumlah,
-              IFNULL(mspk_panjang, 0), IFNULL(mspk_lebar, 0)
+              IFNULL(mspk_panjang, 0), IFNULL(mspk_lebar, 0), 1
        FROM ${T.memoSpk}
      ) x ON x.spk_nomor = d.lcd_spk_nomor
      WHERE d.lcd_lch_nomor = ?
@@ -970,7 +972,10 @@ const getLhkCetakById = async (nomor, user) => {
     ...hdr[0],
     Kain_Kebutuhan: round2(
       detail.reduce(
-        (t, d) => t + Number(d.Qty_Cetak) * (Number(d.Panjang) || 0),
+        (t, d) =>
+          t +
+          (Number(d.Qty_Cetak) * (Number(d.Panjang) || 0)) /
+            (Number(d.Lajur) || 1),
         0,
       ),
     ),
@@ -1043,6 +1048,7 @@ const getInfoSpk = async (nomor, user) => {
     Jumlah_Order: info.jumlah,
     Panjang: info.panjang,
     Lebar: info.lebar,
+    Lajur: info.lajur,
     Kode_Bahan: info.bahan || "",
     Is_Spk: adaSpk.length > 0,
     Plangkan_Otomatis: plg?.otomatis === true,

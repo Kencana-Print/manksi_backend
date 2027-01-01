@@ -93,7 +93,10 @@ const getRekapMonitoringByGudang = async (tglAwal, tglAkhir, jenis) => {
 
   const cocok = (j) =>
     `(a.spk_nomor LIKE '${j}%' OR a.spk_nomor LIKE 'MAP-${j}%')`;
-  const meter = "a.qty * IFNULL(s.spk_panjang, 0)";
+  const meter =
+    jenisUp === "CETAK"
+      ? "a.qty * IFNULL(s.spk_panjang, 0) / s.spk_lajur"
+      : "a.qty * IFNULL(s.spk_panjang, 0)";
 
   const kolomPcs = JENIS_SPK.map(
     (j) => `SUM(CASE WHEN ${cocok(j)} THEN a.qty ELSE 0 END) AS Pcs_${j}`,
@@ -117,10 +120,11 @@ const getRekapMonitoringByGudang = async (tglAwal, tglAkhir, jenis) => {
       GROUP BY t.spk_nomor, t.kelompok
     ) a
     LEFT JOIN (
-      SELECT spk_nomor, IFNULL(spk_panjang, 0) AS spk_panjang
+      SELECT spk_nomor, IFNULL(spk_panjang, 0) AS spk_panjang,
+             GREATEST(IFNULL(spk_lajur, 1), 1) AS spk_lajur
       FROM tspk
       UNION ALL
-      SELECT mspk_nomor, IFNULL(mspk_panjang, 0)
+      SELECT mspk_nomor, IFNULL(mspk_panjang, 0), 1
       FROM tmemospk
     ) s ON s.spk_nomor = a.spk_nomor
     GROUP BY a.kelompok

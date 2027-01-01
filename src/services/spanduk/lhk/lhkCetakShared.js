@@ -40,10 +40,13 @@ const sqlLhkAktif = (alias = "h") => `${alias}.lch_apv_status IN ('', 'Y')`;
 // baris: [{ spk, qtyCetak }], kain: [{ qty }], peta: Map hasil ambilInfoSpk
 const hitungKelebihanKain = (baris, kain, peta) => {
   const kebutuhan = round2(
-    baris.reduce(
-      (t, b) => t + b.qtyCetak * (Number(peta.get(b.spk)?.panjang) || 0),
-      0,
-    ),
+    baris.reduce((t, b) => {
+      const info = peta.get(b.spk);
+      return (
+        t +
+        (b.qtyCetak * (Number(info?.panjang) || 0)) / (Number(info?.lajur) || 1)
+      );
+    }, 0),
   );
   const dipakai = round2(kain.reduce((t, k) => t + k.qty, 0));
   const batas = round2(kebutuhan * (1 + TOLERANSI_KAIN));

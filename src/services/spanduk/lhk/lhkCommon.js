@@ -300,17 +300,17 @@ const buatPembantuLhk = ({
   const ambilInfoSpk = async (q, daftarNomor) => {
     const [rows] = await q.query(
       `SELECT x.nomor, x.nama, x.jumlah, x.panjang, x.lebar, x.divisi, x.cab,
-              x.bahan
+              x.bahan, x.lajur
        FROM (
          SELECT spk_nomor AS nomor, spk_nama AS nama, spk_jumlah AS jumlah,
                 IFNULL(spk_panjang, 0) AS panjang, IFNULL(spk_lebar, 0) AS lebar,
                 spk_divisi AS divisi, ${sqlCabSpk} AS cab,
-                spk_bhn_kode AS bahan
+                spk_bhn_kode AS bahan, IFNULL(spk_lajur, 1) AS lajur
          FROM ${T.spk}
          UNION ALL
          SELECT mspk_nomor, mspk_nama, mspk_jumlah,
                 IFNULL(mspk_panjang, 0), IFNULL(mspk_lebar, 0),
-                mspk_divisi, ${sqlCabMemo}, NULL
+                mspk_divisi, ${sqlCabMemo}, NULL, 1
          FROM ${T.memoSpk}
        ) x
        WHERE x.nomor IN (?)`,

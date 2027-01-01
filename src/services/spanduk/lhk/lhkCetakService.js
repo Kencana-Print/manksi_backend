@@ -16,12 +16,14 @@ const {
 const SUMBER_SPK = `
   SELECT spk_nomor, spk_nama, spk_jumlah,
          IFNULL(spk_panjang, 0) AS spk_panjang,
-         IFNULL(spk_lebar, 0) AS spk_lebar
+         IFNULL(spk_lebar, 0) AS spk_lebar,
+         IFNULL(spk_lajur, 1) AS spk_lajur
   FROM ${T.spk}
   UNION ALL
   SELECT mspk_nomor, mspk_nama, mspk_jumlah,
          IFNULL(mspk_panjang, 0),
-         IFNULL(mspk_lebar, 0)
+         IFNULL(mspk_lebar, 0),
+         1
   FROM ${T.memoSpk}`;
 
 // Browse master (setara SQLMaster Delphi).
@@ -52,7 +54,7 @@ const getBrowseLhkCetak = async (tglAwal, tglAkhir, user) => {
     LEFT JOIN ${T.pabrik} p ON p.pab_kode = h.lch_pab_kode
     LEFT JOIN (
       SELECT d.lcd_lch_nomor AS xnomor,
-             SUM(d.lcd_qty_cetak * x.spk_panjang) AS jmeter
+             SUM(d.lcd_qty_cetak * x.spk_panjang / x.spk_lajur) AS jmeter
       FROM ${T.dtl} d
       JOIN ${T.hdr} hh ON hh.lch_nomor = d.lcd_lch_nomor
                       AND hh.lch_tanggal BETWEEN ? AND ?
@@ -96,6 +98,7 @@ const getDetailLhkCetak = async (tglAwal, tglAkhir, user) => {
            x.spk_jumlah AS Jumlah_Order,
            x.spk_panjang AS Panjang,
            x.spk_lebar AS Lebar,
+           x.spk_lajur AS Lajur,
            d.lcd_qty_cetak AS Qty_Cetak,
            d.lcd_qty_plangkan AS Jml_Plangkan
     FROM ${T.dtl} d

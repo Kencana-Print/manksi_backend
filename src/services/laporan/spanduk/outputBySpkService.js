@@ -32,7 +32,8 @@ const getOutputBySpk = async (tglAwal, tglAkhir) => {
             s.spk_finishing AS Finishing,
             s.spk_jumlah AS Jml_Order,
             s.spk_jumlah_jadi AS Jml_Jadi,
-            s.spk_jumlah_kirim AS Jml_Kirim
+            s.spk_jumlah_kirim AS Jml_Kirim,
+            GREATEST(IFNULL(s.spk_lajur, 1), 1) AS Lajur
      FROM (
        SELECT d.lcd_spk_nomor AS nomor
        FROM tlhk_cetak_dtl d
@@ -111,6 +112,7 @@ const getOutputBySpk = async (tglAwal, tglAkhir) => {
     const k = String(m.Nomor).toUpperCase();
     const panjang = angka(m.Panjang);
     const lebar = angka(m.Lebar);
+    const lajur = angka(m.Lajur) || 1;
     // SPK berkode MX (posisi 4-5): lebar dianggap 1 pada meter MT
     const lebarMt = String(m.Nomor).substr(3, 2) === "MX" ? 1 : lebar;
 
@@ -145,7 +147,7 @@ const getOutputBySpk = async (tglAwal, tglAkhir) => {
       MT04_M: dua(mt("mt04") * panjang * lebarMt),
       MT05_M: dua(mt("mt05") * panjang * lebarMt),
       MI_M: dua(mt("mi") * panjang * lebar),
-      M_Cetak: dua(jmlCetak * panjang),
+      M_Cetak: dua((jmlCetak * panjang) / lajur),
       M_Jahit: dua(jmlJahit * panjang),
       M_Lipat: dua(jmlLipat * panjang),
       M_Koli: dua(jmlKoli * panjang),

@@ -244,10 +244,11 @@ const querySpk = (daftar) =>
   ambilJika(daftar, async (spk) => {
     const [rows] = await db.query(
       `SELECT spk_nomor AS nomor, spk_nama AS nama, spk_jumlah AS jumlah,
-              spk_panjang AS panjang, spk_lebar AS lebar, spk_jo_kode AS jo
+              spk_panjang AS panjang, spk_lebar AS lebar, spk_jo_kode AS jo,
+              GREATEST(IFNULL(spk_lajur, 1), 1) AS lajur
        FROM tspk WHERE spk_nomor IN (?)
        UNION ALL
-       SELECT MSPK_Nomor, Mspk_nama, Mspk_jumlah, mspk_panjang, mspk_lebar, MSpk_jo_kode
+       SELECT MSPK_Nomor, Mspk_nama, Mspk_jumlah, mspk_panjang, mspk_lebar, MSpk_jo_kode, 1
        FROM tmemospk WHERE MSPK_Nomor IN (?)`,
       [spk, spk],
     );
@@ -386,6 +387,7 @@ const getData = async ({ tglAwal, tglAkhir, grain = "bulan" }) => {
         panjang: n(r.panjang),
         lebar: n(r.lebar),
         jo: r.jo,
+        lajur: Math.max(n(r.lajur), 1),
       },
     ]),
   );
@@ -462,12 +464,13 @@ const getData = async ({ tglAwal, tglAkhir, grain = "bulan" }) => {
     .map((b) => {
       const info = infoSpk.get(b.spk);
       const panjang = info ? info.panjang : 0;
+      const lajur = info ? info.lajur : 1;
       const c = orderCetak.get(kunci(b.periode, b.spk)) || {
         cetak: 0,
         order: 0,
       };
 
-      const yardOrder = (c.order * panjang) / FAKTOR_YARD;
+      const yardOrder = (c.order * panjang) / lajur / FAKTOR_YARD;
       const persenTol = info
         ? toleransi.get(`${String(info.jo).toLowerCase()}|${panjang}`)
         : undefined;
@@ -498,7 +501,7 @@ const getData = async ({ tglAwal, tglAkhir, grain = "bulan" }) => {
         supplier: gabung(supplier),
         jmlSpk: info && Number.isFinite(info.jumlah) ? info.jumlah : 0,
         hasilCetak: c.cetak,
-        yardCetak: bulatkan((c.cetak * panjang) / FAKTOR_YARD),
+        yardCetak: bulatkan((c.cetak * panjang) / lajur / FAKTOR_YARD),
         jmlOrder: c.order,
         yardOrder: bulatkan(yardOrder),
         toleransiPersen: persenTol ?? null,

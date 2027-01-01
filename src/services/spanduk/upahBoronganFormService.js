@@ -312,13 +312,15 @@ const kumpulkan = async (q, h, { segarkanTarif }) => {
   if (daftarSpk.length > 0) {
     const [spk] = await q.query(
       `SELECT TRIM(spk_nomor) AS nomor, spk_panjang AS panjang,
-              spk_lebar AS lebar, spk_jumlah AS jumlah
+              spk_lebar AS lebar, spk_jumlah AS jumlah,
+              GREATEST(IFNULL(spk_lajur, 1), 1) AS lajur
        FROM tspk WHERE spk_nomor IN (?)`,
       [daftarSpk],
     );
     const [memo] = await q.query(
       `SELECT TRIM(mspk_nomor) AS nomor, mspk_panjang AS panjang,
-              mspk_lebar AS lebar, mspk_jumlah AS jumlah
+              mspk_lebar AS lebar, mspk_jumlah AS jumlah,
+              1 AS lajur
        FROM tmemospk WHERE mspk_nomor IN (?)`,
       [daftarSpk],
     );
@@ -344,6 +346,7 @@ const kumpulkan = async (q, h, { segarkanTarif }) => {
       panjang: s ? s.panjang : null,
       lebar: s ? s.lebar : null,
       jumlahOrder: s ? s.jumlah : null,
+      lajur: s ? s.lajur : 1,
     };
   });
 
@@ -857,10 +860,12 @@ const petakanPaket = (paket, h) => {
     FinalDate: null,
     UserCreate: null,
     DateCreate: null,
+    Potongan: [],
     Lhk: lhk.map((l) => ({ Nomor: l.nomor, Tanggal: l.tgl })),
     Orang: hasil.orang.map((o) => ({
       Nik: o.nik,
       Nama: o.nama,
+      Rekening: o.rekening,
       TglMasuk: o.tglMasuk,
       StatusKaryawan: o.statusBaru,
       FaktorBorong: o.faktorBorong,
@@ -1316,7 +1321,7 @@ const getDetail = async (id, user) => {
     [h.id],
   );
   const [orang] = await db.query(
-    `SELECT upo_nik AS Nik, upo_nama AS Nama,
+    `SELECT upo_nik AS Nik, upo_nama AS Nama, upo_rekening AS Rekening,
             DATE_FORMAT(upo_tgl_masuk, '%Y-%m-%d') AS TglMasuk,
             upo_status_baru AS StatusKaryawan,
             upo_faktor_borong * 1e0 AS FaktorBorong,

@@ -36,7 +36,8 @@ const getMonitoringCetak = async (tglAwal, tglAkhir, perusahaan, user) => {
         s.spk_panjang AS Panjang,
         s.spk_lebar AS Lebar,
         s.spk_jumlah AS Jml_Order,
-        IFNULL(s.spk_panjang, 0) * IFNULL(s.spk_jumlah, 0) AS J_Meter,
+        IFNULL(s.spk_panjang, 0) * IFNULL(s.spk_jumlah, 0)
+          / GREATEST(IFNULL(s.spk_lajur, 1), 1) AS J_Meter,
         s.spk_kain AS Kain,
         SUM(IF(h.lch_pab_kode IN ('P99','P01','P02'),
                IFNULL(d.lcd_qty_cetak, 0), 0))
@@ -46,9 +47,11 @@ const getMonitoringCetak = async (tglAwal, tglAkhir, perusahaan, user) => {
         SUM(IF(h.lch_pab_kode IN ('P01','P02'),
                IFNULL(d.lcd_qty_cetak, 0), 0)) AS Jml_Cetak,
         SUM(IF(h.lch_pab_kode = 'P02',
-               IFNULL(d.lcd_qty_cetak, 0) * IFNULL(s.spk_panjang, 0), 0)) AS Meter_P02,
+               IFNULL(d.lcd_qty_cetak, 0) * IFNULL(s.spk_panjang, 0)
+                 / GREATEST(IFNULL(s.spk_lajur, 1), 1), 0)) AS Meter_P02,
         SUM(IF(h.lch_pab_kode IN ('P01','P02'),
-               IFNULL(d.lcd_qty_cetak, 0) * IFNULL(s.spk_panjang, 0), 0)) AS Meter_Cetak
+               IFNULL(d.lcd_qty_cetak, 0) * IFNULL(s.spk_panjang, 0)
+                 / GREATEST(IFNULL(s.spk_lajur, 1), 1), 0)) AS Meter_Cetak
      FROM tlhk_cetak_hdr h
      JOIN tlhk_cetak_dtl d ON d.lcd_lch_nomor = h.lch_nomor
      JOIN tspk s ON s.spk_nomor = d.lcd_spk_nomor
@@ -58,7 +61,7 @@ const getMonitoringCetak = async (tglAwal, tglAkhir, perusahaan, user) => {
        ${sqlPerusahaan}
      GROUP BY s.spk_nomor, s.spk_perush_kode, s.spk_tanggal, s.spk_dateline,
               s.spk_jo_kode, s.spk_nama, s.spk_panjang, s.spk_lebar,
-              s.spk_jumlah, s.spk_kain
+              s.spk_jumlah, s.spk_kain, s.spk_lajur
      ORDER BY s.spk_nomor`,
     params,
   );
