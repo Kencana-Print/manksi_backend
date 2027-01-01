@@ -214,8 +214,10 @@ const searchSpk = async (
     }
   } else if (filterMode === "lhk-hapus-plankan") {
     // LHK Hapus Plankan: semua SPK (termasuk turunan MAP) dan MAP yang sudah
-    // di-LHK Design. Yang sudah ber-HP, SPK yang sudah di-repeat SPK aktif
-    // ber-CMO yang lebih baru, dan MAP yang sudah direvisi disembunyikan.
+    // di-LHK Design. SPK yang sudah di-repeat SPK aktif ber-CMO yang lebih
+    // baru dan MAP yang sudah direvisi disembunyikan. Yang sudah ber-HP tetap
+    // tampil (satu nomor boleh punya lebih dari satu LHK HP, revisi memo)
+    // dengan Jml_Lhk = jumlah LHK HP yang memuat nomor itu.
     // Himpunan pengecualian dihitung sekali (derived table), bukan per baris.
     baseQuery = `
     FROM (
@@ -223,7 +225,7 @@ const searchSpk = async (
              DATE_FORMAT(s.spk_tanggal, '%Y-%m-%d') AS Tanggal,
              s.spk_jumlah AS Jumlah, s.spk_ukuran AS Ukuran,
              s.spk_divisi AS Divisi, s.spk_cmo AS CMO, s.spk_aktif AS Aktif,
-             'SPK' AS Jenis
+             'SPK' AS Jenis, IFNULL(h.jml, 0) AS Jml_Lhk
       FROM tspk s
       LEFT JOIN (
         SELECT DISTINCT spk_repeat AS ref
@@ -240,15 +242,18 @@ const searchSpk = async (
           AND IFNULL(spk_so_ref, '') <> spk_repeat
       ) r2 ON r2.ref = s.spk_so_ref
       LEFT JOIN (
-        SELECT DISTINCT lhpd_spk_nomor AS nomor FROM tlhk_hapusplangkan_dtl
+        SELECT lhpd_spk_nomor AS nomor,
+               COUNT(DISTINCT lhpd_lhp_nomor) AS jml
+        FROM tlhk_hapusplangkan_dtl
+        GROUP BY lhpd_spk_nomor
       ) h ON h.nomor = s.spk_nomor
       WHERE s.spk_aktif = 'Y' AND s.spk_cmo <> '' AND s.spk_divisi = 1
-        AND r1.ref IS NULL AND r2.ref IS NULL AND h.nomor IS NULL
+        AND r1.ref IS NULL AND r2.ref IS NULL
       UNION ALL
       SELECT m.mspk_nomor, m.mspk_nama, m.mspk_nama2,
              DATE_FORMAT(m.mspk_tanggal, '%Y-%m-%d'),
              m.mspk_jumlah, m.mspk_ukuran,
-             m.mspk_divisi, m.mspk_cmo, 'Y', 'MAP'
+             m.mspk_divisi, m.mspk_cmo, 'Y', 'MAP', IFNULL(h2.jml, 0)
       FROM tmemospk m
       LEFT JOIN (
         SELECT DISTINCT mspk_referensi AS ref
@@ -257,10 +262,13 @@ const searchSpk = async (
           AND mspk_referensi <> mspk_nomor
       ) rm ON rm.ref = m.mspk_nomor
       LEFT JOIN (
-        SELECT DISTINCT lhpd_spk_nomor AS nomor FROM tlhk_hapusplangkan_dtl
+        SELECT lhpd_spk_nomor AS nomor,
+               COUNT(DISTINCT lhpd_lhp_nomor) AS jml
+        FROM tlhk_hapusplangkan_dtl
+        GROUP BY lhpd_spk_nomor
       ) h2 ON h2.nomor = m.mspk_nomor
       WHERE m.mspk_cmo <> '' AND m.mspk_divisi = 1
-        AND rm.ref IS NULL AND h2.nomor IS NULL
+        AND rm.ref IS NULL
         AND EXISTS (SELECT 1 FROM tlhkdesign d WHERE d.ld_spk = m.mspk_nomor)
     ) a
     WHERE Aktif = 'Y' AND CMO <> '' AND Divisi = 1
@@ -275,20 +283,26 @@ const searchSpk = async (
     SELECT spk_nomor AS Nomor, spk_nama AS Nama, spk_nama2 AS Nama2,
            DATE_FORMAT(spk_tanggal, '%Y-%m-%d') AS Tanggal,
            spk_jumlah AS Jumlah, spk_ukuran AS Ukuran,
-           spk_divisi AS Divisi, spk_cmo AS CMO, spk_aktif AS Aktif, 'SPK' AS Jenis
+           spk_divisi AS Divisi, spk_cmo AS CMO, spk_aktif AS Aktif, 'SPK' AS Jenis,
+           IFNULL(af.jml, 0) AS Jml_Lhk
     FROM tspk
+    LEFT JOIN (
+      SELECT lad_spk_nomor AS nomor, COUNT(DISTINCT lad_lah_nomor) AS jml
+      FROM tlhk_afdruk_dtl
+      GROUP BY lad_spk_nomor
+    ) af ON af.nomor = spk_nomor
     WHERE (IFNULL(spk_repeat, '') <> '' OR IFNULL(spk_memo, '') = '')
-      AND NOT EXISTS (
-        SELECT 1 FROM tlhk_afdruk_dtl x WHERE x.lad_spk_nomor = spk_nomor
-      )
     UNION ALL
     SELECT mspk_nomor, mspk_nama, mspk_nama2, DATE_FORMAT(mspk_tanggal, '%Y-%m-%d'),
-           mspk_jumlah, mspk_ukuran, mspk_divisi, mspk_cmo, 'Y', 'MAP'
+           mspk_jumlah, mspk_ukuran, mspk_divisi, mspk_cmo, 'Y', 'MAP',
+           IFNULL(am.jml, 0)
     FROM tmemospk
+    LEFT JOIN (
+      SELECT lad_spk_nomor AS nomor, COUNT(DISTINCT lad_lah_nomor) AS jml
+      FROM tlhk_afdruk_dtl
+      GROUP BY lad_spk_nomor
+    ) am ON am.nomor = mspk_nomor
     WHERE EXISTS (SELECT 1 FROM tlhkdesign d WHERE d.ld_spk = mspk_nomor)
-      AND NOT EXISTS (
-        SELECT 1 FROM tlhk_afdruk_dtl x WHERE x.lad_spk_nomor = mspk_nomor
-      )
   ) a
   WHERE Aktif = 'Y' AND CMO <> '' AND Divisi = 1
 `;

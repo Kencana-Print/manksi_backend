@@ -66,6 +66,16 @@ const siapkanData = (body = {}) => {
     const bsTusir = opsi(d.BS_Tusir, `Baris ${n}: BS Tusir`);
     const bsCuci = opsi(d.BS_Cuci, `Baris ${n}: BS Cuci`);
 
+    const kodeKain = teks(d.Kode_Kain).toUpperCase();
+    if (kodeKain.length > 20) {
+      throw galat(`Baris ${n}: kode kain maksimal 20 karakter`);
+    }
+    if (bsCetak > 0 && !kodeKain) {
+      throw galat(
+        `Baris ${n}: kode kain wajib diisi bila BS Cetak lebih dari 0`,
+      );
+    }
+
     return {
       spk,
       bsQuiring,
@@ -76,6 +86,7 @@ const siapkanData = (body = {}) => {
       bsKantor,
       bsTusir,
       bsCuci,
+      kodeKain,
     };
   });
 
@@ -93,19 +104,67 @@ const validasiSumberBaris = async (q, baris, user) => {
 };
 
 const simpanDetail = async (conn, nomor, baris) => {
-  // Kolom hasil migrasi: bila payload tidak mengirim, pakai nilai lama
+  // Kolom hasil migrasi dan kain/harga lama: bila tidak dikirim, pakai nilai lama
   const [lama] = await conn.query(
-    `SELECT lbd_spk_nomor, lbd_bs_kantor, lbd_bs_tusir, lbd_bs_cuci
+    `SELECT lbd_spk_nomor, lbd_bs_kantor, lbd_bs_tusir, lbd_bs_cuci,
+            lbd_kode_kain, lbd_harga
      FROM ${T.dtl} WHERE lbd_lbh_nomor = ?`,
     [nomor],
   );
   const petaLama = new Map(
     lama.map((r) => [String(r.lbd_spk_nomor).toUpperCase(), r]),
   );
-  const lengkap = baris.map((b) => {
+
+  // Kode kain yang tidak berubah mempertahankan harga tersimpan (salinan);
+  // harga Master BS hanya dibaca untuk kode kain baru atau yang diganti.
+  const samaDenganLama = (b) => {
     const l = petaLama.get(b.spk.toUpperCase());
+    return (
+      !!b.kodeKain &&
+      !!l?.lbd_kode_kain &&
+      l.lbd_harga !== null &&
+      String(l.lbd_kode_kain).toUpperCase() === b.kodeKain
+    );
+  };
+  const perluMaster = [
+    ...new Set(
+      baris
+        .filter((b) => b.kodeKain && !samaDenganLama(b))
+        .map((b) => b.kodeKain),
+    ),
+  ];
+  const petaMaster = new Map();
+  if (perluMaster.length > 0) {
+    const [master] = await conn.query(
+      `SELECT hb_kode, hb_harga FROM t_harga_bs WHERE hb_kode IN (?)`,
+      [perluMaster],
+    );
+    master.forEach((m) => petaMaster.set(String(m.hb_kode).toUpperCase(), m));
+  }
+
+  const lengkap = baris.map((b, i) => {
+    const l = petaLama.get(b.spk.toUpperCase());
+    let kodeKain = null;
+    let harga = null;
+    if (b.kodeKain) {
+      if (samaDenganLama(b)) {
+        kodeKain = String(l.lbd_kode_kain);
+        harga = Number(l.lbd_harga);
+      } else {
+        const m = petaMaster.get(b.kodeKain);
+        if (!m) {
+          throw galat(
+            `Baris ${i + 1}: kode kain ${b.kodeKain} tidak ada di Master BS`,
+          );
+        }
+        kodeKain = String(m.hb_kode);
+        harga = Number(m.hb_harga);
+      }
+    }
     return {
       ...b,
+      kodeKain,
+      harga,
       bsKantor: b.bsKantor ?? l?.lbd_bs_kantor ?? 0,
       bsTusir: b.bsTusir ?? l?.lbd_bs_tusir ?? 0,
       bsCuci: b.bsCuci ?? l?.lbd_bs_cuci ?? 0,
@@ -138,12 +197,15 @@ const simpanDetail = async (conn, nomor, baris) => {
     b.bsKantor,
     b.bsTusir,
     b.bsCuci,
+    b.kodeKain,
+    b.harga,
   ]);
   await conn.query(
     `INSERT INTO ${T.dtl}
        (lbd_lbh_nomor, lbd_spk_nomor, lbd_bs_quiring, lbd_bs_cetak,
         lbd_bs_bahan, lbd_bs_jahit, lbd_bs_lipat,
-        lbd_bs_kantor, lbd_bs_tusir, lbd_bs_cuci)
+        lbd_bs_kantor, lbd_bs_tusir, lbd_bs_cuci,
+        lbd_kode_kain, lbd_harga)
      VALUES ?`,
     [values],
   );
@@ -196,7 +258,9 @@ const getLhkBsById = async (nomor, user) => {
             d.lbd_bs_lipat AS BS_Lipat,
             d.lbd_bs_kantor AS BS_Kantor,
             d.lbd_bs_tusir AS BS_Tusir,
-            d.lbd_bs_cuci AS BS_Cuci
+            d.lbd_bs_cuci AS BS_Cuci,
+            d.lbd_kode_kain AS Kode_Kain,
+            d.lbd_harga AS Harga
      FROM ${T.dtl} d
      LEFT JOIN (
        SELECT spk_nomor, spk_nama, spk_jumlah,
@@ -213,7 +277,29 @@ const getLhkBsById = async (nomor, user) => {
     [no],
   );
 
-  return { ...hdr[0], Detail: detail };
+  // Nama dan lebar kain dari Master BS (query terpisah, tanpa JOIN)
+  const kodeKain = [...new Set(detail.map((r) => r.Kode_Kain).filter(Boolean))];
+  const petaKain = new Map();
+  if (kodeKain.length > 0) {
+    const [kain] = await db.query(
+      `SELECT hb_kode, hb_nama, hb_lebar FROM t_harga_bs WHERE hb_kode IN (?)`,
+      [kodeKain],
+    );
+    kain.forEach((k) => petaKain.set(String(k.hb_kode).toUpperCase(), k));
+  }
+  const detailLengkap = detail.map((r) => {
+    const k = r.Kode_Kain
+      ? petaKain.get(String(r.Kode_Kain).toUpperCase())
+      : null;
+    return {
+      ...r,
+      Harga: r.Harga === null ? null : Number(r.Harga),
+      Nama_Kain: k ? k.hb_nama : null,
+      Lebar_Kain: k ? Number(k.hb_lebar) : null,
+    };
+  });
+
+  return { ...hdr[0], Detail: detailLengkap };
 };
 
 // --- Info SPK untuk mengisi baris (nama, jumlah, panjang, lebar) ---

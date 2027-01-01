@@ -11,6 +11,7 @@ const T = {
   dtl: "tlhk_afdruk_dtl",
   dtl2: "tlhk_afdruk_dtl_2", // Detail Plangkan: qty per ukuran per SPK
   hpDtl2: "tlhk_hapusplangkan_dtl_2", // Plangkan dari LHK Hapus Plankan (sumber kunci)
+  hpHdr: "tlhk_hapusplangkan_hdr", // tanggal HP, untuk memilih HP terakhir
   ukuran: "tms_plangkan_2", // master 15 ukuran plangkan
   pabrik: "tpabrik",
   spk: "tspk",

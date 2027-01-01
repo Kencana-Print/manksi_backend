@@ -181,9 +181,9 @@ const validasiSumberBaris = async (q, baris, user) => {
   }
 };
 
-// SPK/MAP hanya boleh dibuatkan LHK Hapus Plankan bila:
-//  - belum pernah dibuatkan LHK HP, dan
-//  - belum di-repeat SPK aktif yang lebih baru / belum direvisi MAP lain.
+// SPK/MAP hanya boleh dibuatkan LHK Hapus Plankan bila belum di-repeat SPK
+// aktif yang lebih baru dan belum direvisi MAP lain. Satu nomor boleh punya
+// lebih dari satu LHK HP (revisi memo sebelum MAP rev terbit).
 // Baris yang sudah ada di LHK ini sendiri (mode ubah) dikecualikan, supaya
 // LHK lama tetap bisa diubah walau SPK penerusnya baru muncul belakangan.
 const pastikanSpkBolehHp = async (q, daftarSpk, nomorLhk = "") => {
@@ -203,19 +203,6 @@ const pastikanSpkBolehHp = async (q, daftarSpk, nomorLhk = "") => {
   const dicek = daftar.filter((s) => !kecuali.has(norm(s)));
   if (dicek.length === 0) {
     return;
-  }
-
-  const [sudah] = await q.query(
-    `SELECT lhpd_spk_nomor AS spk, MIN(lhpd_lhp_nomor) AS lhk
-     FROM ${T.dtl}
-     WHERE lhpd_spk_nomor IN (?)
-     GROUP BY lhpd_spk_nomor`,
-    [dicek],
-  );
-  if (sudah.length > 0) {
-    throw galat(
-      `SPK/MAP ${sudah[0].spk} sudah pernah dibuatkan LHK Hapus Plankan (${sudah[0].lhk})`,
-    );
   }
 
   const [diulang] = await q.query(

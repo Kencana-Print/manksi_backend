@@ -200,19 +200,31 @@ const pastikanSpkBolehAfdruk = async (
   }
 };
 
-// Qty plangkan per ukuran dari semua LHK Hapus Plankan yang memuat MAP tsb
-// (dijumlahkan). Mengembalikan Map norm(spk) -> Map kunciUkuran -> qty
+// Qty plangkan per ukuran dari LHK Hapus Plankan TERAKHIR yang memuat MAP tsb
+// (tanggal terbaru, nomor terbesar bila tanggal sama). HP sebelumnya tidak
+// dijumlahkan: itu revisi memo sebelum MAP rev terbit.
+// Mengembalikan Map norm(spk) -> Map kunciUkuran -> qty
 const ambilPlangkanHp = async (q, daftarSpk) => {
   const hasil = new Map();
   if (daftarSpk.length === 0) {
     return hasil;
   }
   const [rows] = await q.query(
-    `SELECT lhpd2_spk_nomor AS spk, lhpd2_up_kode AS ukuran,
-            SUM(lhpd2_qty) AS qty
-     FROM ${T.hpDtl2}
-     WHERE lhpd2_spk_nomor IN (?)
-     GROUP BY lhpd2_spk_nomor, lhpd2_up_kode`,
+    `SELECT d.lhpd2_spk_nomor AS spk, d.lhpd2_up_kode AS ukuran,
+            SUM(d.lhpd2_qty) AS qty
+     FROM ${T.hpDtl2} d
+     JOIN ${T.hpHdr} h ON h.lhp_nomor = d.lhpd2_lhp_nomor
+     WHERE d.lhpd2_spk_nomor IN (?)
+       AND NOT EXISTS (
+         SELECT 1
+         FROM ${T.hpDtl2} e
+         JOIN ${T.hpHdr} h2 ON h2.lhp_nomor = e.lhpd2_lhp_nomor
+         WHERE e.lhpd2_spk_nomor = d.lhpd2_spk_nomor
+           AND (h2.lhp_tanggal > h.lhp_tanggal
+                OR (h2.lhp_tanggal = h.lhp_tanggal
+                    AND h2.lhp_nomor > h.lhp_nomor))
+       )
+     GROUP BY d.lhpd2_spk_nomor, d.lhpd2_up_kode`,
     [daftarSpk],
   );
   for (const r of rows) {
@@ -229,12 +241,37 @@ const ambilPlangkanHp = async (q, daftarSpk) => {
   return hasil;
 };
 
+// SPK/MAP yang sudah punya baris di LHK Afdruk mana pun. Dipakai melepas
+// kunci HP: LHK Afdruk ke-2 dst untuk nomor yang sama (revisi memo) diisi
+// manual, supaya qty HP tidak terhitung dua kali.
+const ambilSudahAfdruk = async (q, daftarSpk) => {
+  const hasil = new Set();
+  if (daftarSpk.length === 0) {
+    return hasil;
+  }
+  const [rows] = await q.query(
+    `SELECT DISTINCT lad_spk_nomor AS spk
+     FROM ${T.dtl}
+     WHERE lad_spk_nomor IN (?)`,
+    [daftarSpk],
+  );
+  rows.forEach((r) => hasil.add(norm(r.spk)));
+  return hasil;
+};
+
 // Baris yang HP-nya punya data per ukuran: qty Baik = Qty HP - BS (BS dari
 // client, tidak dibatasi HP; Baik tidak negatif). Ukuran yang tidak ada di HP
 // tetap membawa BS dari client. Tanpa data HP isian client dipakai apa adanya.
+// Nomor yang sudah punya Afdruk di LHK lain (LHK ke-2 dst, revisi memo) tidak
+// dikunci: isian client dipakai apa adanya.
 // daftarKecuali: baris yang sudah ada di LHK ini (mode ubah), dibiarkan.
 const terapkanKunciHp = async (q, baris, daftarKecuali = new Set()) => {
-  const target = baris.filter((b) => !daftarKecuali.has(norm(b.spk)));
+  const calon = baris.filter((b) => !daftarKecuali.has(norm(b.spk)));
+  const sudahAfdruk = await ambilSudahAfdruk(
+    q,
+    calon.map((b) => b.spk),
+  );
+  const target = calon.filter((b) => !sudahAfdruk.has(norm(b.spk)));
   const peta = await ambilPlangkanHp(
     q,
     target.map((b) => b.spk),
@@ -568,7 +605,12 @@ const getInfoSpk = async (nomor, user) => {
   // Cek rantai saat nomor di-Enter / dipilih, supaya penolakan muncul sebelum
   // Simpan. Cek di createLhkAfdruk / updateLhkAfdruk tetap berjalan.
   await pastikanRantaiLhk(db, { kodeLini: "AFDRUK", daftarSpk: [no] });
-  const hp = (await ambilPlangkanHp(db, [info.nomor])).get(norm(info.nomor));
+  // Nomor yang sudah punya Afdruk di LHK lain (revisi memo): tanpa kunci HP,
+  // qty diisi manual
+  const sudahAfdruk = await ambilSudahAfdruk(db, [info.nomor]);
+  const hp = sudahAfdruk.has(norm(info.nomor))
+    ? undefined
+    : (await ambilPlangkanHp(db, [info.nomor])).get(norm(info.nomor));
   const ukuran = await getLookupUkuran();
   return {
     Nomor_SPK: info.nomor,

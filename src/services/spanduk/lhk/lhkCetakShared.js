@@ -14,6 +14,7 @@ const T = {
   bahan: "tbahan",
   so: "tsalesorder",
   hp: "tlhk_hapusplangkan_dtl",
+  hpHdr: "tlhk_hapusplangkan_hdr",
   pabrik: "tpabrik",
   spk: "tspk",
   memoSpk: "tmemospk",
@@ -55,7 +56,11 @@ const KOLOM_SO_MAP = "so_memo";
 // Plangkan otomatis dari LHK Hapus Plangkan (HP). daftarNomor = nomor SPK atau MAP
 // baris LHK Cetak. Rantai: SPK -> SO (spk_so_ref) -> nomor MAP; baris MAP langsung
 // memakai MAP itu sendiri.
-// sisa = total HP semua baris MAP - plangkan di LHK Cetak lain (nomorLhk dikecualikan).
+// total = plangkan di LHK HP TERAKHIR untuk MAP itu (tanggal terbaru, nomor terbesar
+// bila sama); HP sebelumnya (revisi memo) tidak dijumlahkan.
+// sisa = total - plangkan di LHK Cetak lain (nomorLhk dikecualikan) yang
+// tanggalnya pada/sesudah tanggal HP terakhir. Cetak sebelum HP terakhir milik
+// revisi lama dan tidak mengurangi jatah.
 // otomatis = false bila tidak ada MAP atau MAP belum punya HP (isi manual).
 // kunci = true di dalam transaksi: pembacaan memakai FOR UPDATE supaya LHK Cetak lain
 // untuk SPK yang sama tidak bisa menyisip bersamaan.
@@ -91,28 +96,51 @@ const ambilPlangkanMap = async (
   }
 
   const total = new Map();
+  const tanggalHp = new Map();
   const daftarMap = [...new Set(petaMap.values())];
   if (daftarMap.length > 0) {
     const [hp] = await q.query(
-      `SELECT lhpd_spk_nomor AS map, SUM(lhpd_jml_plangkan) AS total
-       FROM ${T.hp} WHERE lhpd_spk_nomor IN (?) GROUP BY lhpd_spk_nomor`,
+      `SELECT d.lhpd_spk_nomor AS map, d.lhpd_jml_plangkan AS total,
+              DATE_FORMAT(h.lhp_tanggal, '%Y-%m-%d') AS tgl
+       FROM ${T.hp} d
+       JOIN ${T.hpHdr} h ON h.lhp_nomor = d.lhpd_lhp_nomor
+       WHERE d.lhpd_spk_nomor IN (?)
+         AND NOT EXISTS (
+           SELECT 1
+           FROM ${T.hp} d2
+           JOIN ${T.hpHdr} h2 ON h2.lhp_nomor = d2.lhpd_lhp_nomor
+           WHERE d2.lhpd_spk_nomor = d.lhpd_spk_nomor
+             AND (h2.lhp_tanggal > h.lhp_tanggal
+                  OR (h2.lhp_tanggal = h.lhp_tanggal
+                      AND h2.lhp_nomor > h.lhp_nomor))
+         )`,
       [daftarMap],
     );
     for (const r of hp) {
       total.set(norm(r.map), Number(r.total) || 0);
+      tanggalHp.set(norm(r.map), r.tgl);
     }
   }
 
+  // Per LHK Cetak (bukan per nomor saja) supaya tanggalnya bisa dibandingkan
+  // dengan tanggal HP terakhir. Kunci FOR UPDATE tetap hanya di baris detail.
   const [pakai] = await q.query(
-    `SELECT lcd_spk_nomor AS nomor, SUM(lcd_qty_plangkan) AS terpakai
+    `SELECT lcd_spk_nomor AS nomor, lcd_lch_nomor AS lhk,
+            SUM(lcd_qty_plangkan) AS terpakai
      FROM ${T.dtl}
      WHERE lcd_spk_nomor IN (?) AND lcd_lch_nomor <> ?
-     GROUP BY lcd_spk_nomor${kunci ? " FOR UPDATE" : ""}`,
+     GROUP BY lcd_spk_nomor, lcd_lch_nomor${kunci ? " FOR UPDATE" : ""}`,
     [daftarNomor, nomorLhk],
   );
-  const petaPakai = new Map(
-    pakai.map((r) => [String(r.nomor), Number(r.terpakai) || 0]),
-  );
+  const tanggalCetak = new Map();
+  if (pakai.length > 0) {
+    const [hdrCetak] = await q.query(
+      `SELECT lch_nomor AS lhk, DATE_FORMAT(lch_tanggal, '%Y-%m-%d') AS tgl
+       FROM ${T.hdr} WHERE lch_nomor IN (?)`,
+      [[...new Set(pakai.map((r) => String(r.lhk)))]],
+    );
+    hdrCetak.forEach((r) => tanggalCetak.set(String(r.lhk), r.tgl));
+  }
 
   for (const nomor of daftarNomor) {
     const map = petaMap.get(nomor) ?? "";
@@ -127,7 +155,17 @@ const ambilPlangkanMap = async (
       });
       continue;
     }
-    const terpakai = petaPakai.get(nomor) ?? 0;
+    const tglHp = tanggalHp.get(norm(map)) ?? "";
+    const terpakai = pakai
+      .filter((r) => {
+        if (String(r.nomor) !== nomor) {
+          return false;
+        }
+        // Tanggal Cetak tidak ketemu: dihitung (konservatif)
+        const tglCetak = tanggalCetak.get(String(r.lhk));
+        return tglCetak === undefined || tglCetak >= tglHp;
+      })
+      .reduce((a, r) => a + (Number(r.terpakai) || 0), 0);
     hasil.set(nomor, {
       map,
       total: tot,
