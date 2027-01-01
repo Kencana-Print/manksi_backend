@@ -14,6 +14,11 @@ const {
   cekTutupBuku,
 } = require("./lhkTintaShared");
 
+const {
+  ambilHargaBanyakBulan,
+  hargaBiayaBaris,
+} = require("../daftar/hargaObatService");
+
 const TP = {
   proofHdr: "tlhk_proof_hdr",
   proofDtl: "tlhk_proof_dtl",
@@ -125,7 +130,88 @@ const getDetailLhkTinta = async (tglAwal, tglAkhir, user) => {
      ORDER BY h.lnt_nomor, b.ltb_nourut`,
     [tglAwal, tglAkhir, ...cab.params],
   );
-  return rows.map((r) => ({ ...r, Qty: Number(r.Qty) }));
+  // Pembuatan dan Sisa per LHK per SPK/MAP dari tlhk_tinta_spk (LHK lama: 0).
+  // Baris AIR ditambahkan di akhir tiap SPK/MAP = Pembuatan - jumlah obat.
+  const kunci = (nomor, spk) =>
+    `${nomor}|${String(spk ?? "")
+      .trim()
+      .toUpperCase()}`;
+  const ringkasan = new Map();
+  const daftarNomor = [...new Set(rows.map((r) => r.Nomor))];
+  if (daftarNomor.length > 0) {
+    const [tersimpan] = await db.query(
+      `SELECT lts_lnt_nomor AS Nomor, lts_spk_nomor AS Nomor_SPK,
+              lts_pembuatan AS Pembuatan, lts_sisa AS Sisa
+       FROM ${T.ringkasan} WHERE lts_lnt_nomor IN (?)`,
+      [daftarNomor],
+    );
+    for (const t of tersimpan) {
+      ringkasan.set(kunci(t.Nomor, t.Nomor_SPK), {
+        pembuatan: Number(t.Pembuatan),
+        sisa: Number(t.Sisa),
+      });
+    }
+  }
+  const round6 = (n) => Math.round(n * 1000000) / 1000000;
+  const hitung = (qty, pembuatan, sisa) => {
+    const persen = pembuatan > 0 ? qty / pembuatan : 0;
+    const sisaObat = persen * sisa;
+    return {
+      Persen: round6(persen),
+      Sisa_Obat: round6(sisaObat),
+      Aktual: round6(qty - sisaObat),
+    };
+  };
+
+  // Harga berlaku per bulan LHK (harga 0 atau belum ada = tanpa harga)
+  const hargaBulan = await ambilHargaBanyakBulan(
+    db,
+    rows.map((r) => String(r.Tanggal).slice(0, 7)),
+  );
+  const biaya = (r, kode, aktual) =>
+    hargaBiayaBaris(
+      hargaBulan.get(String(r.Tanggal).slice(0, 7)),
+      kode,
+      aktual,
+    );
+
+  const kelompok = new Map();
+  for (const r of rows) {
+    const k = kunci(r.Nomor, r.Nomor_SPK);
+    const g = kelompok.get(k) ?? { baris: [], jumlah: 0 };
+    const { pembuatan = 0, sisa = 0 } = ringkasan.get(k) ?? {};
+    const qty = Number(r.Qty);
+    const h = hitung(qty, pembuatan, sisa);
+    g.baris.push({
+      ...r,
+      Qty: qty,
+      ...h,
+      ...biaya(r, r.Kode_Bahan, h.Aktual),
+    });
+    g.jumlah += qty;
+    kelompok.set(k, g);
+  }
+
+  const hasil = [];
+  for (const [k, g] of kelompok) {
+    hasil.push(...g.baris);
+    const { pembuatan = 0, sisa = 0 } = ringkasan.get(k) ?? {};
+    if (pembuatan > 0) {
+      const air = Math.round((pembuatan - g.jumlah) * 10000) / 10000;
+      const h = hitung(air, pembuatan, sisa);
+      const induk = g.baris[g.baris.length - 1];
+      hasil.push({
+        ...induk,
+        Kode_Bahan: "AIR",
+        Nama_Bahan: "AIR",
+        Satuan: "LITER",
+        Qty: air,
+        ...h,
+        ...biaya(induk, "AIR", h.Aktual),
+      });
+    }
+  }
+  return hasil;
 };
 
 // Hapus LHK: bahan lalu header, satu transaksi
@@ -162,6 +248,9 @@ const deleteLhkTinta = async (nomor, user) => {
     }
 
     await conn.query(`DELETE FROM ${T.bahan} WHERE ltb_lnt_nomor = ?`, [no]);
+    await conn.query(`DELETE FROM ${T.ringkasan} WHERE lts_lnt_nomor = ?`, [
+      no,
+    ]);
     await conn.query(`DELETE FROM ${TP.resepIsi} WHERE lti_lnt_nomor = ?`, [
       no,
     ]);

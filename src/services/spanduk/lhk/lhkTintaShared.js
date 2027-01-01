@@ -18,6 +18,7 @@ const T = {
   memoSpk: "tmemospk",
   garmenBrg: "tgarmen_brg",
   stokObat: "tmasterstok_obat",
+  ringkasan: "tlhk_tinta_spk",
 };
 
 // Tinta merujuk nomor LHK Cetak (bukan per SPK/MAP), jadi cabangnya dibaca

@@ -136,8 +136,71 @@ const siapkanResepBaris = (body, modeProof) => {
   return hasil;
 };
 
+// Ringkasan per SPK/MAP (rumus Excel LPO): Pembuatan dan Sisa diinput (satu angka,
+// kg/ltr). AIR = Pembuatan dikurangi jumlah semua obat, jadi tidak disimpan dan
+// tidak dikirim klien. Tiap SPK/MAP yang punya obat wajib punya Pembuatan > 0.
+const siapkanRingkasan = (body, bahan) => {
+  const daftar = Array.isArray(body?.Ringkasan) ? body.Ringkasan : [];
+  const peta = new Map();
+  daftar.forEach((r, i) => {
+    const label = `Ringkasan ${i + 1}`;
+    const spk = norm(r?.Nomor_SPK);
+    if (!spk) {
+      throw galat(`${label}: nomor SPK/MAP wajib diisi`);
+    }
+    if (peta.has(spk)) {
+      throw galat(`${label}: SPK/MAP ${spk} muncul lebih dari sekali`);
+    }
+    const pembuatan = round4(angkaInput(r?.Pembuatan, `${label}: Pembuatan`));
+    const sisa = round4(angkaInput(r?.Sisa, `${label}: Sisa`));
+    if (pembuatan > MAKS_QTY || sisa > MAKS_QTY) {
+      throw galat(`${label}: jumlah terlalu besar`);
+    }
+    peta.set(spk, { spk, pembuatan, sisa });
+  });
+
+  const hasil = [];
+  for (const spk of new Set(bahan.map((b) => b.spk))) {
+    const r = peta.get(spk);
+    if (!r || r.pembuatan <= 0) {
+      throw galat(`SPK/MAP ${spk}: Pembuatan wajib diisi`);
+    }
+    const jumlahObat = round4(
+      bahan.filter((b) => b.spk === spk).reduce((a, b) => a + b.qty, 0),
+    );
+    if (jumlahObat > r.pembuatan) {
+      throw galat(
+        `SPK/MAP ${spk}: jumlah obat (${jumlahObat}) melebihi Pembuatan (${r.pembuatan}), AIR menjadi minus`,
+      );
+    }
+    if (r.sisa > r.pembuatan) {
+      throw galat(`SPK/MAP ${spk}: Sisa melebihi Pembuatan`);
+    }
+    hasil.push(r);
+  }
+  const asing = [...peta.keys()].find((k) => !hasil.some((h) => h.spk === k));
+  if (asing) {
+    throw galat(`Ringkasan SPK/MAP ${asing}: tidak punya pemakaian obat`);
+  }
+  return hasil;
+};
+
+// Rumus Excel LPO: Persen = jumlah / Pembuatan; Sisa obat = Persen x Sisa SPK;
+// Aktual pakai = jumlah - Sisa obat. Tidak disimpan, dihitung tiap dibaca.
+const round6 = (n) => Math.round(n * 1000000) / 1000000;
+const hitungObat = (jumlah, pembuatan, sisa) => {
+  const persen = pembuatan > 0 ? jumlah / pembuatan : 0;
+  const sisaObat = persen * sisa;
+  return {
+    Persen: round6(persen),
+    Sisa_Obat: round6(sisaObat),
+    Aktual: round6(jumlah - sisaObat),
+  };
+};
+
 // Body: { Tanggal, Kode_Pabrik, Nomor_Proof | Nomor_Cetak,
 //         Bahan: [{ Kode_Bahan, Kg, Ons, Gram }],
+//         Ringkasan: [{ Nomor_SPK, Pembuatan, Sisa }],
 //         Resep_Matriks: { Baris: [{ Kode, Qty: [...] }] } }
 // Rujukan: tepat satu dari Nomor_Proof (sampel/MAP) atau Nomor_Cetak (massal).
 const siapkanData = (body = {}) => {
@@ -217,7 +280,8 @@ const siapkanData = (body = {}) => {
     throw galat("Minimal satu pemakaian obat harus diisi");
   }
   const resep = siapkanResepBaris(body, nomorProof !== "");
-  return { tanggal, pabrik, nomorCetak, nomorProof, bahan, resep };
+  const ringkasan = siapkanRingkasan(body, bahan);
+  return { tanggal, pabrik, nomorCetak, nomorProof, bahan, resep, ringkasan };
 };
 
 // LHK Cetak harus ada, milik cabang user, selokasi, dan tidak lebih baru dari
@@ -475,6 +539,21 @@ const simpanBahan = async (conn, nomor, hasil, potongStok) => {
   );
 };
 
+// Hapus lalu isi ulang Pembuatan dan Sisa per SPK/MAP. Tidak menyentuh stok.
+const simpanRingkasan = async (conn, nomor, ringkasan) => {
+  await conn.query(`DELETE FROM ${T.ringkasan} WHERE lts_lnt_nomor = ?`, [
+    nomor,
+  ]);
+  if (ringkasan.length > 0) {
+    await conn.query(
+      `INSERT INTO ${T.ringkasan}
+         (lts_lnt_nomor, lts_spk_nomor, lts_pembuatan, lts_sisa)
+       VALUES ?`,
+      [ringkasan.map((r) => [nomor, r.spk, r.pembuatan, r.sisa])],
+    );
+  }
+};
+
 // Hapus lalu isi ulang matriks resep: nama warna (salinan dari Proof) dan gram
 // per sel. isi = hasil susunIsiResep. Tidak menyentuh stok.
 const simpanMatriksResep = async (conn, nomor, kolom, isi) => {
@@ -676,18 +755,62 @@ const getLhkTintaById = async (nomor, user) => {
     [no],
   );
 
+  const [tersimpan] = await db.query(
+    `SELECT lts_spk_nomor AS Nomor_SPK, lts_pembuatan AS Pembuatan,
+            lts_sisa AS Sisa
+     FROM ${T.ringkasan} WHERE lts_lnt_nomor = ?`,
+    [no],
+  );
+  const petaRingkasan = new Map(
+    tersimpan.map((r) => [
+      upper(r.Nomor_SPK),
+      { Pembuatan: Number(r.Pembuatan), Sisa: Number(r.Sisa) },
+    ]),
+  );
+  const nilaiSpk = (spk) => petaRingkasan.get(spk) ?? { Pembuatan: 0, Sisa: 0 };
+
+  // Baris obat + Persen/Sisa_Obat/Aktual per SPK/MAP (LHK lama tanpa ringkasan: Pembuatan 0)
+  const daftarBahan = bahan.map((r) => {
+    const spk = upper(r.Nomor_SPK);
+    const { Pembuatan, Sisa } = nilaiSpk(spk);
+    return {
+      Nomor_SPK: spk,
+      Kode_Bahan: upper(r.Kode_Bahan),
+      Nama_Bahan: String(r.Nama_Bahan ?? "").trim(),
+      Satuan: r.Satuan,
+      Qty: Number(r.Qty),
+      ...hitungObat(Number(r.Qty), Pembuatan, Sisa),
+    };
+  });
+
+  // Footer per SPK/MAP: Pembuatan, Sisa, Aktual pakai; AIR = Pembuatan - jumlah obat
+  const ringkasanSpk = [...new Set(daftarBahan.map((b) => b.Nomor_SPK))].map(
+    (spk) => {
+      const { Pembuatan, Sisa } = nilaiSpk(spk);
+      const jumlahObat = round4(
+        daftarBahan
+          .filter((b) => b.Nomor_SPK === spk)
+          .reduce((a, b) => a + b.Qty, 0),
+      );
+      const air = Pembuatan > 0 ? round4(Pembuatan - jumlahObat) : 0;
+      return {
+        Nomor_SPK: spk,
+        Pembuatan,
+        Sisa,
+        Aktual: round6(Pembuatan - Sisa),
+        Jumlah_Obat: jumlahObat,
+        Air: { Qty: air, ...hitungObat(air, Pembuatan, Sisa) },
+      };
+    },
+  );
+
   return {
     ...hdr[0],
     Jenis: modeProof ? "PROOF" : "CETAK",
     Detail,
     Resep_Matriks: modeProof ? await ambilMatriksResep(db, no) : null,
-    Bahan: bahan.map((r) => ({
-      Nomor_SPK: upper(r.Nomor_SPK),
-      Kode_Bahan: upper(r.Kode_Bahan),
-      Nama_Bahan: String(r.Nama_Bahan ?? "").trim(),
-      Satuan: r.Satuan,
-      Qty: Number(r.Qty),
-    })),
+    Bahan: daftarBahan,
+    Ringkasan: ringkasanSpk,
   };
 };
 
@@ -1014,6 +1137,7 @@ const createLhkTinta = async (body, user) => {
       ],
     );
     await simpanBahan(conn, nomor, hasil, potongStok);
+    await simpanRingkasan(conn, nomor, data.ringkasan);
     if (modeProof) {
       await simpanMatriksResep(conn, nomor, kolom, isi);
     }
@@ -1103,6 +1227,7 @@ const updateLhkTinta = async (nomor, body, user) => {
       [data.tanggal, data.pabrik, user?.kode ?? null, no],
     );
     await simpanBahan(conn, no, hasil, potongStok);
+    await simpanRingkasan(conn, no, data.ringkasan);
 
     // Resep terkunci begitu sudah ada isinya: kiriman klien diabaikan
     if (modeProof) {

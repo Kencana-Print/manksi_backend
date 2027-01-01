@@ -132,16 +132,14 @@ const generateKoliStbj = async (
 
   // Koli yang sudah ada untuk STBJ ini (dikunci selama transaksi)
   const [ada] = await conn.query(
-    `SELECT koli_spk_nomor AS spk, koli_urut AS urut, koli_status AS status
+    `SELECT koli_spk_nomor AS spk, koli_status AS status
      FROM tkoli WHERE koli_stbj_nomor = ? FOR UPDATE`,
     [stbjNomor],
   );
   if (!dalamCakupan && !ada.length) return null;
 
   const aktifPerSpk = new Map();
-  const urutMax = new Map(); // termasuk koli VOID, supaya nomor urut tidak dipakai ulang
   for (const k of ada) {
-    urutMax.set(k.spk, Math.max(urutMax.get(k.spk) || 0, Number(k.urut) || 0));
     if (k.status !== "VOID") {
       aktifPerSpk.set(k.spk, (aktifPerSpk.get(k.spk) || 0) + 1);
     }
@@ -380,10 +378,29 @@ const generateKoliStbj = async (
       );
     }
 
+    // Nomor urut koli mengikuti SPK (lintas STBJ), bukan STBJ. Dihitung dari
+    // urut tertinggi SPK itu di semua STBJ, termasuk koli VOID, supaya nomor
+    // tidak dipakai ulang. Baris tspk dikunci agar dua STBJ dengan SPK yang
+    // sama tidak mengambil nomor yang sama.
+    const spkBuat = buat.map((b) => b.spk);
+    await conn.query(
+      `SELECT spk_nomor FROM tspk WHERE spk_nomor IN (?) ORDER BY spk_nomor FOR UPDATE`,
+      [spkBuat],
+    );
+    const [maxRows] = await conn.query(
+      `SELECT koli_spk_nomor AS spk, MAX(koli_urut) AS urut
+       FROM tkoli WHERE koli_spk_nomor IN (?) GROUP BY koli_spk_nomor`,
+      [spkBuat],
+    );
+    const urutMax = new Map(
+      maxRows.map((r) => [String(r.spk).toUpperCase(), Number(r.urut) || 0]),
+    );
+
     const koliRows = [];
     const logRows = [];
     for (const b of buat) {
-      let urut = urutMax.get(b.spk) || 0;
+      let urut = urutMax.get(String(b.spk).toUpperCase()) || 0;
+      const totalKumulatif = urut + b.jumlah; // penyebut label "n/total"
       for (let i = 0; i < b.jumlah; i++) {
         urut++;
         const id = `KL${String(next++).padStart(8, "0")}`;
@@ -393,7 +410,7 @@ const generateKoliStbj = async (
           stbjNomor,
           b.spk,
           urut,
-          b.total, // informasi: total saat koli dibuat, bukan acuan
+          totalKumulatif, // total kumulatif SPK saat koli dibuat (label n/total)
           cab,
           gdg,
           "DIBUAT",
@@ -720,6 +737,30 @@ const searchStbj = async ({ q = "", page = 1, limit = 50 }) => {
   };
 };
 
+// Urutan size di label: ukuran baku dulu, sisanya alfabet/angka.
+const URUTAN_SIZE = [
+  "XXS",
+  "XS",
+  "S",
+  "M",
+  "L",
+  "XL",
+  "XXL",
+  "XXXL",
+  "3XL",
+  "4XL",
+  "5XL",
+];
+const urutkanSize = (list) =>
+  [...new Set(list)].sort((a, b) => {
+    const ia = URUTAN_SIZE.indexOf(a.toUpperCase());
+    const ib = URUTAN_SIZE.indexOf(b.toUpperCase());
+    if (ia >= 0 && ib >= 0) return ia - ib;
+    if (ia >= 0) return -1;
+    if (ib >= 0) return 1;
+    return a.localeCompare(b, "id", { numeric: true });
+  });
+
 // Data label untuk dicetak (tanpa koli VOID)
 const ambilUnits = async (q, nomor, koliIds = []) => {
   const params = [nomor];
@@ -738,6 +779,7 @@ const ambilUnits = async (q, nomor, koliIds = []) => {
             k.koli_stbj_nomor AS stbj,
             DATE_FORMAT(t.stbj_tanggal, '%Y-%m-%d') AS tanggal,
             k.koli_urut AS urut,
+            k.koli_total AS total,
             k.koli_cab AS cab
      FROM tkoli k
      LEFT JOIN tspk s ON s.spk_nomor = k.koli_spk_nomor
@@ -746,7 +788,37 @@ const ambilUnits = async (q, nomor, koliIds = []) => {
      ORDER BY k.koli_spk_nomor, k.koli_urut`,
     params,
   );
-  return rows;
+
+  // Total pcs SPK dan daftar size pada STBJ koli (label: Total ... pcs, Size ...)
+  const ringkas = new Map();
+  if (rows.length) {
+    const [dtl] = await q.query(
+      `SELECT stbjd_spk_nomor AS spk,
+              IFNULL(NULLIF(stbjd_size, ''), 'ALLSIZE') AS size,
+              SUM(stbjd_jumlah) AS pcs
+       FROM tstbj_dtl
+       WHERE stbjd_stbj_nomor = ?
+       GROUP BY stbjd_spk_nomor, IFNULL(NULLIF(stbjd_size, ''), 'ALLSIZE')`,
+      [rows[0].stbj],
+    );
+    for (const d of dtl) {
+      const key = String(d.spk).toUpperCase();
+      const e = ringkas.get(key) || { pcs: 0, size: [] };
+      e.pcs += Number(d.pcs) || 0;
+      if (d.size !== "ALLSIZE") e.size.push(String(d.size));
+      ringkas.set(key, e);
+    }
+  }
+
+  return rows.map((r) => {
+    const e = ringkas.get(String(r.spk).toUpperCase());
+    return {
+      ...r,
+      total: Math.max(Number(r.total) || 0, Number(r.urut) || 0),
+      pcs: e ? e.pcs : null,
+      size: e ? urutkanSize(e.size) : [],
+    };
+  });
 };
 
 // ─────────────────────────────────────────────

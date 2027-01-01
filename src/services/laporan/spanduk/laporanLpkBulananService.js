@@ -1,4 +1,5 @@
 const db = require("../../../config/database");
+const { ambilSaldoSpk } = require("../../spanduk/pemakaianBahanFormService");
 
 const CABANG_SPANDUK = "P02";
 const GUDANG_BAHAN = "WH006";
@@ -30,6 +31,7 @@ const cekGrain = (grain) => {
 const n = (v) => Number(v) || 0;
 const bulatkan = (v) => Math.round((v + Number.EPSILON) * 100) / 100;
 const kunci = (periode, spk) => `${periode}|${spk}`;
+const TOLERANSI_YARD = 0.01;
 const gabung = (set) => (set.size ? [...set].join(", ") : "-");
 
 // Hindari "IN ()" yang tidak valid bila daftar kosong.
@@ -104,7 +106,9 @@ const queryRealisasi = async (awal, akhir, fmt) => {
   return rows;
 };
 
-// Sisa = Retur Bahan yang sudah di-approve (RETP, tanggal retur)
+// Sisa = Retur Bahan yang sudah di-approve (RETP, tanggal retur).
+// RETP yang berasal dari Pemakaian Bahan (RETL punya proret_pmb) dikeluarkan:
+// sisanya dibaca per SPK dari Pemakaian lewat queryReturPemakaian.
 const queryRetur = async (awal, akhir, fmt) => {
   const [rows] = await db.query(
     `SELECT DATE_FORMAT(h.proret_tanggal, '${fmt}') AS periode,
@@ -115,10 +119,61 @@ const queryRetur = async (awal, akhir, fmt) => {
      WHERE h.proret_gdg_tujuan = ?
        AND h.proret_tanggal >= ? AND h.proret_tanggal < DATE_ADD(?, INTERVAL 1 DAY)
        AND d.proretd_bhn_kode LIKE ?
+       AND NOT EXISTS (SELECT 1 FROM tproduksireturlog_hdr l
+                       WHERE l.proret_nomor = h.proret_log
+                         AND IFNULL(l.proret_pmb, '') <> '')
      GROUP BY periode, spk`,
     [GUDANG_BAHAN, awal, akhir, KODE_KAIN],
   );
   return rows;
+};
+
+// Sisa dari Pemakaian Bahan: SPK/MAP + bahan yang ditandai Retur.
+// Sisa (yard) = jatah Realisasi - seluruh aktual + waste, dihitung sejak
+// ditandai Retur (tidak menunggu approve Gudang). Status RETL/RETP untuk note.
+const queryReturPemakaian = async (awal, akhir, fmt) => {
+  const [rows] = await db.query(
+    `SELECT DATE_FORMAT(h.pmb_tanggal, '${fmt}') AS periode,
+            h.pmb_nomor AS pmb, d.pmbd_spk_nomor AS spk, d.pmbd_bhn_kode AS bhn,
+            (SELECT l.proret_nomor FROM tproduksireturlog_hdr l
+              WHERE l.proret_pmb = h.pmb_nomor LIMIT 1) AS retl,
+            (SELECT p.proret_nomor FROM tproduksireturlog_hdr l2
+               JOIN tproduksiretur_hdr p ON p.proret_log = l2.proret_nomor
+              WHERE l2.proret_pmb = h.pmb_nomor LIMIT 1) AS retp
+     FROM tpemakaian_bahan_hdr h
+     JOIN tpemakaian_bahan_dtl d ON d.pmbd_pmb_nomor = h.pmb_nomor
+     WHERE h.pmb_tanggal >= ? AND h.pmb_tanggal < DATE_ADD(?, INTERVAL 1 DAY)
+       AND d.pmbd_retur = 'Y' AND d.pmbd_bhn_kode LIKE ?`,
+    [awal, akhir, KODE_KAIN],
+  );
+  if (rows.length === 0) return [];
+  const saldo = await ambilSaldoSpk(
+    db,
+    [...new Set(rows.map((r) => r.spk))],
+    "",
+  );
+  return rows.map((r) => {
+    const j = saldo.get(`${r.spk}|${r.bhn}`);
+    const sisa = j
+      ? Math.max(bulatkan(j.diterima_yard - j.terpakai_yard), 0)
+      : 0;
+    return {
+      periode: r.periode,
+      spk: r.spk,
+      pmb: r.pmb,
+      retl: r.retl || "",
+      retp: r.retp || "",
+      sisa: sisa > TOLERANSI_YARD ? sisa : 0,
+    };
+  });
+};
+
+const catatRetur = (r) => {
+  if (r.retp)
+    return `Retur Pemakaian ${r.pmb}: ${r.retp} (sudah di-approve Gudang)`;
+  if (r.retl)
+    return `Retur Pemakaian ${r.pmb}: ${r.retl} (menunggu approve Gudang)`;
+  return `Retur Pemakaian ${r.pmb}: ditandai Retur, RETL belum dibuat`;
 };
 
 // Hasil cetak (LHK Cetak). Periode 'SEBELUM' = akumulasi sebelum rentang,
@@ -276,16 +331,25 @@ const getData = async ({ tglAwal, tglAkhir, grain = "bulan" }) => {
     throw galat("Tanggal awal tidak boleh melebihi tanggal akhir.");
   const fmt = FORMAT_PERIODE[cekGrain(grain)];
 
-  const [permintaan, realisasi, retur, cetak, toleransi, pemakaian, kainCetak] =
-    await Promise.all([
-      queryPermintaan(awal, akhir, fmt),
-      queryRealisasi(awal, akhir, fmt),
-      queryRetur(awal, akhir, fmt),
-      queryCetak(awal, akhir, fmt),
-      queryToleransi(),
-      queryPemakaian(awal, akhir, fmt),
-      queryKainCetak(awal, akhir, fmt),
-    ]);
+  const [
+    permintaan,
+    realisasi,
+    retur,
+    cetak,
+    toleransi,
+    pemakaian,
+    kainCetak,
+    returPmb,
+  ] = await Promise.all([
+    queryPermintaan(awal, akhir, fmt),
+    queryRealisasi(awal, akhir, fmt),
+    queryRetur(awal, akhir, fmt),
+    queryCetak(awal, akhir, fmt),
+    queryToleransi(),
+    queryPemakaian(awal, akhir, fmt),
+    queryKainCetak(awal, akhir, fmt),
+    queryReturPemakaian(awal, akhir, fmt),
+  ]);
 
   // Retur tanpa nomor SPK tidak bisa dipetakan ke baris laporan.
   const returValid = retur.filter((r) => r.spk);
@@ -294,8 +358,8 @@ const getData = async ({ tglAwal, tglAkhir, grain = "bulan" }) => {
     .reduce((t, r) => t + n(r.sisa), 0);
 
   const daftarSpk = new Set();
-  [permintaan, realisasi, returValid, cetak, pemakaian].forEach((src) =>
-    src.forEach((r) => daftarSpk.add(r.spk)),
+  [permintaan, realisasi, returValid, cetak, pemakaian, returPmb].forEach(
+    (src) => src.forEach((r) => daftarSpk.add(r.spk)),
   );
 
   const pecahKode = (v) =>
@@ -346,6 +410,7 @@ const getData = async ({ tglAwal, tglAkhir, grain = "bulan" }) => {
         pakaiPmb: 0,
         waste: 0,
         adaPmb: false,
+        ketSisa: [],
         lokasi: "-",
         kodeBahan: [],
       });
@@ -364,6 +429,11 @@ const getData = async ({ tglAwal, tglAkhir, grain = "bulan" }) => {
   });
   returValid.forEach((r) => {
     ambilBaris(r.periode, r.spk).sisa += n(r.sisa);
+  });
+  returPmb.forEach((r) => {
+    const b = ambilBaris(r.periode, r.spk);
+    b.sisa += r.sisa;
+    b.ketSisa.push(catatRetur(r));
   });
   pemakaian.forEach((r) => {
     const b = ambilBaris(r.periode, r.spk);
@@ -435,6 +505,7 @@ const getData = async ({ tglAwal, tglAkhir, grain = "bulan" }) => {
         yardToleransi: bulatkan(yardToleransi),
         ambil: bulatkan(b.ambil),
         sisa: bulatkan(b.sisa),
+        ketSisa: [...new Set(b.ketSisa)].join("; "),
         aktual: bulatkan(b.aktual),
         yardPakai: bulatkan(yardPakai),
         waste,

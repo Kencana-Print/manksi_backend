@@ -73,6 +73,7 @@ const konfirmasiPraOrderRoutes = require("./routes/ppic/konfirmasiPraOrderRoutes
 const spandukMasterBahanRoutes = require("./routes/spanduk/daftar/masterBahanRoutes");
 const spandukBahanPenolongRoutes = require("./routes/spanduk/daftar/bahanPenolongRoutes");
 const spandukToleransiRoutes = require("./routes/spanduk/daftar/toleransiRoutes");
+const spandukHargaObatRoutes = require("./routes/spanduk/daftar/hargaObatRoutes");
 const masterBsRoutes = require("./routes/master/masterBsRoutes");
 const spandukLhkDesignRoutes = require("./routes/spanduk/lhk/lhkDesignRoutes");
 const spandukLhkDesignFormRoutes = require("./routes/spanduk/lhk/lhkDesignFormRoutes");
@@ -123,6 +124,8 @@ const returBeliBahanRoutes = require("./routes/garmen/returBeliBahanRoutes");
 const returBeliBahanFormRoutes = require("./routes/garmen/returBeliBahanFormRoutes");
 const returQcFormRoutes = require("./routes/garmen/returQcFormRoutes");
 const pembuatanBarcodeBahanRoutes = require("./routes/garmen/pembuatanBarcodeBahanRoutes");
+const cetakBarcodeBahanRoutes = require("./routes/garmen/cetakBarcodeBahanRoutes");
+const cetakBarcodeBahanFormRoutes = require("./routes/garmen/cetakBarcodeBahanFormRoutes");
 const pembuatanBarcodeBahanFormRoutes = require("./routes/garmen/pembuatanBarcodeBahanFormRoutes");
 
 const cetakBarcodeKaosanRoutes = require("./routes/garmen/cetakBarcodeKaosanRoutes");
@@ -383,6 +386,7 @@ const laporanSpandukMonitoringHasilProofRoutes = require("./routes/laporan/spand
 const laporanSpandukRekapMonitoringBySpkRoutes = require("./routes/laporan/spanduk/rekapMonitoringBySpkRoutes");
 const laporanSpandukRekapMonitoringByGudangRoutes = require("./routes/laporan/spanduk/rekapMonitoringByGudangRoutes");
 const laporanSpandukPemakaianBahanRoutes = require("./routes/laporan/spanduk/pemakaianBahanRoutes");
+const laporanSpandukStokBarangJadiRoutes = require("./routes/laporan/spanduk/stokBarangJadiRoutes");
 const laporanSpandukKetercapaianKomitmenKirimRoutes = require("./routes/laporan/spanduk/ketercapaianKomitmenKirimRoutes");
 const laporanPersediaanSpandukRoutes = require("./routes/laporan/spanduk/laporanPersediaanRoutes");
 const kartuStokKainSpandukRoutes = require("./routes/laporan/spanduk/kartuStokKainRoutes");
@@ -733,6 +737,7 @@ app.use("/api/ppic/konfirmasi-pra-order", konfirmasiPraOrderRoutes);
 app.use("/api/spanduk/daftar/master-bahan", spandukMasterBahanRoutes);
 app.use("/api/spanduk/daftar/bahan-penolong", spandukBahanPenolongRoutes);
 app.use("/api/spanduk/daftar/toleransi", spandukToleransiRoutes);
+app.use("/api/spanduk/daftar/harga-obat", spandukHargaObatRoutes);
 app.use("/api/master/bs", masterBsRoutes);
 app.use("/api/spanduk/lhk/lhk-design", spandukLhkDesignRoutes);
 app.use("/api/spanduk/lhk/lhk-design-form", spandukLhkDesignFormRoutes);
@@ -806,6 +811,11 @@ app.use(
 app.use(
   "/api/garmen/bahan-baku/pembuatan-barcode-bahan/form",
   pembuatanBarcodeBahanFormRoutes,
+);
+app.use("/api/garmen/bahan-baku/cetak-barcode-bahan", cetakBarcodeBahanRoutes);
+app.use(
+  "/api/garmen/bahan-baku/cetak-barcode-bahan/form",
+  cetakBarcodeBahanFormRoutes,
 );
 
 app.use(
@@ -1196,6 +1206,10 @@ app.use(
 app.use(
   "/api/laporan/spanduk/pemakaian-bahan",
   laporanSpandukPemakaianBahanRoutes,
+);
+app.use(
+  "/api/laporan/spanduk/stok-barang-jadi",
+  laporanSpandukStokBarangJadiRoutes,
 );
 app.use(
   "/api/laporan/spanduk/ketercapaian-komitmen-kirim",

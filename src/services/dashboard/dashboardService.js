@@ -12,6 +12,7 @@ const proyeksiVsRealisasiService = require("../laporan/marketing/proyeksiVsReali
 const proyeksiBulananService = require("../laporan/marketing/proyeksiBulananService");
 const { isSetelahCutoff } = require("../postingGuardService");
 const { BATAS_PLAFON_DIREKTUR } = require("../master/customerService");
+const { getSewingReferensi } = require("../ppic/planningSpkFormService");
 
 // ══════════════════════════════════════════════
 // CACHE: stale-while-revalidate + pembaruan diam-diam
@@ -7807,9 +7808,25 @@ const getPoKomitmenKirimList = async (
 
 // ── Dashboard PPIC: SPK tahun berjalan yang masih outstanding sewing ──
 // Divisi: CORPORATE = 4, KAOSAN = 3. Konstanta kapasitas baku dari Excel PPIC.
+// smvMasterDivisi: divisi di Master SMV (tsmv_jenisorder) yang dipakai sebagai
+// cadangan SMV bila plan PPIC dan proof garmen kosong. null = tanpa cadangan.
 const PPIC_JENIS = {
-  CORPORATE: { divisi: 4, line: 6, hariKerja: 1, jam: 6.5, mpPerLine: 15 },
-  KAOSAN: { divisi: 3, line: 5, hariKerja: 1, jam: 6.5, mpPerLine: 15 },
+  CORPORATE: {
+    divisi: 4,
+    line: 6,
+    hariKerja: 1,
+    jam: 6.5,
+    mpPerLine: 15,
+    smvMasterDivisi: 4,
+  },
+  KAOSAN: {
+    divisi: 3,
+    line: 5,
+    hariKerja: 1,
+    jam: 6.5,
+    mpPerLine: 15,
+    smvMasterDivisi: null,
+  },
 };
 // ASUMSI: tplan_ppic_dtl2.plan_smv dalam MENIT; Excel memakai JAM (10/60).
 const PPIC_SMV_MENIT_KE_JAM = 1 / 60;
@@ -7826,6 +7843,24 @@ const isPpicDashboardViewer = (user) => {
   );
 };
 
+// SMV Master per jenis order (menit). Dibaca terpisah tanpa JOIN ke tspk
+// supaya aman dari beda collation antar tabel.
+const getPpicSmvMaster = async (divisi) => {
+  if (!divisi) return {};
+  const [rows] = await db.query(
+    `SELECT smv_jo_kode AS jo, smv_menit AS menit
+     FROM tsmv_jenisorder
+     WHERE smv_cab = ? AND smv_divisi = ?`,
+    [PPIC_CABANG, divisi],
+  );
+  const map = {};
+  for (const r of rows) {
+    const m = Number(r.menit);
+    if (m > 0) map[String(r.jo).toUpperCase()] = m;
+  }
+  return map;
+};
+
 const getPpicOutstandingSpk = async (user, jenis = "CORPORATE") => {
   if (!isPpicDashboardViewer(user)) return null;
   const key = String(jenis || "").toUpperCase();
@@ -7838,7 +7873,8 @@ const getPpicOutstandingSpk = async (user, jenis = "CORPORATE") => {
        s.spk_nama                         AS nama,
        IFNULL(s.spk_jumlah, 0)            AS jumlahOrder,
        IFNULL(sw.qty, 0)                  AS lhkSewing,
-       sm.smv                             AS smvRaw
+       sm.smv                             AS smvRaw,
+       s.spk_jo_kode                      AS joKode
      FROM tspk s
      LEFT JOIN (
        SELECT h.mph_spk_nomor AS spk, SUM(d.mpd_jumlah) AS qty
@@ -7869,21 +7905,55 @@ const getPpicOutstandingSpk = async (user, jenis = "CORPORATE") => {
     [cfg.divisi, PPIC_CABANG],
   );
 
+  // Cadangan SMV (hanya jenis yang punya smvMasterDivisi, yaitu Corporate):
+  // proof garmen lini JAHIT, lalu Master SMV per jenis order.
+  const [proofRef, masterSmv] = await Promise.all([
+    cfg.smvMasterDivisi
+      ? getSewingReferensi({
+          spkList: rows.map((r) => r.nomor),
+          withActual: false,
+        })
+      : { smvBySpk: {} },
+    getPpicSmvMaster(cfg.smvMasterDivisi),
+  ]);
+
   const r2 = (n) => Math.round(n * 100) / 100;
   let totOrder = 0,
     totSewing = 0,
     totOutstanding = 0,
     totWaktu = 0,
-    tanpaSmv = 0;
+    tanpaSmv = 0,
+    smvProof = 0,
+    smvMaster = 0;
 
   const data = rows.map((r) => {
     const order = Number(r.jumlahOrder) || 0;
     const sewing = Number(r.lhkSewing) || 0;
     const outstanding = order - sewing;
-    const smvMenit = r.smvRaw == null ? null : Number(r.smvRaw);
-    const smvJam = smvMenit ? smvMenit * PPIC_SMV_MENIT_KE_JAM : null;
+
+    // Urutan: plan PPIC -> proof garmen -> Master SMV jenis order
+    let smvMenit = r.smvRaw == null ? 0 : Number(r.smvRaw);
+    let smvSumber = smvMenit > 0 ? "PLAN" : null;
+    if (!smvSumber) {
+      const proof = proofRef.smvBySpk[String(r.nomor).toUpperCase()];
+      if (proof && proof.sumber === "PROOF" && proof.smv > 0) {
+        smvMenit = proof.smv;
+        smvSumber = "PROOF";
+      }
+    }
+    if (!smvSumber) {
+      const master = masterSmv[String(r.joKode || "").toUpperCase()];
+      if (master) {
+        smvMenit = master;
+        smvSumber = "MASTER";
+      }
+    }
+
+    const smvJam = smvSumber ? smvMenit * PPIC_SMV_MENIT_KE_JAM : null;
     const waktu = smvJam ? outstanding * smvJam : 0;
-    if (!smvJam) tanpaSmv += 1;
+    if (!smvSumber) tanpaSmv += 1;
+    else if (smvSumber === "PROOF") smvProof += 1;
+    else if (smvSumber === "MASTER") smvMaster += 1;
 
     totOrder += order;
     totSewing += sewing;
@@ -7897,6 +7967,7 @@ const getPpicOutstandingSpk = async (user, jenis = "CORPORATE") => {
       lhkSewing: sewing,
       outstanding,
       smvJam: smvJam == null ? null : Math.round(smvJam * 10000) / 10000,
+      smvSumber,
       waktuDibutuhkan: r2(waktu),
     };
   });
@@ -7916,6 +7987,8 @@ const getPpicOutstandingSpk = async (user, jenis = "CORPORATE") => {
         : 0,
       jumlahSpk: data.length,
       spkTanpaSmv: tanpaSmv,
+      spkSmvProof: smvProof,
+      spkSmvMaster: smvMaster,
     },
     konstanta: {
       line: cfg.line,

@@ -1,4 +1,5 @@
 const db = require("../../config/database");
+const { ambilSaldoSpk } = require("./pemakaianBahanFormService");
 const {
   validasiPeriode,
   bolehLihatSemuaCabang,
@@ -49,9 +50,8 @@ const SQL_BARIS = `
          d.pmbd_bhn_kode AS bhn_kode,
          SUM(d.pmbd_pakai) * 1e0 AS pakai,
          SUM(d.pmbd_waste) * 1e0 AS waste,
-         COUNT(DISTINCT d.pmbd_barcode) AS jml_roll,
-         COUNT(DISTINCT CASE WHEN d.pmbd_retur = 'Y' THEN d.pmbd_barcode END)
-           AS jml_retur,
+         COUNT(*) AS jml_roll,
+         SUM(d.pmbd_retur = 'Y') AS jml_retur,
          GROUP_CONCAT(DISTINCT NULLIF(d.pmbd_keterangan, '') SEPARATOR '; ') AS ket,
          IFNULL((
            SELECT SUM(md.mind_jumlah)
@@ -104,7 +104,8 @@ const fmtYd = (n) =>
   Number(n).toLocaleString("id-ID", { maximumFractionDigits: 2 });
 
 // Info Retur untuk dokumen pada periode:
-//  - roll yang ditandai Retur beserta sisanya (diterima - seluruh aktual + waste)
+//  - SPK/MAP + bahan yang ditandai Retur beserta sisanya
+//    (jatah Realisasi - seluruh aktual + waste), satu SPK = satu barcode baru
 //  - nomor RETL dan RETP yang tertaut ke dokumen
 // Alias h = tpemakaian_bahan_hdr (dipakai filter cabang).
 const ambilInfoRetur = async (tglAwal, tglAkhir, cab) => {
@@ -116,55 +117,29 @@ const ambilInfoRetur = async (tglAwal, tglAkhir, cab) => {
   };
   const [bertanda] = await db.query(
     `SELECT DISTINCT d.pmbd_pmb_nomor AS nomor, d.pmbd_spk_nomor AS spk,
-            d.pmbd_bhn_kode AS bhn, d.pmbd_barcode AS barcode
+            d.pmbd_bhn_kode AS bhn
      FROM ${T.dtl} d
      JOIN ${T.hdr} h ON h.pmb_nomor = d.pmbd_pmb_nomor
      WHERE d.pmbd_retur = 'Y' AND h.pmb_tanggal BETWEEN ? AND ?
      ${cab.sql}
-     ORDER BY d.pmbd_pmb_nomor, d.pmbd_spk_nomor, d.pmbd_barcode`,
+     ORDER BY d.pmbd_pmb_nomor, d.pmbd_spk_nomor`,
     [tglAwal, tglAkhir, ...cab.params],
   );
   if (bertanda.length === 0) {
     return hasil;
   }
 
-  const barcodes = [...new Set(bertanda.map((r) => r.barcode))];
-  const [terima] = await db.query(
-    `SELECT d2.promind2_barcode AS barcode, SUM(d2.promind2_jumlah) AS diterima
-     FROM tproduksiminta_dtl2 d2
-     JOIN ${T.realHdr} rh
-       ON rh.promin_nomor = d2.promind2_promin_nomor AND rh.promin_aktif = 'Y'
-     WHERE d2.promind2_barcode IN (?)
-     GROUP BY d2.promind2_barcode`,
-    [barcodes],
+  const saldo = await ambilSaldoSpk(
+    db,
+    [...new Set(bertanda.map((r) => r.spk))],
+    "",
   );
-  const [pakai] = await db.query(
-    `SELECT pmbd_barcode AS barcode, SUM(pmbd_pakai + pmbd_waste) AS terpakai
-     FROM ${T.dtl} WHERE pmbd_barcode IN (?) GROUP BY pmbd_barcode`,
-    [barcodes],
-  );
-  const petaTerima = new Map(
-    terima.map((r) => [r.barcode, Number(r.diterima)]),
-  );
-  const petaPakai = new Map(pakai.map((r) => [r.barcode, Number(r.terpakai)]));
-  const sisaRoll = (barcode) =>
-    Math.max(
-      bulat2((petaTerima.get(barcode) || 0) - (petaPakai.get(barcode) || 0)),
-      0,
-    );
-
-  const sudahDihitung = new Set();
   for (const r of bertanda) {
-    const sisa = sisaRoll(r.barcode);
+    const j = saldo.get(`${r.spk}|${r.bhn}`);
+    const sisa = j ? Math.max(bulat2(j.diterima_yard - j.terpakai_yard), 0) : 0;
     const kunciBaris = `${r.nomor}|${r.spk}|${r.bhn}`;
-    const info = hasil.infoPerBaris.get(kunciBaris) || [];
-    info.push(`${r.barcode} (${fmtYd(sisa)} yd)`);
-    hasil.infoPerBaris.set(kunciBaris, info);
-
-    // Yard dokumen: tiap roll dihitung sekali walau dipakai beberapa SPK/MAP
-    const kunciRoll = `${r.nomor}|${r.barcode}`;
-    if (!sudahDihitung.has(kunciRoll) && sisa > TOLERANSI_YARD) {
-      sudahDihitung.add(kunciRoll);
+    hasil.infoPerBaris.set(kunciBaris, [`sisa ${fmtYd(sisa)} yd`]);
+    if (sisa > TOLERANSI_YARD) {
       hasil.yardPerNomor.set(
         r.nomor,
         bulat2((hasil.yardPerNomor.get(r.nomor) || 0) + sisa),
@@ -213,9 +188,8 @@ const getBrowsePemakaianBahan = async (tglAwal, tglAkhir, user) => {
     LEFT JOIN (
       SELECT d.pmbd_pmb_nomor AS nomor,
              COUNT(DISTINCT d.pmbd_spk_nomor) AS jml_spk,
-             COUNT(DISTINCT d.pmbd_barcode) AS jml_roll,
-             COUNT(DISTINCT CASE WHEN d.pmbd_retur = 'Y' THEN d.pmbd_barcode END)
-               AS jml_retur,
+             COUNT(*) AS jml_roll,
+             SUM(d.pmbd_retur = 'Y') AS jml_retur,
              ROUND(SUM(d.pmbd_pakai), 3) AS total_pakai,
              ROUND(SUM(d.pmbd_waste), 3) AS total_waste,
              GROUP_CONCAT(DISTINCT d.pmbd_spk_nomor

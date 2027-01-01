@@ -15,6 +15,9 @@ const {
 const FAKTOR_MTR = 0.9;
 // Selisih pembulatan 2 desimal pada stok yard
 const TOLERANSI_YARD = 0.01;
+// LHK Cetak sebelum tanggal ini (Realisasi Permintaan Bahan belum berjalan)
+// boleh memakai bahan tanpa Realisasi.
+const BATAS_TANPA_REALISASI = "2026-12-22";
 
 const unik = (daftar) => [...new Set(daftar)];
 
@@ -84,91 +87,96 @@ const ambilInfoSpk = async (q, daftar) => {
 // ── Realisasi, roll, saldo ──────────────────────────────────────────────────
 
 /**
- * Pasangan (SPK, roll) dari Realisasi aktif yang dialokasikan ke SPK itu:
- * format baru lewat tproduksiminta_dtl3, format lama lewat promin_spk_nomor.
- * Dua query lalu digabung di JS (menghindari UNION lintas tabel).
+ * Jatah bahan per (SPK/MAP, bahan) dari Realisasi aktif, dalam yard.
+ * Format baru: jatah per SPK di tproduksiminta_dtl3 (bahan dari baris dtl
+ * Realisasi). Format lama: seluruh Realisasi untuk satu SPK. Definisinya sama
+ * dengan kolom Diterima di browse Pemakaian.
  */
-const ambilPasangan = async (q, daftarSpk) => {
-  if (daftarSpk.length === 0) return [];
+const ambilDiterima = async (q, daftarSpk) => {
+  const peta = new Map();
+  if (daftarSpk.length === 0) return peta;
   const [baru] = await q.query(
-    `SELECT a.promind3_spk_nomor AS spk, d2.promind2_barcode AS barcode,
-            d2.promind2_bhn_kode AS bhn_kode, h.promin_nomor AS promin
+    `SELECT a.promind3_spk_nomor AS spk, rd.bhn AS bhn_kode,
+            h.promin_nomor AS promin, a.promind3_jumlah AS jumlah
      FROM tproduksiminta_dtl3 a
      JOIN tproduksiminta_hdr h
        ON h.promin_nomor = a.promind3_promin_nomor AND h.promin_aktif = 'Y'
-     JOIN tproduksiminta_dtl2 d2 ON d2.promind2_promin_nomor = h.promin_nomor
-     WHERE a.promind3_spk_nomor IN (?) AND a.promind3_jumlah > 0
-       AND IFNULL(d2.promind2_barcode, '') <> ''`,
+     JOIN (SELECT DISTINCT promind_promin_Nomor AS promin,
+                           promind_bhn_kode AS bhn
+           FROM tproduksiminta_dtl
+           WHERE IFNULL(promind_bhn_kode, '') <> '') rd
+       ON rd.promin = h.promin_nomor
+     WHERE a.promind3_spk_nomor IN (?) AND a.promind3_jumlah > 0`,
     [daftarSpk],
   );
   const [lama] = await q.query(
-    `SELECT h.promin_spk_nomor AS spk, d2.promind2_barcode AS barcode,
-            d2.promind2_bhn_kode AS bhn_kode, h.promin_nomor AS promin
+    `SELECT h.promin_spk_nomor AS spk, d.promind_bhn_kode AS bhn_kode,
+            h.promin_nomor AS promin, SUM(d.promind_Jumlah) AS jumlah
      FROM tproduksiminta_hdr h
-     JOIN tproduksiminta_dtl2 d2 ON d2.promind2_promin_nomor = h.promin_nomor
+     JOIN tproduksiminta_dtl d ON d.promind_promin_Nomor = h.promin_nomor
      WHERE h.promin_aktif = 'Y' AND h.promin_spk_nomor IN (?)
-       AND IFNULL(d2.promind2_barcode, '') <> ''`,
+       AND IFNULL(d.promind_bhn_kode, '') <> ''
+       AND NOT EXISTS (SELECT 1 FROM tproduksiminta_dtl3 a
+                       WHERE a.promind3_promin_nomor = h.promin_nomor)
+     GROUP BY h.promin_spk_nomor, d.promind_bhn_kode, h.promin_nomor`,
     [daftarSpk],
   );
-  const hasil = new Map();
   for (const r of [...baru, ...lama]) {
     const spk = teks(r.spk);
-    const barcode = norm(r.barcode);
-    const kunci = `${spk}|${barcode}`;
-    if (!hasil.has(kunci)) {
-      hasil.set(kunci, {
-        spk,
-        barcode,
-        bhn_kode: teks(r.bhn_kode),
-        promin: r.promin,
-      });
-    }
+    const bhn = teks(r.bhn_kode);
+    const kunci = `${spk}|${bhn}`;
+    const j = peta.get(kunci) || {
+      spk,
+      bhn_kode: bhn,
+      diterima_yard: 0,
+      promins: [],
+    };
+    j.diterima_yard = round2(j.diterima_yard + (Number(r.jumlah) || 0));
+    if (!j.promins.includes(r.promin)) j.promins.push(r.promin);
+    peta.set(kunci, j);
   }
-  return [...hasil.values()];
+  for (const j of peta.values()) {
+    j.promins.sort();
+    j.promin_terakhir = j.promins[j.promins.length - 1];
+  }
+  return peta;
 };
 
 /**
- * Saldo roll (yard) secara global, bukan per SPK:
- *   diterima = jumlah Realisasi aktif untuk barcode itu
- *   terpakai = pakai + waste di dokumen Pemakaian LAIN (nomorSendiri dikecualikan)
- * Roll yang di dokumen lain ditandai "kembalikan sisa" dianggap tertutup:
- * saldo 0 karena sisanya menunggu Retur.
+ * Saldo per (SPK/MAP, bahan), global lintas dokumen Pemakaian:
+ *   terpakai = pakai + waste di dokumen LAIN (nomorSendiri dikecualikan;
+ *              kirim "" untuk menghitung semua dokumen)
+ *   saldo    = diterima - terpakai, 0 bila sudah ditutup Retur dokumen lain
+ * Saldo boleh negatif (pakai melebihi jatah hanya diberi peringatan).
  */
-const ambilSaldoRoll = async (q, barcodes, nomorSendiri) => {
-  const peta = new Map();
-  if (barcodes.length === 0) return peta;
-  const [terima] = await q.query(
-    `SELECT d2.promind2_barcode AS barcode, SUM(d2.promind2_jumlah) AS diterima
-     FROM tproduksiminta_dtl2 d2
-     JOIN tproduksiminta_hdr h
-       ON h.promin_nomor = d2.promind2_promin_nomor AND h.promin_aktif = 'Y'
-     WHERE d2.promind2_barcode IN (?)
-     GROUP BY d2.promind2_barcode`,
-    [barcodes],
-  );
+const ambilSaldoSpk = async (q, daftarSpk, nomorSendiri) => {
+  const diterima = await ambilDiterima(q, daftarSpk);
+  const hasil = new Map();
+  if (diterima.size === 0) return hasil;
   const [pakai] = await q.query(
-    `SELECT pmbd_barcode AS barcode,
+    `SELECT pmbd_spk_nomor AS spk, pmbd_bhn_kode AS bhn_kode,
             SUM(pmbd_pakai + pmbd_waste) AS terpakai,
             MIN(CASE WHEN pmbd_retur = 'Y' THEN pmbd_pmb_nomor END) AS nomor_tutup
      FROM tpemakaian_bahan_dtl
-     WHERE pmbd_barcode IN (?) AND pmbd_pmb_nomor <> ?
-     GROUP BY pmbd_barcode`,
-    [barcodes, nomorSendiri],
+     WHERE pmbd_spk_nomor IN (?) AND pmbd_pmb_nomor <> ?
+     GROUP BY pmbd_spk_nomor, pmbd_bhn_kode`,
+    [daftarSpk, nomorSendiri],
   );
-  const petaPakai = new Map(pakai.map((r) => [norm(r.barcode), r]));
-  for (const r of terima) {
-    const barcode = norm(r.barcode);
-    const diterima = Number(r.diterima) || 0;
-    const p = petaPakai.get(barcode);
+  const petaPakai = new Map(
+    pakai.map((r) => [`${teks(r.spk)}|${teks(r.bhn_kode)}`, r]),
+  );
+  for (const [kunci, j] of diterima) {
+    const p = petaPakai.get(kunci);
     const terpakai = p ? Number(p.terpakai) || 0 : 0;
     const tutup = p && p.nomor_tutup ? p.nomor_tutup : null;
-    peta.set(barcode, {
-      diterima_yard: round2(diterima),
-      saldo_yard: tutup ? 0 : round2(diterima - terpakai),
+    hasil.set(kunci, {
+      ...j,
+      terpakai_yard: round2(terpakai),
+      saldo_yard: tutup ? 0 : round2(j.diterima_yard - terpakai),
       tertutup_oleh: tutup,
     });
   }
-  return peta;
+  return hasil;
 };
 
 /** Total Permintaan Bahan format baru per (SPK/MAP, bahan). */
@@ -188,60 +196,6 @@ const ambilMinta = async (q, daftarSpk) => {
     bhn_kode: teks(r.bhn_kode),
     jumlah: Number(r.jumlah) || 0,
   }));
-};
-
-/**
- * Alokasi per Realisasi dan pemakaian yang sudah terjadi (dokumen lain), dipakai
- * form untuk menebak default "kembalikan sisa": sisa roll boleh dikembalikan bila
- * semua SPK lain di Realisasi yang sama sudah memakai >= alokasinya.
- */
-const ambilRealisasi = async (q, daftarPromin, nomorSendiri) => {
-  if (daftarPromin.length === 0) return [];
-  const [alokBaru] = await q.query(
-    `SELECT promind3_promin_nomor AS promin, promind3_spk_nomor AS spk,
-            promind3_jumlah AS jumlah
-     FROM tproduksiminta_dtl3
-     WHERE promind3_promin_nomor IN (?)`,
-    [daftarPromin],
-  );
-  // Format lama: seluruh Realisasi untuk satu SPK (tanpa baris dtl3)
-  const [alokLama] = await q.query(
-    `SELECT h.promin_nomor AS promin, h.promin_spk_nomor AS spk,
-            (SELECT IFNULL(SUM(x.promind_Jumlah), 0)
-             FROM tproduksiminta_dtl x
-             WHERE x.promind_promin_Nomor = h.promin_nomor) AS jumlah
-     FROM tproduksiminta_hdr h
-     WHERE h.promin_nomor IN (?) AND IFNULL(h.promin_spk_nomor, '') <> ''
-       AND NOT EXISTS (SELECT 1 FROM tproduksiminta_dtl3 a
-                       WHERE a.promind3_promin_nomor = h.promin_nomor)`,
-    [daftarPromin],
-  );
-  const [pakai] = await q.query(
-    `SELECT r.promin, d.pmbd_spk_nomor AS spk,
-            SUM(d.pmbd_pakai + d.pmbd_waste) AS terpakai
-     FROM tpemakaian_bahan_dtl d
-     JOIN (SELECT DISTINCT promind2_barcode AS barcode,
-                           promind2_promin_nomor AS promin
-           FROM tproduksiminta_dtl2
-           WHERE promind2_promin_nomor IN (?)) r ON r.barcode = d.pmbd_barcode
-     WHERE d.pmbd_pmb_nomor <> ?
-     GROUP BY r.promin, d.pmbd_spk_nomor`,
-    [daftarPromin, nomorSendiri],
-  );
-  const petaPakai = new Map(
-    pakai.map((r) => [`${r.promin}|${teks(r.spk)}`, Number(r.terpakai) || 0]),
-  );
-  const hasil = new Map();
-  for (const r of [...alokBaru, ...alokLama]) {
-    const spk = teks(r.spk);
-    if (!hasil.has(r.promin)) hasil.set(r.promin, []);
-    hasil.get(r.promin).push({
-      spk,
-      jumlah: Number(r.jumlah) || 0,
-      terpakai_lain: round2(petaPakai.get(`${r.promin}|${spk}`) ?? 0),
-    });
-  }
-  return [...hasil.entries()].map(([nomor, alokasi]) => ({ nomor, alokasi }));
 };
 
 const ambilNamaBahan = async (q, kodeBahan) => {
@@ -268,48 +222,32 @@ const rakitForm = async (q, nomorLhk, nomorSendiri, user) => {
   const daftar = await ambilDaftarSpk(q, nomorLhk);
   const nomorSpk = daftar.map((b) => b.spk);
   const info = await ambilInfoSpk(q, nomorSpk);
-  const pasangan = await ambilPasangan(q, nomorSpk);
-  const barcodes = unik(pasangan.map((p) => p.barcode));
-  const saldo = await ambilSaldoRoll(q, barcodes, nomorSendiri);
+  const saldo = await ambilSaldoSpk(q, nomorSpk, nomorSendiri);
   const minta = await ambilMinta(q, nomorSpk);
-  const realisasi = await ambilRealisasi(
-    q,
-    unik(pasangan.map((p) => p.promin)),
-    nomorSendiri,
-  );
 
-  const bhnRoll = new Map();
-  for (const p of pasangan) {
-    if (!bhnRoll.has(p.barcode)) {
-      bhnRoll.set(p.barcode, { bhn_kode: p.bhn_kode, promin: p.promin });
-    }
-  }
   const kodeBahan = unik([
-    ...[...bhnRoll.values()].map((r) => r.bhn_kode),
+    ...[...saldo.values()].map((j) => j.bhn_kode),
     ...[...info.values()].map((s) => s.bahan_kode).filter(Boolean),
   ]);
   const bahan = await ambilNamaBahan(q, kodeBahan);
 
-  const rolls = barcodes
-    .map((barcode) => {
-      const r = bhnRoll.get(barcode);
-      const s = saldo.get(barcode);
-      const b = bahan.get(r.bhn_kode);
+  const jatah = [...saldo.values()]
+    .map((j) => {
+      const b = bahan.get(j.bhn_kode);
       return {
-        barcode,
-        bhn_kode: r.bhn_kode,
+        spk: j.spk,
+        bhn_kode: j.bhn_kode,
         nama_bahan: b ? b.nama : "",
         satuan: b ? b.satuan : "",
-        promin: r.promin,
-        diterima_yard: s ? s.diterima_yard : 0,
-        saldo_yard: s ? s.saldo_yard : 0,
-        tertutup_oleh: s ? s.tertutup_oleh : null,
+        diterima_yard: j.diterima_yard,
+        terpakai_lain_yard: j.terpakai_yard,
+        saldo_yard: j.saldo_yard,
+        tertutup_oleh: j.tertutup_oleh,
       };
     })
     .sort(
       (a, b) =>
-        a.bhn_kode.localeCompare(b.bhn_kode) ||
-        a.barcode.localeCompare(b.barcode),
+        a.spk.localeCompare(b.spk) || a.bhn_kode.localeCompare(b.bhn_kode),
     );
 
   const spk = daftar.map((b) => {
@@ -323,7 +261,6 @@ const rakitForm = async (q, nomorLhk, nomorSendiri, user) => {
       bahan_kode: i ? i.bahan_kode : "",
       butuh_yard: i ? i.butuh_yard : null,
       qty_cetak: b.qty_cetak,
-      rolls: pasangan.filter((p) => p.spk === b.spk).map((p) => p.barcode),
     };
   });
 
@@ -336,9 +273,8 @@ const rakitForm = async (q, nomorLhk, nomorSendiri, user) => {
       apv_status: lhk.lch_apv_status,
     },
     spk,
-    rolls,
+    jatah,
     minta,
-    realisasi,
   };
 };
 
@@ -367,13 +303,14 @@ const getDetail = async (nomor, user) => {
   }
   const data = await rakitForm(db, hdr.pmb_lhk_nomor, nomor, user);
   const [details] = await db.query(
-    `SELECT d.pmbd_spk_nomor AS spk, d.pmbd_barcode AS barcode,
-            d.pmbd_bhn_kode AS bhn_kode, d.pmbd_pakai AS pakai,
-            d.pmbd_waste AS waste, d.pmbd_retur AS retur,
-            d.pmbd_keterangan AS ket
+    `SELECT d.pmbd_spk_nomor AS spk, d.pmbd_bhn_kode AS bhn_kode,
+            b.Bhn_Name AS nama_bahan,
+            d.pmbd_pakai AS pakai, d.pmbd_waste AS waste,
+            d.pmbd_retur AS retur, d.pmbd_keterangan AS ket
      FROM tpemakaian_bahan_dtl d
+     LEFT JOIN tbahan b ON b.Bhn_kode = d.pmbd_bhn_kode
      WHERE d.pmbd_pmb_nomor = ?
-     ORDER BY d.pmbd_spk_nomor, d.pmbd_bhn_kode, d.pmbd_barcode`,
+     ORDER BY d.pmbd_spk_nomor, d.pmbd_bhn_kode`,
     [nomor],
   );
   const adaDiLhk = new Set(data.spk.map((s) => s.nomor));
@@ -468,9 +405,9 @@ const generateNomor = async (conn, tanggal) => {
 };
 
 /**
- * Rapikan dan validasi baris tanpa DB. Baris dengan pakai dan waste 0 dibuang
- * (grid memuat semua kombinasi SPK x roll, hanya yang terisi yang disimpan).
- * Tanda "kembalikan sisa" berlaku per roll: Y bila ada satu baris roll itu bertanda Y.
+ * Rapikan dan validasi baris tanpa DB. Satu baris = satu (SPK/MAP, bahan).
+ * Baris dengan pakai dan waste 0 dibuang kecuali bertanda Retur (SPK yang
+ * tidak memakai sama sekali boleh mengembalikan seluruh jatahnya).
  */
 const siapkanBaris = (details) => {
   if (!Array.isArray(details)) throw galat("Isi minimal satu baris.");
@@ -478,44 +415,45 @@ const siapkanBaris = (details) => {
   const baris = [];
   for (const [i, d] of details.entries()) {
     const spk = teks(d.spk);
-    const barcode = norm(d.barcode);
-    if (!spk || !barcode) {
-      throw galat(`Baris ${i + 1}: SPK dan roll wajib ada.`);
+    const bhnKode = teks(d.bhn_kode);
+    if (!spk || !bhnKode) {
+      throw galat(`Baris ${i + 1}: SPK dan bahan wajib ada.`);
     }
-    const kunci = `${spk}|${barcode}`;
+    const kunci = `${spk}|${bhnKode}`;
     if (sudah.has(kunci)) {
-      throw galat(`Roll ${barcode} untuk ${spk} muncul lebih dari sekali.`);
+      throw galat(`Bahan ${bhnKode} untuk ${spk} muncul lebih dari sekali.`);
     }
     sudah.add(kunci);
-    const pakai = angka(d.pakai, `Aktual ${barcode}`);
-    const waste = angka(d.waste, `Waste ${barcode}`);
-    if (pakai + waste <= 0) continue;
+    const pakai = angka(d.pakai, `Aktual ${spk}`);
+    const waste = angka(d.waste, `Waste ${spk}`);
+    const retur = d.retur === true || norm(d.retur) === "Y";
+    if (pakai + waste <= 0 && !retur) continue;
     baris.push({
       spk,
-      barcode,
-      bhnKode: "",
+      bhnKode,
       pakai,
       waste,
       pakaiMtr: round2(pakai * FAKTOR_MTR),
       wasteMtr: round2(waste * FAKTOR_MTR),
-      retur: d.retur === true || norm(d.retur) === "Y",
+      retur,
       ket: teks(d.ket).substring(0, 255),
     });
   }
   if (baris.length === 0) {
     throw galat("Isi minimal satu baris (aktual atau waste).");
   }
-  const returRoll = new Set(baris.filter((b) => b.retur).map((b) => b.barcode));
-  for (const b of baris) b.retur = returRoll.has(b.barcode);
   return baris;
 };
 
 /**
  * Simpan (baru/ubah). payload:
- * { nomor?, lhk, keterangan, details:[{ spk, barcode, pakai, waste, retur, ket }] }
+ * { nomor?, lhk, keterangan, details:[{ spk, bhn_kode, pakai, waste, retur, ket }] }
  * Tanggal dokumen selalu mengikuti tanggal LHK Cetak (tidak diterima dari klien).
- * Stok produksi (GP036) tidak ditulis di sini: saldo roll dihitung dari
- * Realisasi dikurangi Pemakaian (Opsi B, tanpa ledger gudang produksi).
+ * Stok produksi (GP036) tidak ditulis di sini: saldo dihitung dari Realisasi
+ * dikurangi Pemakaian (Opsi B, tanpa ledger gudang produksi). Pemakaian
+ * dihitung per SPK/MAP + bahan (bukan per roll); pmbd_barcode diisi ''.
+ * Pakai + waste melebihi jatah tidak ditolak, hanya dikembalikan sebagai
+ * peringatan.
  */
 const saveData = async (payload, user, isEdit = false) => {
   const nomorLhk = teks(payload.lhk);
@@ -591,50 +529,58 @@ const saveData = async (payload, user, isEdit = false) => {
       }
     }
 
-    // Kunci Realisasi roll agar dua penyimpanan bersamaan tidak sama-sama
-    // lolos cek saldo
-    const barcodes = unik(baris.map((b) => b.barcode));
-    await conn.query(
-      `SELECT promind2_barcode FROM tproduksiminta_dtl2
-       WHERE promind2_barcode IN (?) FOR UPDATE`,
-      [barcodes],
-    );
-
-    // Roll harus ada di Realisasi aktif yang dialokasikan ke SPK/MAP itu
-    const pasangan = await ambilPasangan(conn, spkDipakai);
-    const sah = new Set(pasangan.map((p) => `${p.spk}|${p.barcode}`));
-    const bhnRoll = new Map(pasangan.map((p) => [p.barcode, p.bhn_kode]));
-    for (const b of baris) {
-      if (!sah.has(`${b.spk}|${b.barcode}`)) {
-        throw galat(
-          `Roll ${b.barcode} tidak ada di Realisasi aktif untuk ${b.spk}.`,
-        );
-      }
-      b.bhnKode = bhnRoll.get(b.barcode);
-    }
-
-    // Saldo roll: total pakai + waste semua SPK pada roll yang sama
-    const saldo = await ambilSaldoRoll(conn, barcodes, nomor);
-    const totalRoll = new Map();
-    for (const b of baris) {
-      totalRoll.set(
-        b.barcode,
-        round2((totalRoll.get(b.barcode) ?? 0) + b.pakai + b.waste),
+    // Jatah per SPK/MAP + bahan dari Realisasi aktif
+    const saldo = await ambilSaldoSpk(conn, spkDipakai, nomor);
+    const daftarPromin = unik([...saldo.values()].flatMap((j) => j.promins));
+    if (daftarPromin.length > 0) {
+      // Kunci Realisasi agar dua penyimpanan bersamaan tidak sama-sama lolos
+      await conn.query(
+        `SELECT promin_nomor FROM tproduksiminta_hdr
+         WHERE promin_nomor IN (?) FOR UPDATE`,
+        [daftarPromin],
       );
     }
-    for (const [barcode, total] of totalRoll) {
-      const s = saldo.get(barcode);
-      if (!s)
-        throw galat(`Roll ${barcode} tidak ditemukan di Realisasi aktif.`);
-      if (s.tertutup_oleh && total > TOLERANSI_YARD) {
+    const peringatan = [];
+    // Baris tanpa Realisasi aktif (data sebelum stok opname): bahan dipilih
+    // langsung, tanpa jatah, tanpa roll, dan tidak bisa diretur.
+    const kodeManual = unik(
+      baris
+        .filter((b) => !saldo.has(`${b.spk}|${b.bhnKode}`))
+        .map((b) => b.bhnKode),
+    );
+    const bahanManual = await ambilNamaBahan(conn, kodeManual);
+    for (const b of baris) {
+      const j = saldo.get(`${b.spk}|${b.bhnKode}`);
+      if (!j) {
+        if (tanggal >= BATAS_TANPA_REALISASI) {
+          throw galat(
+            `SPK/MAP ${b.spk} tidak punya Realisasi aktif untuk bahan ${b.bhnKode}.`,
+          );
+        }
+        if (
+          !b.bhnKode.toUpperCase().startsWith("SB") ||
+          !bahanManual.has(b.bhnKode)
+        ) {
+          throw galat(
+            `Bahan ${b.bhnKode} untuk ${b.spk} tidak ditemukan di master bahan spanduk (SB).`,
+          );
+        }
+        if (b.retur) {
+          throw galat(
+            `${b.spk} (${b.bhnKode}) tanpa Realisasi tidak bisa diretur.`,
+          );
+        }
+        continue;
+      }
+      const total = round2(b.pakai + b.waste);
+      if (j.tertutup_oleh && (b.retur || total > TOLERANSI_YARD)) {
         throw galat(
-          `Roll ${barcode} sudah ditutup di ${s.tertutup_oleh} (sisa menunggu Retur).`,
+          `${b.spk} (${b.bhnKode}) sudah ditutup di ${j.tertutup_oleh} (sisa menunggu Retur).`,
         );
       }
-      if (total > s.saldo_yard + TOLERANSI_YARD) {
-        throw galat(
-          `Roll ${barcode}: total aktual + waste (${total} yd) ` +
-            `melebihi saldo roll (${s.saldo_yard} yd).`,
+      if (total > j.saldo_yard + TOLERANSI_YARD) {
+        peringatan.push(
+          `${b.spk} (${b.bhnKode}): aktual + waste ${total} yd melebihi sisa jatah ${j.saldo_yard} yd.`,
         );
       }
     }
@@ -666,11 +612,10 @@ const saveData = async (payload, user, isEdit = false) => {
          (pmbd_pmb_nomor, pmbd_spk_nomor, pmbd_barcode, pmbd_bhn_kode,
           pmbd_pakai, pmbd_waste, pmbd_pakai_mtr, pmbd_waste_mtr,
           pmbd_retur, pmbd_keterangan)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         VALUES (?, ?, '', ?, ?, ?, ?, ?, ?, ?)`,
         [
           nomor,
           b.spk,
-          b.barcode,
           b.bhnKode,
           b.pakai,
           b.waste,
@@ -683,7 +628,7 @@ const saveData = async (payload, user, isEdit = false) => {
     }
 
     await conn.commit();
-    return { nomor };
+    return { nomor, peringatan };
   } catch (e) {
     await conn.rollback();
     if (e && e.code === "ER_DUP_ENTRY") {
@@ -769,44 +714,28 @@ const blokirBilaAdaRetur = async (q, nomorPmb) => {
 };
 
 /**
- * Sisa tiap roll yang ditandai Retur di dokumen ini:
- *   sisa = diterima (Realisasi aktif) - seluruh pakai + waste (semua dokumen).
- * Roll tanpa sisa tidak ikut diretur.
+ * Sisa tiap (SPK/MAP, bahan) yang ditandai Retur di dokumen ini:
+ *   sisa = jatah Realisasi aktif - seluruh pakai + waste (semua dokumen).
+ * Satu SPK = satu barcode baru. Nomor Realisasi diambil yang terakhir untuk
+ * SPK + bahan itu. Yang tanpa sisa tidak ikut diretur.
  */
 const ambilRollRetur = async (q, nomorPmb) => {
   const [bertanda] = await q.query(
-    `SELECT DISTINCT pmbd_barcode AS barcode, pmbd_bhn_kode AS bhn
+    `SELECT DISTINCT pmbd_spk_nomor AS spk, pmbd_bhn_kode AS bhn
      FROM tpemakaian_bahan_dtl
      WHERE pmbd_pmb_nomor = ? AND pmbd_retur = 'Y'`,
     [nomorPmb],
   );
   if (bertanda.length === 0) return { roll: [], tanpaSisa: [] };
-  const barcodes = bertanda.map((r) => norm(r.barcode));
 
-  const [terima] = await q.query(
-    `SELECT d2.promind2_barcode AS barcode,
-            MIN(d2.promind2_promin_nomor) AS promin,
-            SUM(d2.promind2_jumlah) AS diterima
-     FROM tproduksiminta_dtl2 d2
-     JOIN tproduksiminta_hdr h
-       ON h.promin_nomor = d2.promind2_promin_nomor AND h.promin_aktif = 'Y'
-     WHERE d2.promind2_barcode IN (?)
-     GROUP BY d2.promind2_barcode`,
-    [barcodes],
+  const saldo = await ambilSaldoSpk(
+    q,
+    unik(bertanda.map((r) => teks(r.spk))),
+    "",
   );
-  const [pakai] = await q.query(
-    `SELECT pmbd_barcode AS barcode, SUM(pmbd_pakai + pmbd_waste) AS terpakai
-     FROM tpemakaian_bahan_dtl
-     WHERE pmbd_barcode IN (?)
-     GROUP BY pmbd_barcode`,
-    [barcodes],
+  const daftarPromin = unik(
+    [...saldo.values()].map((j) => j.promin_terakhir).filter(Boolean),
   );
-  const petaTerima = new Map(terima.map((r) => [norm(r.barcode), r]));
-  const petaPakai = new Map(
-    pakai.map((r) => [norm(r.barcode), Number(r.terpakai) || 0]),
-  );
-
-  const daftarPromin = unik(terima.map((r) => r.promin));
   const petaSup = new Map();
   if (daftarPromin.length > 0) {
     const [sup] = await q.query(
@@ -823,28 +752,27 @@ const ambilRollRetur = async (q, nomorPmb) => {
   const roll = [];
   const tanpaSisa = [];
   for (const b of bertanda) {
-    const barcode = norm(b.barcode);
-    const t = petaTerima.get(barcode);
-    const sisa = t
-      ? round2((Number(t.diterima) || 0) - (petaPakai.get(barcode) || 0))
-      : 0;
-    if (!t || sisa <= TOLERANSI_YARD) {
-      tanpaSisa.push(barcode);
+    const spk = teks(b.spk);
+    const bhn = teks(b.bhn);
+    const j = saldo.get(`${spk}|${bhn}`);
+    const sisa = j ? round2(j.diterima_yard - j.terpakai_yard) : 0;
+    if (!j || sisa <= TOLERANSI_YARD) {
+      tanpaSisa.push(`${spk} (${bhn})`);
       continue;
     }
     roll.push({
-      barcode,
-      bhn: b.bhn,
-      nominta: t.promin,
+      spk,
+      bhn,
+      nominta: j.promin_terakhir,
       sisa,
-      sup: petaSup.get(`${t.promin}|${b.bhn}`) || "",
+      sup: petaSup.get(`${j.promin_terakhir}|${bhn}`) || "",
     });
   }
   roll.sort(
     (a, b) =>
       a.bhn.localeCompare(b.bhn) ||
       a.nominta.localeCompare(b.nominta) ||
-      a.barcode.localeCompare(b.barcode),
+      a.spk.localeCompare(b.spk),
   );
   return { roll, tanpaSisa };
 };
@@ -912,8 +840,8 @@ const buatRetur = async (nomorPmb, user) => {
     if (roll.length === 0) {
       throw galat(
         tanpaSisa.length > 0
-          ? "Roll bertanda Retur sudah tidak bersisa, tidak ada yang bisa diretur."
-          : "Tidak ada roll bertanda Retur di dokumen ini. Centang Retur lalu simpan dulu.",
+          ? "SPK bertanda Retur sudah tidak bersisa, tidak ada yang bisa diretur."
+          : "Tidak ada SPK bertanda Retur di dokumen ini. Centang Retur lalu simpan dulu.",
       );
     }
 
@@ -1000,4 +928,5 @@ module.exports = {
   remove,
   buatRetur,
   petaSisaRollRetur,
+  ambilSaldoSpk,
 };
