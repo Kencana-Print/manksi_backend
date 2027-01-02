@@ -9,7 +9,9 @@ const db = require("../../config/database");
 //  - simpan = ganti seluruh isi daftar dalam satu transaksi
 // ============================================================
 
-const DIVISI_TERSEDIA = ["CETAK"];
+const DIVISI_TERSEDIA = ["CETAK", "QUIRING"];
+// Quiring: upah per hasil kerja (tanpa plangkan dan bonus target)
+const JENIS_HASIL = ["OVEN", "JEMURAN", "POTONG_TAMBAHAN", "COLLY"];
 const STATUS_KARYAWAN = ["BELUM", "SUDAH"];
 
 const galat = (pesan, status = 400) =>
@@ -77,9 +79,10 @@ const bacaPayload = (p) => {
     .toUpperCase();
   if (!DIVISI_TERSEDIA.includes(divisi)) {
     throw galat(
-      "Struktur tarif divisi ini belum tersedia. Saat ini hanya divisi Cetak.",
+      "Struktur tarif divisi ini belum tersedia. Saat ini hanya divisi Cetak dan Quiring.",
     );
   }
+  const cetak = divisi === "CETAK";
 
   const hdr = {
     divisi,
@@ -99,15 +102,17 @@ const bacaPayload = (p) => {
       0,
       24,
     ),
-    minHadirPremi: bulat(p?.minHadirPremi, "Minimal hadir untuk premi", 1, 7),
-    targetM: angka(p?.targetM, "Target meter per periode", 1, 9999999999.99),
-    faktorPendek: angka(p?.faktorPendek, "Faktor tarif order pendek", 1, 99.99),
-    ambangPendekM: angka(
-      p?.ambangPendekM,
-      "Batas meter order pendek",
-      0,
-      9999999999.99,
-    ),
+    // 0 = wajib hadir di semua hari kerja efektif (libur dihitung hadir)
+    minHadirPremi: bulat(p?.minHadirPremi, "Minimal hadir untuk premi", 0, 31),
+    targetM: cetak
+      ? angka(p?.targetM, "Target meter per periode", 1, 9999999999.99)
+      : 0,
+    faktorPendek: cetak
+      ? angka(p?.faktorPendek, "Faktor tarif order pendek", 1, 99.99)
+      : 1,
+    ambangPendekM: cetak
+      ? angka(p?.ambangPendekM, "Batas meter order pendek", 0, 9999999999.99)
+      : 0,
     pengaliPoolLibur: angka(
       p?.pengaliPoolLibur,
       "Pengali upah hari Minggu/libur",
@@ -117,7 +122,9 @@ const bacaPayload = (p) => {
   };
 
   // Plangkan: kunci (jumlah, lebar); per lebar jumlah harus 1, 2, 3, ...
-  const plangkan = daftar(p?.plangkan, "Tarif plangkan", 200).map((r, i) => ({
+  const plangkan = (
+    cetak ? daftar(p?.plangkan, "Tarif plangkan", 200) : []
+  ).map((r, i) => ({
     jumlah: bulat(r?.jumlah, `Plangkan baris ${i + 1}: jumlah`, 1, 99),
     lebar: angka(r?.lebar, `Plangkan baris ${i + 1}: lebar`, 0.01, 99.99),
     tarif: angka(r?.tarif, `Plangkan baris ${i + 1}: tarif`, 0.01, 9999999.99),
@@ -137,7 +144,7 @@ const bacaPayload = (p) => {
   }
 
   // Bonus: batas bawah meter, naik, baris pertama harus 0.
-  const bonus = daftar(p?.bonus, "Tarif bonus", 10)
+  const bonus = (cetak ? daftar(p?.bonus, "Tarif bonus", 10) : [])
     .map((r, i) => ({
       dariM: angka(
         r?.dariM,
@@ -148,7 +155,7 @@ const bacaPayload = (p) => {
       tarif: angka(r?.tarif, `Bonus baris ${i + 1}: tarif`, 0, 9999999.99),
     }))
     .sort((a, b) => a.dariM - b.dariM);
-  if (bonus[0].dariM !== 0) {
+  if (cetak && bonus[0].dariM !== 0) {
     throw galat("Tarif bonus: baris pertama harus dimulai dari 0 meter.");
   }
   if (new Set(bonus.map((r) => r.dariM)).size !== bonus.length) {
@@ -200,19 +207,44 @@ const bacaPayload = (p) => {
     throw galat("Tarif premi: ada tahun mulai yang dobel.");
   }
 
-  return { hdr, plangkan, bonus, status, premi };
+  // Tarif hasil kerja (hanya Quiring): keempat jenis wajib terisi
+  const hasil = cetak
+    ? []
+    : JENIS_HASIL.map((jenis) => ({
+        jenis,
+        tarif: angka(
+          (Array.isArray(p?.hasil) ? p.hasil : []).find(
+            (r) => r?.jenis === jenis,
+          )?.tarif,
+          `Tarif ${jenis}`,
+          0.01,
+          9999999.99,
+        ),
+      }));
+
+  return { hdr, plangkan, bonus, status, premi, hasil };
 };
 
 const simpanDaftar = async (conn, id, d) => {
-  await conn.query(
-    `INSERT INTO tupah_tarif_plangkan (utp_uth_id, utp_jumlah, utp_lebar, utp_tarif)
-     VALUES ?`,
-    [d.plangkan.map((r) => [id, r.jumlah, r.lebar, r.tarif])],
-  );
-  await conn.query(
-    `INSERT INTO tupah_tarif_bonus (utb_uth_id, utb_dari_m, utb_tarif) VALUES ?`,
-    [d.bonus.map((r) => [id, r.dariM, r.tarif])],
-  );
+  if (d.plangkan.length > 0) {
+    await conn.query(
+      `INSERT INTO tupah_tarif_plangkan (utp_uth_id, utp_jumlah, utp_lebar, utp_tarif)
+       VALUES ?`,
+      [d.plangkan.map((r) => [id, r.jumlah, r.lebar, r.tarif])],
+    );
+  }
+  if (d.bonus.length > 0) {
+    await conn.query(
+      `INSERT INTO tupah_tarif_bonus (utb_uth_id, utb_dari_m, utb_tarif) VALUES ?`,
+      [d.bonus.map((r) => [id, r.dariM, r.tarif])],
+    );
+  }
+  if (d.hasil.length > 0) {
+    await conn.query(
+      `INSERT INTO tupah_tarif_hasil (uta_uth_id, uta_jenis, uta_tarif) VALUES ?`,
+      [d.hasil.map((r) => [id, r.jenis, r.tarif])],
+    );
+  }
   if (d.status.length > 0) {
     await conn.query(
       `INSERT INTO tupah_tarif_status
@@ -235,6 +267,7 @@ const hapusDaftar = async (conn, id) => {
   await conn.query(`DELETE FROM tupah_tarif_bonus WHERE utb_uth_id = ?`, [id]);
   await conn.query(`DELETE FROM tupah_tarif_status WHERE uts_uth_id = ?`, [id]);
   await conn.query(`DELETE FROM tupah_tarif_premi WHERE utm_uth_id = ?`, [id]);
+  await conn.query(`DELETE FROM tupah_tarif_hasil WHERE uta_uth_id = ?`, [id]);
 };
 
 const n = (v) => Number(v);
@@ -287,9 +320,16 @@ const muat = async (id) => {
     [id],
   );
 
+  const [hasil] = await db.query(
+    `SELECT uta_jenis AS Jenis, uta_tarif AS Tarif
+     FROM tupah_tarif_hasil WHERE uta_uth_id = ? ORDER BY uta_id`,
+    [id],
+  );
+
   const r = h[0];
   return {
     ...r,
+    Hasil: hasil.map((x) => ({ Jenis: x.Jenis, Tarif: n(x.Tarif) })),
     LemburPerJam: n(r.LemburPerJam),
     LemburPengaliLibur: n(r.LemburPengaliLibur),
     UangMakan: n(r.UangMakan),

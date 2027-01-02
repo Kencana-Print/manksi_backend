@@ -217,6 +217,40 @@ const hitungBonusPool = (tarif, totalMeter) => {
   return { selisih: round2(selisih), pool: round2(pool) };
 };
 
+// Syarat premi, dipakai Cetak dan Quiring.
+//  - minHadirPremi > 0: hari hadir = hari ber-scan + hari libur (Minggu/libur
+//    HRD, dihitung hadir walau tanpa scan), dibandingkan dengan angka itu.
+//  - minHadirPremi = 0: wajib hadir (scan) di SEMUA hari kerja efektif, yaitu
+//    hari bukan libur yang punya scan minimal satu orang di periode itu. Hari
+//    tanpa seorang pun scan (pabrik tutup) bukan hari kerja.
+// Mengembalikan fungsi (nik) => { hari, wajib, berhak }.
+const buatCekPremi = ({ tarif, tanggalList, liburSet, scan, niks }) => {
+  const min = tarif.hdr.minHadirPremi;
+  if (min > 0) {
+    return (nik) => {
+      const hari = tanggalList.filter(
+        (t) => liburSet.has(t) || scan.has(`${nik}|${t}`),
+      ).length;
+      return { hari, wajib: min, berhak: hari >= min };
+    };
+  }
+  const efektif = tanggalList.filter(
+    (t) => !liburSet.has(t) && [...niks].some((n) => scan.has(`${n}|${t}`)),
+  );
+  return (nik) => {
+    const hari = efektif.filter((t) => scan.has(`${nik}|${t}`)).length;
+    return {
+      hari,
+      wajib: efektif.length,
+      berhak: efektif.length > 0 && hari === efektif.length,
+    };
+  };
+};
+
+// Himpunan tanggal libur dalam periode: Minggu + libur HRD
+const himpunanLibur = (tanggalList, hariLibur) =>
+  new Set(tanggalList.filter((t) => hariMinggu(t) || hariLibur.has(t)));
+
 // ── Hitung seluruh periode ──────────────────────────────────────────────────
 
 /**
@@ -238,10 +272,13 @@ const hitungCetak = (p) => {
 
   if (tanggalList.length !== 7) {
     peringatan.push(
-      `Periode ${tanggalList.length} hari (normalnya 7 hari kerja). Premi tetap ` +
-        `butuh hadir minimal ${tarif.hdr.minHadirPremi} hari.`,
+      `Periode ${tanggalList.length} hari (normalnya 7 hari kerja). ` +
+        (tarif.hdr.minHadirPremi > 0
+          ? `Premi tetap butuh hadir minimal ${tarif.hdr.minHadirPremi} hari.`
+          : `Premi butuh hadir di semua hari kerja efektif.`),
     );
   }
+  const liburSet = himpunanLibur(tanggalList, p.hariLibur);
 
   const baris = p.baris.map((b) => hitungBaris(b, tarif));
   for (const b of baris) {
@@ -307,7 +344,7 @@ const hitungCetak = (p) => {
   const hari = [];
   const hariOrang = [];
   for (const tgl of tanggalList) {
-    const libur = hariMinggu(tgl) || p.hariLibur.has(tgl);
+    const libur = liburSet.has(tgl);
     const pengali = libur ? tarif.hdr.pengaliPoolLibur : 1;
     const barisHari = baris.filter((b) => b.tanggal === tgl);
     const meterHari = round2(barisHari.reduce((a, b) => a + b.meter, 0));
@@ -392,18 +429,25 @@ const hitungCetak = (p) => {
   const bonus = hitungBonusPool(tarif, totalMeter);
   const totalBorong = [...total.values()].reduce((a, t) => a + t.borong, 0);
 
+  const cekPremi = buatCekPremi({
+    tarif,
+    tanggalList,
+    liburSet,
+    scan: p.scan,
+    niks: dibayar,
+  });
+
   const orang = [];
   for (const nik of dibayar) {
     const k = p.karyawan.get(nik);
     const st = infoOrang.get(nik);
     const t = total.get(nik);
     const premiTarif = premiMasaKerja(tarif, st.bulanKerja);
-    // Premi: hari hadir dari absensi (scan) seluruh periode, termasuk hari tanpa
-    // LHK (Minggu/libur). Pembagian pool harian tetap hanya LHK + scan.
-    const hariAbsensi = tanggalList.filter((tgl) =>
-      p.scan.has(`${nik}|${tgl}`),
-    ).length;
-    const berhakPremi = hariAbsensi >= tarif.hdr.minHadirPremi ? 1 : 0;
+    // Premi: hari hadir dari absensi seluruh periode, termasuk hari tanpa LHK;
+    // hari libur dihitung hadir (lihat buatCekPremi). Pembagian pool harian
+    // tetap hanya LHK + scan.
+    const cek = cekPremi(nik);
+    const berhakPremi = cek.berhak ? 1 : 0;
     const premi = berhakPremi ? premiTarif : 0;
     const bonusOrang =
       totalBorong > 0 ? Math.round((bonus.pool * t.borong) / totalBorong) : 0;
@@ -423,9 +467,9 @@ const hitungCetak = (p) => {
         `${k.nama} (${nik}) ada di LHK tanpa scan pada ${t.tanpaScan.join(", ")}, hari itu tidak dibayar`,
       );
     }
-    if (berhakPremi && t.hadir < tarif.hdr.minHadirPremi) {
+    if (berhakPremi && t.hadir < cek.wajib) {
       catatan.push(
-        `Premi dari absensi ${hariAbsensi} hari (hadir LHK ${t.hadir} hari)`,
+        `Premi dari absensi ${cek.hari} hari (hadir LHK ${t.hadir} hari)`,
       );
     }
     if (t.hadir === 0) {
@@ -486,5 +530,7 @@ module.exports = {
   premiMasaKerja,
   hitungBonusPool,
   hitungCetak,
+  buatCekPremi,
+  himpunanLibur,
   round2,
 };

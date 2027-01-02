@@ -1,4 +1,9 @@
-const { galat, cekTutupBuku, buatPembantuLhk } = require("./lhkCommon");
+const {
+  galat,
+  cekTutupBuku,
+  buatPembantuLhk,
+  pastikanTidakTerkunciUpahDivisi,
+} = require("./lhkCommon");
 
 const T = {
   hdr: "tlhk_quiring_hdr",
@@ -37,6 +42,9 @@ const {
   sqlCabMemo: SQL_CAB_MEMO,
 });
 
+const pastikanTidakTerkunciUpah = (q, nomor) =>
+  pastikanTidakTerkunciUpahDivisi(q, nomor, "QUIRING");
+
 // LHK Quiring hanya untuk SPK (PRD): MAP/memo ditolak
 const pastikanSpk = async (q, daftarNomor) => {
   const [rows] = await q.query(
@@ -59,6 +67,7 @@ module.exports = {
   filterCabang,
   pastikanLhkDiCabang,
   pastikanBelumDipakai,
+  pastikanTidakTerkunciUpah,
   ambilInfoSpk,
   periksaSumber,
   pastikanPabrik,

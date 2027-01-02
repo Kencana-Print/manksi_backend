@@ -6,6 +6,7 @@ const {
   filterCabang,
   pastikanLhkDiCabang,
   pastikanBelumDipakai,
+  pastikanTidakTerkunciUpah,
   cekTutupBuku,
 } = require("./lhkQuiringShared");
 
@@ -95,6 +96,7 @@ const deleteLhkQuiring = async (nomor, user) => {
     }
     await pastikanLhkDiCabang(conn, no, user);
     await pastikanBelumDipakai(conn, no, user);
+    await pastikanTidakTerkunciUpah(conn, no);
 
     await conn.query(`DELETE FROM ${T.dtl2} WHERE lqd2_lqh_nomor = ?`, [no]);
     await conn.query(`DELETE FROM ${T.dtl} WHERE lqd_lqh_nomor = ?`, [no]);

@@ -15,6 +15,7 @@ const {
   cekTutupBuku,
   pastikanLhkDiCabang,
   pastikanBelumDipakai,
+  pastikanTidakTerkunciUpah,
   ambilInfoSpk,
   periksaSumber,
   pastikanPabrik,
@@ -557,6 +558,7 @@ const updateLhkQuiring = async (nomor, body, user) => {
     await cekTutupBuku(data.tanggal);
 
     await pastikanLhkDiCabang(conn, no, user);
+    await pastikanTidakTerkunciUpah(conn, no);
     const catat = await pastikanBelumDipakai(conn, no, user, {
       ubah: true,
     });

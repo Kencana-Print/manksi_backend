@@ -363,7 +363,31 @@ const buatPembantuLhk = ({
   };
 };
 
+// LHK yang sudah masuk periode Upah Borongan berstatus POTONGAN atau FINAL tidak
+// boleh diubah atau dihapus: hasil hitung upah mengacu ke isinya.
+// Periode DRAFT tidak mengunci. LHK Quiring dan LHK Koli sama-sama tercatat di
+// periode divisi QUIRING.
+const pastikanTidakTerkunciUpahDivisi = async (q, nomor, divisi) => {
+  const [rows] = await q.query(
+    `SELECT p.upr_nomor, p.upr_status
+     FROM tupah_periode_lhk l
+     JOIN tupah_periode p ON p.upr_id = l.upl_upr_id
+     WHERE l.upl_divisi = ? AND l.upl_lhk_nomor = ?
+       AND p.upr_status IN ('POTONGAN', 'FINAL')
+     LIMIT 1`,
+    [divisi, nomor],
+  );
+  if (rows.length > 0) {
+    throw galat(
+      `LHK ${nomor} terkunci: sudah masuk periode Upah Borongan ` +
+        `${rows[0].upr_nomor} (${rows[0].upr_status}). ` +
+        `Kembalikan periode ke DRAFT bila LHK perlu diubah`,
+    );
+  }
+};
+
 module.exports = {
+  pastikanTidakTerkunciUpahDivisi,
   galat,
   teks,
   norm,

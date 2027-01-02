@@ -1,4 +1,9 @@
-const { galat, cekTutupBuku, buatPembantuLhk } = require("./lhkCommon");
+const {
+  galat,
+  cekTutupBuku,
+  buatPembantuLhk,
+  pastikanTidakTerkunciUpahDivisi,
+} = require("./lhkCommon");
 
 const T = {
   hdr: "tlhk_koli_hdr",
@@ -20,10 +25,15 @@ const pembantu = buatPembantuLhk({
   tabelPemakai: TABEL_PEMAKAI_LHK,
 });
 
+// LHK Koli ikut periode Upah Borongan Quiring (sumber colly)
+const pastikanTidakTerkunciUpah = (q, nomor) =>
+  pastikanTidakTerkunciUpahDivisi(q, nomor, "QUIRING");
+
 module.exports = {
   T,
   galat,
   cekTutupBuku,
+  pastikanTidakTerkunciUpah,
   filterCabang: pembantu.filterCabang,
   pastikanLhkDiCabang: pembantu.pastikanLhkDiCabang,
   pastikanBelumDipakai: pembantu.pastikanBelumDipakai,
