@@ -9,12 +9,14 @@ const db = require("../../config/database");
 //  - simpan = ganti seluruh isi daftar dalam satu transaksi
 // ============================================================
 
-const DIVISI_TERSEDIA = ["CETAK", "QUIRING", "JAHIT"];
+const DIVISI_TERSEDIA = ["CETAK", "QUIRING", "JAHIT", "LIPAT"];
 // Quiring: upah per hasil kerja (tanpa plangkan dan bonus target)
 const JENIS_HASIL = ["OVEN", "JEMURAN", "POTONG_TAMBAHAN", "COLLY"];
 // Jahit: tarif tali, tarif pokok untuk panjang < 1 m, dan upah harian karyawan
 // baru (parameter disimpan, hitungannya belum dipakai)
 const JENIS_HASIL_JAHIT = ["TALI", "PANJANG_KURANG_1", "HARIAN_BARU"];
+// Lipat: hanya upah harian karyawan baru (parameter disimpan, belum dipakai)
+const JENIS_HASIL_LIPAT = ["HARIAN_BARU"];
 const STATUS_KARYAWAN = ["BELUM", "SUDAH"];
 
 const galat = (pesan, status = 400) =>
@@ -82,11 +84,12 @@ const bacaPayload = (p) => {
     .toUpperCase();
   if (!DIVISI_TERSEDIA.includes(divisi)) {
     throw galat(
-      "Struktur tarif divisi ini belum tersedia. Saat ini Cetak, Quiring, dan Jahit.",
+      "Struktur tarif divisi ini belum tersedia. Saat ini Cetak, Quiring, Jahit, dan Lipat.",
     );
   }
   const cetak = divisi === "CETAK";
   const jahit = divisi === "JAHIT";
+  const lipat = divisi === "LIPAT";
 
   const hdr = {
     divisi,
@@ -212,7 +215,13 @@ const bacaPayload = (p) => {
   }
 
   // Tarif hasil kerja (Quiring dan Jahit): semua jenisnya wajib terisi
-  const jenisHasil = cetak ? [] : jahit ? JENIS_HASIL_JAHIT : JENIS_HASIL;
+  const jenisHasil = cetak
+    ? []
+    : jahit
+      ? JENIS_HASIL_JAHIT
+      : lipat
+        ? JENIS_HASIL_LIPAT
+        : JENIS_HASIL;
   const hasil = jenisHasil.map((jenis) => ({
     jenis,
     tarif: angka(
@@ -238,12 +247,19 @@ const bacaPayload = (p) => {
     }
     return baris;
   };
+  // Lipat memakai tabel yang sama: POKOK = tarif lipat menurut panjang produk,
+  // TAMBAHAN = tarif plong menurut jumlah mata ayam
   const tarifJahit = jahit
     ? [
         ...tabelJahit(p?.pokok, "Tarif pokok", "POKOK"),
         ...tabelJahit(p?.tambahan, "Tarif jahit tambahan", "TAMBAHAN"),
       ]
-    : [];
+    : lipat
+      ? [
+          ...tabelJahit(p?.pokok, "Tarif lipat", "POKOK"),
+          ...tabelJahit(p?.tambahan, "Tarif plong", "TAMBAHAN"),
+        ]
+      : [];
 
   return { hdr, plangkan, bonus, status, premi, hasil, tarifJahit };
 };
