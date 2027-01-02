@@ -1691,6 +1691,22 @@ const ubahStatus = async (id, statusBaru, user) => {
       if (!adalahSuperadmin(user)) {
         throw galat("Periode FINAL hanya bisa dibuka oleh superadmin", 403);
       }
+      // Periode yang sudah diajukan ke Manager/Personalia tidak boleh dibuka
+      const [[dipakai]] = await conn.query(
+        `SELECT g.upg_nomor AS nomor, g.upg_status AS status
+         FROM tupah_pengajuan_dtl d
+         JOIN tupah_pengajuan g ON g.upg_id = d.ugd_upg_id
+         WHERE d.ugd_upr_id = ?
+           AND g.upg_status IN ('MENUNGGU', 'DISETUJUI', 'DIKIRIM')
+         LIMIT 1 LOCK IN SHARE MODE`,
+        [h.id],
+      );
+      if (dipakai) {
+        throw galat(
+          `Periode ${h.nomor} dipakai Pengajuan Gaji Borongan ${dipakai.nomor} (${dipakai.status}). Batalkan pengajuan itu dulu`,
+          409,
+        );
+      }
       await conn.query(
         `UPDATE ${T.hdr} SET upr_status = 'POTONGAN', upr_final_user = NULL,
                 upr_final_date = NULL, upr_user_modified = ?, upr_date_modified = NOW()
