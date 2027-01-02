@@ -148,4 +148,4 @@ const getDetail = async (tglAwal, tglAkhir, user) => {
   }));
 };
 
-module.exports = { getBrowse, getDetail };
+module.exports = { getBrowse, getDetail, ambilNamaSpk };
