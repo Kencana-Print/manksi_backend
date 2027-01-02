@@ -9,9 +9,12 @@ const db = require("../../config/database");
 //  - simpan = ganti seluruh isi daftar dalam satu transaksi
 // ============================================================
 
-const DIVISI_TERSEDIA = ["CETAK", "QUIRING"];
+const DIVISI_TERSEDIA = ["CETAK", "QUIRING", "JAHIT"];
 // Quiring: upah per hasil kerja (tanpa plangkan dan bonus target)
 const JENIS_HASIL = ["OVEN", "JEMURAN", "POTONG_TAMBAHAN", "COLLY"];
+// Jahit: tarif tali, tarif pokok untuk panjang < 1 m, dan upah harian karyawan
+// baru (parameter disimpan, hitungannya belum dipakai)
+const JENIS_HASIL_JAHIT = ["TALI", "PANJANG_KURANG_1", "HARIAN_BARU"];
 const STATUS_KARYAWAN = ["BELUM", "SUDAH"];
 
 const galat = (pesan, status = 400) =>
@@ -79,10 +82,11 @@ const bacaPayload = (p) => {
     .toUpperCase();
   if (!DIVISI_TERSEDIA.includes(divisi)) {
     throw galat(
-      "Struktur tarif divisi ini belum tersedia. Saat ini hanya divisi Cetak dan Quiring.",
+      "Struktur tarif divisi ini belum tersedia. Saat ini Cetak, Quiring, dan Jahit.",
     );
   }
   const cetak = divisi === "CETAK";
+  const jahit = divisi === "JAHIT";
 
   const hdr = {
     divisi,
@@ -207,22 +211,41 @@ const bacaPayload = (p) => {
     throw galat("Tarif premi: ada tahun mulai yang dobel.");
   }
 
-  // Tarif hasil kerja (hanya Quiring): keempat jenis wajib terisi
-  const hasil = cetak
-    ? []
-    : JENIS_HASIL.map((jenis) => ({
-        jenis,
-        tarif: angka(
-          (Array.isArray(p?.hasil) ? p.hasil : []).find(
-            (r) => r?.jenis === jenis,
-          )?.tarif,
-          `Tarif ${jenis}`,
-          0.01,
-          9999999.99,
-        ),
-      }));
+  // Tarif hasil kerja (Quiring dan Jahit): semua jenisnya wajib terisi
+  const jenisHasil = cetak ? [] : jahit ? JENIS_HASIL_JAHIT : JENIS_HASIL;
+  const hasil = jenisHasil.map((jenis) => ({
+    jenis,
+    tarif: angka(
+      (Array.isArray(p?.hasil) ? p.hasil : []).find((r) => r?.jenis === jenis)
+        ?.tarif,
+      `Tarif ${jenis}`,
+      0.01,
+      9999999.99,
+    ),
+  }));
 
-  return { hdr, plangkan, bonus, status, premi, hasil };
+  // Tabel tarif Jahit: panjang SPK (pokok) dan meter jahit tambahan (tambahan)
+  const tabelJahit = (nilai, label, jenis) => {
+    const baris = daftar(nilai, label, 100)
+      .map((r, i) => ({
+        jenis,
+        dari: angka(r?.dari, `${label} baris ${i + 1}: meter`, 0.01, 999.99),
+        tarif: bulat(r?.tarif, `${label} baris ${i + 1}: tarif`, 1, 9999999),
+      }))
+      .sort((a, b) => a.dari - b.dari);
+    if (new Set(baris.map((r) => r.dari)).size !== baris.length) {
+      throw galat(`${label}: ada meter yang dobel.`);
+    }
+    return baris;
+  };
+  const tarifJahit = jahit
+    ? [
+        ...tabelJahit(p?.pokok, "Tarif pokok", "POKOK"),
+        ...tabelJahit(p?.tambahan, "Tarif jahit tambahan", "TAMBAHAN"),
+      ]
+    : [];
+
+  return { hdr, plangkan, bonus, status, premi, hasil, tarifJahit };
 };
 
 const simpanDaftar = async (conn, id, d) => {
@@ -243,6 +266,13 @@ const simpanDaftar = async (conn, id, d) => {
     await conn.query(
       `INSERT INTO tupah_tarif_hasil (uta_uth_id, uta_jenis, uta_tarif) VALUES ?`,
       [d.hasil.map((r) => [id, r.jenis, r.tarif])],
+    );
+  }
+  if (d.tarifJahit.length > 0) {
+    await conn.query(
+      `INSERT INTO tupah_tarif_jahit (utj_uth_id, utj_jenis, utj_dari, utj_tarif)
+       VALUES ?`,
+      [d.tarifJahit.map((r) => [id, r.jenis, r.dari, r.tarif])],
     );
   }
   if (d.status.length > 0) {
@@ -268,6 +298,7 @@ const hapusDaftar = async (conn, id) => {
   await conn.query(`DELETE FROM tupah_tarif_status WHERE uts_uth_id = ?`, [id]);
   await conn.query(`DELETE FROM tupah_tarif_premi WHERE utm_uth_id = ?`, [id]);
   await conn.query(`DELETE FROM tupah_tarif_hasil WHERE uta_uth_id = ?`, [id]);
+  await conn.query(`DELETE FROM tupah_tarif_jahit WHERE utj_uth_id = ?`, [id]);
 };
 
 const n = (v) => Number(v);
@@ -326,9 +357,21 @@ const muat = async (id) => {
     [id],
   );
 
+  const [jahit] = await db.query(
+    `SELECT utj_jenis AS Jenis, utj_dari AS Dari, utj_tarif AS Tarif
+     FROM tupah_tarif_jahit WHERE utj_uth_id = ? ORDER BY utj_dari`,
+    [id],
+  );
+
   const r = h[0];
   return {
     ...r,
+    Pokok: jahit
+      .filter((x) => x.Jenis === "POKOK")
+      .map((x) => ({ Dari: n(x.Dari), Tarif: n(x.Tarif) })),
+    Tambahan: jahit
+      .filter((x) => x.Jenis === "TAMBAHAN")
+      .map((x) => ({ Dari: n(x.Dari), Tarif: n(x.Tarif) })),
     Hasil: hasil.map((x) => ({ Jenis: x.Jenis, Tarif: n(x.Tarif) })),
     LemburPerJam: n(r.LemburPerJam),
     LemburPengaliLibur: n(r.LemburPengaliLibur),

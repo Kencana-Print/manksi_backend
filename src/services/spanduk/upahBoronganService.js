@@ -15,6 +15,8 @@ const T = {
   cetakHari: "tupah_cetak_hari",
   cetakDtl: "tupah_cetak_dtl",
   quiringDtl: "tupah_quiring_dtl",
+  jahitDtl: "tupah_jahit_dtl",
+  lipatDtl: "tupah_lipat_dtl",
   lhkCetak: "tlhk_cetak_hdr",
 };
 
@@ -187,6 +189,8 @@ const remove = async (id, user) => {
       [T.orang, "upo_upr_id"],
       [T.cetakDtl, "ucd_upr_id"],
       [T.quiringDtl, "uqd_upr_id"],
+      [T.jahitDtl, "ujd_upr_id"],
+      [T.lipatDtl, "uld_upr_id"],
       [T.cetakHari, "uch_upr_id"],
       [T.lhkPeriode, "upl_upr_id"],
     ]) {

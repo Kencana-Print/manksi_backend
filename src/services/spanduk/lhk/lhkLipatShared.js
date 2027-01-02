@@ -1,4 +1,9 @@
-const { galat, cekTutupBuku, buatPembantuLhk } = require("./lhkCommon");
+const {
+  galat,
+  cekTutupBuku,
+  buatPembantuLhk,
+  pastikanTidakTerkunciUpahDivisi,
+} = require("./lhkCommon");
 
 const T = {
   hdr: "tlhk_lipat_hdr",
@@ -33,6 +38,9 @@ const {
   sqlCabMemo: SQL_CAB_MEMO,
 });
 
+const pastikanTidakTerkunciUpah = (q, nomor) =>
+  pastikanTidakTerkunciUpahDivisi(q, nomor, "LIPAT");
+
 module.exports = {
   T,
   galat,
@@ -43,4 +51,5 @@ module.exports = {
   ambilInfoSpk,
   periksaSumber,
   pastikanPabrik,
+  pastikanTidakTerkunciUpah,
 };

@@ -3,6 +3,7 @@ const { getHariLibur } = require("../hariLiburService");
 const hitung = require("./upahCetakHitung");
 const hitungQrg = require("./upahQuiringHitung");
 const hitungJht = require("./upahJahitHitung");
+const hitungLpt = require("./upahLipatHitung");
 const {
   adalahSuperadmin,
   bolehLihatSemuaCabang,
@@ -28,6 +29,7 @@ const T = {
   cetakDtl: "tupah_cetak_dtl",
   quiringDtl: "tupah_quiring_dtl",
   jahitDtl: "tupah_jahit_dtl",
+  lipatDtl: "tupah_lipat_dtl",
 };
 
 const KODE_DIVISI = {
@@ -36,11 +38,15 @@ const KODE_DIVISI = {
   JAHIT: "JHT",
   LIPAT: "LPT",
 };
-// Struktur tarif Lipat belum ada
-const DIVISI_TERSEDIA = ["CETAK", "QUIRING", "JAHIT"];
+const DIVISI_TERSEDIA = ["CETAK", "QUIRING", "JAHIT", "LIPAT"];
 // Cabang yang boleh punya periode, per divisi. Tambah di sini bila divisi
 // lain atau cabang lain ikut.
-const CABANG_TERSEDIA = { CETAK: ["P02"], QUIRING: ["P02"], JAHIT: ["P02"] };
+const CABANG_TERSEDIA = {
+  CETAK: ["P02"],
+  QUIRING: ["P02"],
+  JAHIT: ["P02"],
+  LIPAT: ["P02"],
+};
 const JENIS_POTONGAN = [
   "BPJS",
   "SALAH_TRANSFER",
@@ -327,6 +333,18 @@ const lhkJahitDraft = async (q, h) => {
   return rows;
 };
 
+// LHK Lipat tidak punya status approval: semua LHK cabang dalam rentang ikut
+const lhkLipatDraft = async (q, h) => {
+  const [rows] = await q.query(
+    `SELECT llh_nomor AS nomor, DATE_FORMAT(llh_tanggal, '%Y-%m-%d') AS tgl
+     FROM tlhk_lipat_hdr
+     WHERE llh_tanggal BETWEEN ? AND ? AND UPPER(TRIM(llh_pab_kode)) = ?
+     ORDER BY llh_tanggal, llh_nomor`,
+    [h.tglAwal, h.tglAkhir, h.cabang],
+  );
+  return rows;
+};
+
 const ambilLhk = async (q, h) => {
   const quiring = h.divisi === "QUIRING";
   if (h.status === "DRAFT") {
@@ -334,6 +352,7 @@ const ambilLhk = async (q, h) => {
       CETAK: lhkCetakDraft,
       QUIRING: lhkQuiringDraft,
       JAHIT: lhkJahitDraft,
+      LIPAT: lhkLipatDraft,
     }[h.divisi];
     const rows = await ambilDraft(q, h);
     if (rows.length > 0) {
@@ -695,6 +714,97 @@ const kumpulkanJahit = async (q, h, tarif) => {
   return { lhk, hasil };
 };
 
+// Lipat: upah per orang = qty lipat x (tarif lipat menurut panjang + tarif plong
+// menurut mata ayam). Panjang dan lebar dari SPK atau MAP (memo SPK).
+const kumpulkanLipat = async (q, h, tarif) => {
+  const lhk = await ambilLhk(q, h);
+  if (lhk.length === 0) {
+    throw galat(
+      `Tidak ada LHK Lipat cabang ${h.cabang} pada ${h.tglAwal} s/d ${h.tglAkhir}`,
+    );
+  }
+  const nomorLhk = lhk.map((l) => l.nomor);
+  const tglLhk = new Map(lhk.map((l) => [l.nomor, l.tgl]));
+  const peringatan = [];
+
+  const [dtl] = await q.query(
+    `SELECT lld_llh_nomor AS lhk, TRIM(lld_spk_nomor) AS spk,
+            lld_mata_ayam AS mata_ayam
+     FROM tlhk_lipat_dtl WHERE lld_llh_nomor IN (?)`,
+    [nomorLhk],
+  );
+  const [dtl2] = await q.query(
+    `SELECT lld2_llh_nomor AS lhk, TRIM(lld2_spk_nomor) AS spk,
+            TRIM(lld2_kar_nik) AS nik, lld2_qty_lipat AS qty
+     FROM tlhk_lipat_dtl_2 WHERE lld2_llh_nomor IN (?)
+     ORDER BY lld2_llh_nomor, lld2_spk_nomor`,
+    [nomorLhk],
+  );
+
+  const mataAyam = new Map(
+    dtl.map((r) => [`${r.lhk}|${r.spk}`, Number(r.mata_ayam) || 0]),
+  );
+
+  const daftarSpk = [...new Set(dtl2.map((r) => r.spk).filter(Boolean))];
+  const infoSpk = new Map();
+  if (daftarSpk.length > 0) {
+    const [spk] = await q.query(
+      `SELECT TRIM(spk_nomor) AS nomor, spk_panjang AS panjang, spk_lebar AS lebar
+       FROM tspk WHERE spk_nomor IN (?)
+       UNION ALL
+       SELECT TRIM(mspk_nomor), mspk_panjang, mspk_lebar
+       FROM tmemospk WHERE mspk_nomor IN (?)`,
+      [daftarSpk, daftarSpk],
+    );
+    for (const r of spk) {
+      if (!infoSpk.has(r.nomor)) {
+        infoSpk.set(r.nomor, {
+          panjang: Number(r.panjang) || null,
+          lebar: Number(r.lebar) || null,
+        });
+      }
+    }
+  }
+  for (const spk of daftarSpk) {
+    if (!infoSpk.has(spk)) {
+      peringatan.push(`SPK/MAP ${spk} tidak ditemukan`);
+    }
+  }
+
+  const sumber = dtl2
+    .filter((r) => r.nik)
+    .map((r) => {
+      const s = infoSpk.get(r.spk);
+      return {
+        tanggal: tglLhk.get(r.lhk),
+        lhk: r.lhk,
+        spk: r.spk,
+        nik: r.nik,
+        qty: Number(r.qty) || 0,
+        panjang: s ? s.panjang : null,
+        lebar: s ? s.lebar : null,
+        mataAyam: mataAyam.get(`${r.lhk}|${r.spk}`) || 0,
+      };
+    });
+
+  const semuaNik = [...new Set(sumber.map((r) => r.nik))];
+  const pend = await muatPendukung(q, h, semuaNik);
+
+  const hasil = hitungLpt.hitungLipat({
+    tarif,
+    tglAwal: h.tglAwal,
+    tglAkhir: h.tglAkhir,
+    hariLibur: pend.hariLibur,
+    sumber,
+    karyawan: pend.karyawan,
+    scan: pend.scan,
+    lembur: pend.lembur,
+    pengecualian: pend.pengecualian,
+  });
+  hasil.peringatan.unshift(...peringatan, ...pend.peringatan);
+  return { lhk, hasil };
+};
+
 const kumpulkan = async (q, h, { segarkanTarif }) => {
   const tarif =
     segarkanTarif || !h.snapshot
@@ -707,6 +817,10 @@ const kumpulkan = async (q, h, { segarkanTarif }) => {
   }
   if (h.divisi === "JAHIT") {
     const paket = await kumpulkanJahit(q, h, tarif);
+    return selesaikanPaket(q, h, tarif, paket.lhk, paket.hasil);
+  }
+  if (h.divisi === "LIPAT") {
+    const paket = await kumpulkanLipat(q, h, tarif);
     return selesaikanPaket(q, h, tarif, paket.lhk, paket.hasil);
   }
 
@@ -903,9 +1017,9 @@ const tulis = async (conn, h, paket, user) => {
   for (const [tabel, kolom] of [
     [T.hari, "uph_upr_id"],
     [T.cetakDtl, "ucd_upr_id"],
-    [T.jahitDtl, "ujd_upr_id"],
     [T.quiringDtl, "uqd_upr_id"],
     [T.jahitDtl, "ujd_upr_id"],
+    [T.lipatDtl, "uld_upr_id"],
     [T.cetakHari, "uch_upr_id"],
   ]) {
     await conn.query(`DELETE FROM ${tabel} WHERE ${kolom} = ?`, [id]);
@@ -987,6 +1101,32 @@ const tulis = async (conn, h, paket, user) => {
       b.tarifPokok,
       b.tarifTambah,
       b.tarifTali,
+      b.faktor,
+      b.tarif,
+      b.nilai,
+      b.catatan,
+    ]),
+  );
+  await sisip(
+    conn,
+    `INSERT INTO ${T.lipatDtl}
+       (uld_upr_id, uld_tanggal, uld_lhk, uld_spk_nomor, uld_nik, uld_nama,
+        uld_qty, uld_panjang, uld_lebar, uld_mata_ayam, uld_tarif_lipat,
+        uld_tarif_plong, uld_faktor, uld_tarif, uld_nilai, uld_catatan)
+     VALUES ?`,
+    (h.divisi === "LIPAT" ? hasil.baris : []).map((b) => [
+      id,
+      b.tanggal,
+      b.lhk,
+      b.spk,
+      b.nik,
+      b.nama,
+      b.qty,
+      b.panjang ?? 0,
+      b.lebar ?? 0,
+      b.mataAyam,
+      b.tarifLipat,
+      b.tarifPlong,
       b.faktor,
       b.tarif,
       b.nilai,
@@ -1191,7 +1331,7 @@ const bacaDivisiCabang = (body, user) => {
   const divisi = norm(body?.divisi || "CETAK");
   if (!DIVISI_TERSEDIA.includes(divisi)) {
     throw galat(
-      "Divisi ini belum tersedia. Saat ini Cetak, Quiring, dan Jahit",
+      "Divisi ini belum tersedia. Saat ini Cetak, Quiring, Jahit, dan Lipat",
     );
   }
   const diizinkan = CABANG_TERSEDIA[divisi];
@@ -1263,11 +1403,23 @@ const petakanBarisJahit = (b) => ({
   Catatan: b.catatan,
 });
 
-const PETAKAN_BARIS = {
-  CETAK: petakanBarisCetak,
-  QUIRING: petakanBarisQuiring,
-  JAHIT: petakanBarisJahit,
-};
+const petakanBarisLipat = (b) => ({
+  Tanggal: b.tanggal,
+  Lhk: b.lhk,
+  Spk: b.spk,
+  Nik: b.nik,
+  Nama: b.nama,
+  Qty: b.qty,
+  Panjang: b.panjang ?? 0,
+  Lebar: b.lebar ?? 0,
+  MataAyam: b.mataAyam,
+  TarifLipat: b.tarifLipat,
+  TarifPlong: b.tarifPlong,
+  Faktor: b.faktor,
+  Tarif: b.tarif,
+  Nilai: b.nilai,
+  Catatan: b.catatan,
+});
 
 // Bentuk hasil hitung sama dengan getDetail, tetapi tanpa menyimpan apa pun
 const petakanPaket = (paket, h) => {
@@ -1337,9 +1489,11 @@ const petakanPaket = (paket, h) => {
       JmlHadir: x.jmlHadir,
       PerOrang: x.perOrang,
     })),
-    Baris: hasil.baris.map(PETAKAN_BARIS[h.divisi]),
+    Baris: h.divisi === "CETAK" ? hasil.baris.map(petakanBarisCetak) : [],
     BarisQuiring:
       h.divisi === "QUIRING" ? hasil.baris.map(petakanBarisQuiring) : [],
+    BarisJahit: h.divisi === "JAHIT" ? hasil.baris.map(petakanBarisJahit) : [],
+    BarisLipat: h.divisi === "LIPAT" ? hasil.baris.map(petakanBarisLipat) : [],
   };
 };
 
@@ -1781,9 +1935,23 @@ const getDetail = async (id, user) => {
     [h.id],
   );
   const [baris] =
-    h.divisi === "JAHIT"
+    h.divisi === "LIPAT"
       ? await db.query(
-          `SELECT DATE_FORMAT(ujd_tanggal, '%Y-%m-%d') AS Tanggal,
+          `SELECT DATE_FORMAT(uld_tanggal, '%Y-%m-%d') AS Tanggal,
+                  uld_lhk AS Lhk, uld_spk_nomor AS Spk, uld_nik AS Nik,
+                  uld_nama AS Nama, uld_qty * 1e0 AS Qty,
+                  uld_panjang * 1e0 AS Panjang, uld_lebar * 1e0 AS Lebar,
+                  uld_mata_ayam AS MataAyam, uld_tarif_lipat AS TarifLipat,
+                  uld_tarif_plong AS TarifPlong, uld_faktor * 1e0 AS Faktor,
+                  uld_tarif * 1e0 AS Tarif, uld_nilai * 1e0 AS Nilai,
+                  uld_catatan AS Catatan
+           FROM ${T.lipatDtl} WHERE uld_upr_id = ?
+           ORDER BY uld_tanggal, uld_spk_nomor, uld_nama`,
+          [h.id],
+        )
+      : h.divisi === "JAHIT"
+        ? await db.query(
+            `SELECT DATE_FORMAT(ujd_tanggal, '%Y-%m-%d') AS Tanggal,
                   ujd_lhk AS Lhk, ujd_spk_nomor AS Spk, ujd_nik AS Nik,
                   ujd_nama AS Nama, ujd_qty AS Qty,
                   ujd_panjang * 1e0 AS Panjang, ujd_lebar * 1e0 AS Lebar,
@@ -1794,11 +1962,11 @@ const getDetail = async (id, user) => {
                   ujd_catatan AS Catatan
            FROM ${T.jahitDtl} WHERE ujd_upr_id = ?
            ORDER BY ujd_tanggal, ujd_spk_nomor, ujd_nama`,
-          [h.id],
-        )
-      : h.divisi === "QUIRING"
-        ? await db.query(
-            `SELECT DATE_FORMAT(uqd_tanggal, '%Y-%m-%d') AS Tanggal,
+            [h.id],
+          )
+        : h.divisi === "QUIRING"
+          ? await db.query(
+              `SELECT DATE_FORMAT(uqd_tanggal, '%Y-%m-%d') AS Tanggal,
                   uqd_spk_nomor AS Spk, uqd_lhk_quiring AS LhkQuiring,
                   uqd_lhk_koli AS LhkKoli, uqd_panjang * 1e0 AS Panjang,
                   uqd_qty_oven * 1e0 AS QtyOven, uqd_m_jemuran * 1e0 AS MJemuran,
@@ -1810,10 +1978,10 @@ const getDetail = async (id, user) => {
                   uqd_nilai * 1e0 AS Nilai, uqd_catatan AS Catatan
            FROM ${T.quiringDtl} WHERE uqd_upr_id = ?
            ORDER BY uqd_tanggal, uqd_spk_nomor`,
-            [h.id],
-          )
-        : await db.query(
-            `SELECT DATE_FORMAT(ucd_tanggal, '%Y-%m-%d') AS Tanggal, ucd_lhk_nomor AS Lhk,
+              [h.id],
+            )
+          : await db.query(
+              `SELECT DATE_FORMAT(ucd_tanggal, '%Y-%m-%d') AS Tanggal, ucd_lhk_nomor AS Lhk,
             ucd_spk_nomor AS Spk, ucd_qty_cetak AS QtyCetak,
             ucd_panjang * 1e0 AS Panjang, ucd_jml_order * 1e0 AS JmlOrder,
             ucd_plangkan AS Plangkan, ucd_lebar * 1e0 AS Lebar,
@@ -1823,16 +1991,18 @@ const getDetail = async (id, user) => {
             ucd_catatan AS Catatan
      FROM ${T.cetakDtl} WHERE ucd_upr_id = ?
      ORDER BY ucd_tanggal, ucd_lhk_nomor, ucd_spk_nomor`,
-            [h.id],
-          );
+              [h.id],
+            );
   return {
     ...hdr,
     Lhk: lhk,
     Orang: orang,
     Potongan: potongan,
     Hari: hari,
-    Baris: h.divisi === "QUIRING" ? [] : baris,
+    Baris: h.divisi === "CETAK" ? baris : [],
     BarisQuiring: h.divisi === "QUIRING" ? baris : [],
+    BarisJahit: h.divisi === "JAHIT" ? baris : [],
+    BarisLipat: h.divisi === "LIPAT" ? baris : [],
     JenisPotongan: JENIS_POTONGAN,
   };
 };

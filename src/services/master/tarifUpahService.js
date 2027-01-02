@@ -75,6 +75,9 @@ const remove = async (id) => {
     await conn.query(`DELETE FROM tupah_tarif_hasil WHERE uta_uth_id = ?`, [
       id,
     ]);
+    await conn.query(`DELETE FROM tupah_tarif_jahit WHERE utj_uth_id = ?`, [
+      id,
+    ]);
     await conn.query(`DELETE FROM tupah_tarif_hdr WHERE uth_id = ?`, [id]);
     await conn.commit();
     return true;

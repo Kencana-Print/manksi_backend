@@ -6,6 +6,7 @@ const {
   cekTutupBuku,
   pastikanLhkDiCabang,
   pastikanBelumDipakai,
+  pastikanTidakTerkunciUpah,
   ambilInfoSpk,
   periksaSumber,
   pastikanPabrik,
@@ -537,6 +538,7 @@ const updateLhkLipat = async (nomor, body, user) => {
     await cekTutupBuku(data.tanggal);
 
     await pastikanLhkDiCabang(conn, no, user);
+    await pastikanTidakTerkunciUpah(conn, no);
     const catat = await pastikanBelumDipakai(conn, no, user, { ubah: true });
     await pastikanPabrik(conn, data.pabrik);
     await validasiSumberBaris(conn, data.baris, user);
