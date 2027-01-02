@@ -889,6 +889,8 @@ const petakanPaket = (paket, h) => {
       Netto: o.totalBruto,
       Catatan: o.catatan,
     })),
+    Potongan: [],
+    JenisPotongan: JENIS_POTONGAN,
     Hari: hasil.hari.map((x) => ({
       Tanggal: x.tanggal,
       Libur: x.libur,
